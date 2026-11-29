@@ -26,6 +26,7 @@ dependencies = [
     "pytz>=2026.3.post1",
     "questionary>=2.1.1",
     "requests>=2.34.2",
+    "scikit-learn>=1.9.1",
     "scipy>=1.18.1",
     "statsmodels>=0.15.0",
     "tqdm>=4.70.0",
@@ -39,6 +40,7 @@ dependencies = [
 [dependency-groups]
 dev = [
     "ipykernel>=7.3.0",
+    "nbconvert>=7.17.2",
     "nbstripout>=0.9.1",
     "pandas>=3.0.5",
     "pyright>=1.1.411",
