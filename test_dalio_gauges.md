@@ -9,6 +9,9 @@ import requests
 import country_converter as coco
 
 warnings.filterwarnings("ignore", category=FutureWarning)
+pd.set_option("display.max_rows", 100)
+pd.set_option("display.max_columns", None)
+pd.set_option("display.max_colwidth", None)
 
 # --- Dynamic Calendar Anchors (FRD §3) ---
 CURRENT_YEAR = datetime.date.today().year
@@ -16,15 +19,9 @@ TARGET_END_YEAR = CURRENT_YEAR - 1
 PROJ_FROM = CURRENT_YEAR
 YEAR_FLOOR = 1950
 
-# Clear to set() once new/repaired sources have cached cleanly
-REFRESH = {
-    "wb_wdi", "wb_other", "wb_edstats", "imf_weo", "owid", "whr",
-    "unhcr", "imf_fin", "wb_debt", "uis", "emdat", "wb_bready", "wipo_gii",
-}
 UA = {"User-Agent": "Mozilla/5.0"}
 STD_COLS = ["country_code", "indicator_code", "year", "value", "source", "is_projection"]
 
-# --- EIA API Key ---
 EIA_API_KEY = os.environ.get("EIA_API_KEY")
 if not EIA_API_KEY and Path(".env").exists():
     for line in Path(".env").read_text().splitlines():
@@ -33,11 +30,14 @@ if not EIA_API_KEY and Path(".env").exists():
 if not EIA_API_KEY:
     print("WARNING: EIA_API_KEY is not set in the environment or .env. EIA fetch will fail without a valid key.")
 
-# --- Bronze Raw Directory ---
 RAW_DIR = Path("data/dalitest/raw")
 RAW_DIR.mkdir(parents=True, exist_ok=True)
 
-# --- Shared Fetch Logging & Probe Provenance ---
+REFRESH = {
+    # "wb_wdi", "wb_other", "wb_edstats", "imf_weo", "owid", "whr",
+    # "unhcr", "imf_fin", "wb_debt", "uis", "emdat", "wb_bready", "wipo_gii",
+}
+
 FETCH_LOG = []
 PROBE_NOTES = {}
 
@@ -424,27 +424,7 @@ def fetch_wb_wdi():
 df_wb_wdi = cached("wb_wdi", fetch_wb_wdi, refresh="wb_wdi" in REFRESH, expected_series=len(WDI_CODES))
 ```
 
-    Fetching WDI 89 indicators across all economies (wbgapi + paced v2 REST fallback)...
-      [18/89] wbgapi failed for FP.CPI.TOTL.ZG (APIError: APIError: [429] Too Many Requests (https://api.worldbank.org/v2/en/sources/2/series/FP.CPI.TOTL.ZG/country/all/time/YR19); cooling down 35s & trying v2 REST...
-        -> REST recovered 9,151 rows (193 countries) for FP.CPI.TOTL.ZG.
-      [25/89] processed (25 series ingested)
-      [33/89] wbgapi failed for IS.AIR.GOOD.MT.K1 (ReadTimeout: HTTPSConnectionPool(host='api.worldbank.org', port=443): Read timed out. (read timeout=60)); cooling down 35s & trying v2 REST...
-        -> REST recovered 7,560 rows (184 countries) for IS.AIR.GOOD.MT.K1.
-      [50/89] processed (50 series ingested)
-      [75/89] processed (75 series ingested)
-      [77/89] wbgapi failed for SP.POP.SCIE.RD.P6 (APIError: APIError: [429] Too Many Requests (https://api.worldbank.org/v2/en/sources/2/series/SP.POP.SCIE.RD.P6/country/all/time/Y); cooling down 35s & trying v2 REST...
-        -> REST recovered 1,973 rows (145 countries) for SP.POP.SCIE.RD.P6.
-      [78/89] wbgapi failed for SP.POP.TOTL (APIError: APIError: [429] Too Many Requests (https://api.worldbank.org/v2/en/sources/2/series/SP.POP.TOTL/country/all/time/YR1960;); cooling down 35s & trying v2 REST...
-        -> REST recovered 14,226 rows (216 countries) for SP.POP.TOTL.
-      [79/89] wbgapi failed for TM.VAL.AGRI.ZS.UN (APIError: APIError: [429] Too Many Requests (https://api.worldbank.org/v2/en/sources/2/series/TM.VAL.AGRI.ZS.UN/country/all/time/Y); cooling down 35s & trying v2 REST...
-        -> REST recovered 8,084 rows (198 countries) for TM.VAL.AGRI.ZS.UN.
-      [80/89] wbgapi failed for TM.VAL.FOOD.ZS.UN (APIError: APIError: [429] Too Many Requests (https://api.worldbank.org/v2/en/sources/2/series/TM.VAL.FOOD.ZS.UN/country/all/time/Y); cooling down 35s & trying v2 REST...
-        -> REST recovered 8,093 rows (198 countries) for TM.VAL.FOOD.ZS.UN.
-      [81/89] wbgapi failed for TM.VAL.FUEL.ZS.UN (APIError: APIError: [429] Too Many Requests (https://api.worldbank.org/v2/en/sources/2/series/TM.VAL.FUEL.ZS.UN/country/all/time/Y); cooling down 35s & trying v2 REST...
-        -> REST recovered 8,083 rows (198 countries) for TM.VAL.FUEL.ZS.UN.
-      [89/89] processed (89 series ingested)
-      WDI summary: wbgapi failed=7, REST recovered=7, final failed=0 []
-      [wb_wdi        ]  578817 rows | 216 countries |  89 series / 89 expected
+      [wb_wdi (cached)]  578817 rows | 216 countries |  89 series / 89 expected
 
 
 
@@ -510,7 +490,7 @@ def fetch_wb_other():
 df_wb_other = cached("wb_other", fetch_wb_other, refresh="wb_other" in REFRESH, expected_series=9)
 ```
 
-      [wb_other      ]   28890 rows | 224 countries |   9 series / 9 expected
+      [wb_other (cached)]   28890 rows | 224 countries |   9 series / 9 expected
 
 
 
@@ -552,7 +532,7 @@ def fetch_wb_edstats():
 df_wb_edstats = cached("wb_edstats", fetch_wb_edstats, refresh="wb_edstats" in REFRESH, expected_series=len(EDSTATS_CODES))
 ```
 
-      [wb_edstats    ]    9178 rows | 153 countries |   8 series / 8 expected
+      [wb_edstats (cached)]    9178 rows | 153 countries |   8 series / 8 expected
 
 
 
@@ -598,8 +578,7 @@ def fetch_imf_weo():
 df_imf_weo = cached("imf_weo", fetch_imf_weo, refresh="imf_weo" in REFRESH)
 ```
 
-    Fetching IMF WEO via SDMX...
-      [imf_weo       ]  110719 rows | 195 countries |  14 series
+      [imf_weo (cached)]  110719 rows | 195 countries |  14 series
 
 
 
@@ -691,7 +670,7 @@ def fetch_imf_cofer():
 df_imf_cofer = cached("imf_cofer", fetch_imf_cofer, refresh="imf_cofer" in REFRESH)
 ```
 
-      [imf_cofer     ]    6183 rows | 229 countries |   1 series
+      [imf_cofer (cached)]    6183 rows | 229 countries |   1 series
 
 
 
@@ -745,7 +724,7 @@ def fetch_eia_bulk():
 df_eia = cached("eia", fetch_eia_bulk, refresh="eia" in REFRESH, expected_series=3)
 ```
 
-      [eia           ]   28193 rows | 218 countries |   3 series / 3 expected
+      [eia (cached)  ]   28193 rows | 218 countries |   3 series / 3 expected
 
 
 
@@ -776,8 +755,7 @@ def fetch_vdem():
 df_vdem = cached("vdem", fetch_vdem, refresh="vdem" in REFRESH)
 ```
 
-    Streaming V-Dem v16 dataset into memory...
-      [vdem          ]  363220 rows | 176 countries |  16 series
+      [vdem (cached) ]  363220 rows | 176 countries |  16 series
 
 
 
@@ -830,8 +808,7 @@ def fetch_ndgain():
 df_ndgain = cached("ndgain", fetch_ndgain, refresh="ndgain" in REFRESH)
 ```
 
-    Streaming ND-GAIN archive into memory...
-      [ndgain        ]  969581 rows | 192 countries |  18 series
+      [ndgain (cached)]  969581 rows | 192 countries |  18 series
 
 
 
@@ -907,8 +884,7 @@ def fetch_owid():
 df_owid = cached("owid", fetch_owid, refresh="owid" in REFRESH, expected_series=len(OWID_CHARTS))
 ```
 
-    Fetching 5 OWID charts with strict Code-column checking...
-      [owid          ]   38569 rows | 250 countries |   5 series / 5 expected
+      [owid (cached) ]   38569 rows | 250 countries |   5 series / 5 expected
 
 
 
@@ -969,15 +945,7 @@ def fetch_ilostat():
 df_ilostat = cached("ilostat", fetch_ilostat, refresh="ilostat" in REFRESH)
 ```
 
-    Fetching ILOSTAT indicators...
-
-
-    KOS not found in ISO3
-    ANT not found in ISO3
-    ANT not found in ISO3
-
-
-      [ilostat       ]   11969 rows | 191 countries |   5 series
+      [ilostat (cached)]   11969 rows | 191 countries |   5 series
 
 
 
@@ -1084,28 +1052,7 @@ def fetch_bis():
 df_bis = cached("bis", fetch_bis, refresh="bis" in REFRESH)
 ```
 
-    Fetching BIS bulk files...
-
-
-    5A not found in ISO2
-    5R not found in ISO2
-    G2 not found in ISO2
-    XM not found in ISO2
-    4T not found in ISO2
-    XM not found in ISO2
-    5A not found in ISO2
-    4T not found in ISO2
-    5R not found in ISO2
-    G2 not found in ISO2
-    5A not found in ISO2
-    4T not found in ISO2
-    5R not found in ISO2
-    G2 not found in ISO2
-    XM not found in ISO2
-    XM not found in ISO2
-
-
-      [bis           ]    9596 rows |  52 countries |   5 series
+      [bis (cached)  ]    9596 rows |  52 countries |   5 series
 
 
 
@@ -1250,12 +1197,7 @@ def fetch_whr():
 df_whr = cached("whr", fetch_whr, refresh="whr" in REFRESH)
 ```
 
-    Probing WHR Table 2.1 & Figure 2.1 country-year panel routes...
-      WHR hit https://files.worldhappiness.report/WHR26_Data_Figure_2.1.xlsx: series=['WHR.LIFE_LADDER'], years=2011-2025, rows=2116
-      WHR hit https://files.worldhappiness.report/WHR25_Data_Figure_2.1.xlsx: series=['WHR.LIFE_LADDER'], years=2011-2024, rows=1969
-      WHR hit https://files.worldhappiness.report/WHR25_Data_Figure_2.1v3.xlsx: series=['WHR.LIFE_LADDER'], years=2011-2024, rows=1969
-      WHR WHR.LIFE_LADDER: 165 countries, years 2011..2025
-      [whr           ]    2106 rows | 165 countries |   1 series
+      [whr (cached)  ]    2106 rows | 165 countries |   1 series
 
 
 
@@ -1322,8 +1264,7 @@ def fetch_unhcr():
 df_unhcr = cached("unhcr", fetch_unhcr, refresh="unhcr" in REFRESH)
 ```
 
-    Fetching UNHCR displacement by country of origin...
-      [unhcr         ]    7497 rows | 214 countries |   1 series
+      [unhcr (cached)]    7497 rows | 214 countries |   1 series
 
 
 
@@ -1358,8 +1299,7 @@ def fetch_pip():
 df_pip = cached("pip", fetch_pip, refresh="pip" in REFRESH)
 ```
 
-    Fetching World Bank PIP...
-      [pip           ]    7764 rows | 172 countries |   3 series
+      [pip (cached)  ]    7764 rows | 172 countries |   3 series
 
 
 
@@ -1402,8 +1342,7 @@ def fetch_oecd():
 df_oecd = cached("oecd", fetch_oecd, refresh="oecd" in REFRESH)
 ```
 
-    Fetching OECD household savings rate...
-      [oecd          ]     850 rows |  35 countries |   1 series
+      [oecd (cached) ]     850 rows |  35 countries |   1 series
 
 
 
@@ -1464,4732 +1403,7 @@ def fetch_arwu():
 df_arwu = cached("arwu", fetch_arwu, refresh="arwu" in REFRESH)
 ```
 
-    Fetching ARWU rankings...
-
-
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Macau
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-
-
-      [arwu          ]    3500 rows | 250 countries |   2 series
+      [arwu (cached) ]    3500 rows | 250 countries |   2 series
 
 
 
@@ -6248,8 +1462,7 @@ def fetch_pwt():
 df_pwt = cached("pwt", fetch_pwt, refresh="pwt" in REFRESH)
 ```
 
-    Loading Penn World Table 11.0...
-      [pwt           ]   52185 rows | 185 countries |   6 series
+      [pwt (cached)  ]   52185 rows | 185 countries |   6 series
 
 
 
@@ -6293,29 +1506,7 @@ def fetch_wid():
 df_wid = cached("wid", fetch_wid, refresh="wid" in REFRESH, expected_series=4)
 ```
 
-      downloading WID bulk zip (~900 MB) (attempt 1/3, resume=0 MB)...
-        100 MB
-        200 MB
-        300 MB
-        400 MB
-        500 MB
-        600 MB
-        700 MB
-
-
-    CS not found in ISO2
-    DD not found in ISO2
-    KS not found in ISO2
-    SU not found in ISO2
-    YU not found in ISO2
-    ZZ not found in ISO2
-    AN not found in ISO2
-    XC not found in ISO2
-    XE not found in ISO2
-    XI not found in ISO2
-
-
-      [wid           ]   45070 rows | 215 countries |   4 series / 4 expected
+      [wid (cached)  ]   45070 rows | 215 countries |   4 series / 4 expected
 
 
 
@@ -6346,7 +1537,7 @@ def fetch_who_uhc():
 df_who = cached("who", fetch_who_uhc, refresh="who" in REFRESH)
 ```
 
-      [who           ]    4680 rows | 195 countries |   1 series
+      [who (cached)  ]    4680 rows | 195 countries |   1 series
 
 
 
@@ -6381,7 +1572,7 @@ def fetch_oecd_labour():
 df_oecd_lab = cached("oecd_lab", fetch_oecd_labour, refresh="oecd_lab" in REFRESH)
 ```
 
-      [oecd_lab      ]    6156 rows |  75 countries |   3 series
+      [oecd_lab (cached)]    6156 rows |  75 countries |   3 series
 
 
 
@@ -6518,29 +1709,7 @@ def fetch_bis_fin():
 df_bis_fin = cached("bis_fin", fetch_bis_fin, refresh="bis_fin" in REFRESH, expected_series=5)
 ```
 
-      downloading BIS WS_LBS_D_PUB (attempt 1/8, resume=0 MB)...
-        100 MB
-        200 MB
-        300 MB
-      downloading BIS WS_DER_OTC_TOV (attempt 1/8, resume=0 MB)...
-      downloading BIS WS_DEBT_SEC2_PUB (attempt 1/8, resume=0 MB)...
-        100 MB
-
-
-    4W not found in ISO2
-    4U not found in ISO2
-    1C not found in ISO2
-    1Z not found in ISO2
-    5R not found in ISO2
-    AN not found in ISO2
-    3C not found in ISO2
-    4T not found in ISO2
-    C9 not found in ISO2
-    CS not found in ISO2
-    4Y not found in ISO2
-
-
-      [bis_fin       ]   24974 rows | 250 countries |   5 series / 5 expected
+      [bis_fin (cached)]   24974 rows | 250 countries |   5 series / 5 expected
 
 
 
@@ -6579,8 +1748,7 @@ def fetch_hdr():
 df_hdr = cached("hdr", fetch_hdr, refresh="hdr" in REFRESH)
 ```
 
-    Fetching UNDP HDR composite time series...
-      [hdr           ]   12391 rows | 195 countries |   2 series
+      [hdr (cached)  ]   12391 rows | 195 countries |   2 series
 
 
 
@@ -6767,48 +1935,7 @@ def fetch_unctad():
 df_unctad = cached("unctad", fetch_unctad, refresh="unctad" in REFRESH, expected_series=1)
 ```
 
-    Fetching UNCTAD Liner Shipping Connectivity Index...
-      UNCTAD py7zr extract note (ModuleNotFoundError: No module named 'py7zr'); trying CLI fallback...
-
-
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    Netherlands Antilles not found in regex
-    Serbia and Montenegro not found in regex
-
-
-      UNCTAD.LSCI parsed: 187 countries, years 2006..2025
-      [unctad        ]    3549 rows | 187 countries |   1 series / 1 expected
+      [unctad (cached)]    3549 rows | 187 countries |   1 series / 1 expected
 
 
 
@@ -7014,23 +2141,8 @@ df_wb_debt = cached("wb_debt", fetch_wb_debt, refresh="wb_debt" in REFRESH)
 df_imf_fin = cached("imf_fin", fetch_imf_fin, refresh="imf_fin" in REFRESH)
 ```
 
-    Probing WB specialized debt DBs (22 QEDS SDDS, 23 QEDS GDDS)...
-
-
-    Euro area not found in regex
-
-
-      WB-QEDS-SDDS: 128 countries, max year 2025
-      [wb_debt       ]    2300 rows | 128 countries |   1 series
-    Probing IMF SDMX 3.0 MFS_IR (rates) & MFS_MA (broad money growth)...
-      IMF.MFS_IR_POLICY_RATE (MFS166_RT_PT_A_PT): 82 countries, max year 2025
-      IMF.MFS_IR_MONEY_MARKET_RATE (MMRT_RT_PT_A_PT): 89 countries, max year 2025
-      IMF.MFS_IR_DEPOSIT_RATE (MFS135_RT_PT_A_PT): 138 countries, max year 2025
-      IMF.MFS_IR_LENDING_RATE (MFS162_RT_PT_A_PT): 133 countries, max year 2025
-      IMF.MFS_IR_TBILL_RATE (GSTBILY_RT_PT_A_PT): 85 countries, max year 2025
-      IMF.MFS_IR_BOND_YIELD (S13BOND_RT_PT_A_PT): 67 countries, max year 2025
-      IMF.MFS_BROAD_MONEY_YOY (BM_MAI): 144 countries, max year 2025
-      [imf_fin       ]   21478 rows | 169 countries |   7 series
+      [wb_debt (cached)]    2300 rows | 128 countries |   1 series
+      [imf_fin (cached)]   21478 rows | 169 countries |   7 series
 
 
 
@@ -7087,8 +2199,7 @@ def fetch_oecd_work():
 df_oecd_work = cached("oecd_work", fetch_oecd_work, refresh="oecd_work" in REFRESH, expected_series=2)
 ```
 
-    Fetching OECD effective retirement age and annual hours worked...
-      [oecd_work     ]    2407 rows |  52 countries |   2 series / 2 expected
+      [oecd_work (cached)]    2407 rows |  52 countries |   2 series / 2 expected
 
 
 
@@ -7133,8 +2244,7 @@ def fetch_owid_pisa():
 df_owid_pisa = cached("owid_pisa", fetch_owid_pisa, refresh="owid_pisa" in REFRESH, expected_series=3)
 ```
 
-    Fetching PISA (Math, Reading, Science) via OWID academic-performance...
-      [owid_pisa     ]     261 rows |  87 countries |   3 series / 3 expected
+      [owid_pisa (cached)]     261 rows |  87 countries |   3 series / 3 expected
 
 
 
@@ -7160,8 +2270,7 @@ def fetch_uis():
 df_uis = cached("uis", fetch_uis, refresh="uis" in REFRESH, expected_series=1)
 ```
 
-    Fetching UNESCO UIS CR.3 (upper secondary completion rate)...
-      [uis           ]    1912 rows | 184 countries |   1 series / 1 expected
+      [uis (cached)  ]    1912 rows | 184 countries |   1 series / 1 expected
 
 
 
@@ -7234,9 +2343,7 @@ def fetch_emdat():
 df_emdat = cached("emdat", fetch_emdat, refresh="emdat" in REFRESH, expected_series=1)
 ```
 
-    Fetching EM-DAT natural disaster deaths via OWID...
-      EM-DAT zero-filled sparse panel (raw density=0.36, raw zero_share=0.26) -> 16,492 rows (217 countries, 1950..2025).
-      [emdat         ]   16492 rows | 217 countries |   1 series / 1 expected
+      [emdat (cached)]   16492 rows | 217 countries |   1 series / 1 expected
 
 
 
@@ -7345,9 +2452,7 @@ def fetch_wb_bready():
 df_wb_bready = cached("wb_bready", fetch_wb_bready, refresh="wb_bready" in REFRESH)
 ```
 
-    Probing World Bank B-READY (v2 API + Data360 fallback)...
-      WB B-READY ingested: 15 series, 100 countries.
-      [wb_bready     ]    1500 rows | 100 countries |  15 series
+      [wb_bready (cached)]    1500 rows | 100 countries |  15 series
 
 
 
@@ -7464,10 +2569,7 @@ def fetch_wipo_gii():
 df_wipo_gii = cached("wipo_gii", fetch_wipo_gii, refresh="wipo_gii" in REFRESH)
 ```
 
-    Fetching WIPO Global Innovation Index (2024/2025 Excel workbooks)...
-      WIPO GII 2025: parsed 278 rows across ['WIPO.GII_SCORE', 'WIPO.NEW_MAJOR_WEBSITES']
-      WIPO GII 2024: parsed 266 rows across ['WIPO.GII_SCORE', 'WIPO.NEW_MAJOR_WEBSITES']
-      [wipo_gii      ]     544 rows | 139 countries |   2 series
+      [wipo_gii (cached)]     544 rows | 139 countries |   2 series
 
 
 
@@ -7702,12 +2804,14 @@ def build_derived(df_base):
 
     # 14. GDP-normalized Reserve Currency Shares (ResQ: share / NGDPD in bn USD)
     if not imf_ngdpd.empty and not gdp_cd.empty:
-        ratio = (imf_ngdpd / (gdp_cd / 1e9).where(gdp_cd > 0)).stack().dropna()
+        ratio = (imf_ngdpd / gdp_cd.where(gdp_cd > 0)).stack().dropna()
         if not ratio.empty:
             med_ratio = float(ratio.median())
-            print(f"  Unit parity check IMF.NGDPD / (NY.GDP.MKTP.CD / 1e9): median={med_ratio:.4f}")
-    gdp_bn = (imf_ngdpd.combine_first(gdp_cd / 1e9) if not imf_ngdpd.empty else (gdp_cd / 1e9)).where(lambda x: x > 0)
-    if not gdp_bn.empty:
+            print(f"  Unit parity check IMF.NGDPD / NY.GDP.MKTP.CD: median={med_ratio:.4f}")
+            assert 0.9 < med_ratio < 1.1, f"Unexpected USD parity ratio: {med_ratio}"
+    gdp_usd = (imf_ngdpd.combine_first(gdp_cd) if not imf_ngdpd.empty else gdp_cd).where(lambda x: x > 0)
+    if not gdp_usd.empty:
+        gdp_bn = gdp_usd / 1e9
         for src_code, out_code in [
             ("IMF.COFER_SHARE", "DERIVED.RES_COFER_PCT_GDP"),
             ("BIS.FX_TURNOVER_SHARE", "DERIVED.RES_FX_PCT_GDP"),
@@ -7718,8 +2822,6 @@ def build_derived(df_base):
                 _emit(s_mat / gdp_bn, out_code, proj_flag=False)
 
     # 15. Royalty Payments / Receipts % of GDP (culture/innovation)
-    gdp_usd = (gdp_cd.combine_first(imf_ngdpd * 1e9) if not gdp_cd.empty else (imf_ngdpd * 1e9)).where(lambda x: x > 0)
-    if not gdp_usd.empty:
         for src_code, out_code in [
             ("BM.GSR.ROYL.CD", "DERIVED.ROYL_PAY_PCT_GDP"),
             ("BX.GSR.ROYL.CD", "DERIVED.ROYL_REC_PCT_GDP"),
@@ -7781,7 +2883,7 @@ print(f"Master table initial assembly: {len(df_full):,} observations across {df_
 ```
 
     Building derived series (before filtering is_projection == True)...
-      Unit parity check IMF.NGDPD / (NY.GDP.MKTP.CD / 1e9): median=1000014558.4410
+      Unit parity check IMF.NGDPD / NY.GDP.MKTP.CD: median=1.0000
     Derived series built: 226,121 rows, 36 series.
     Master table initial assembly: 1,723,163 observations across 250 countries and 271 series.
 
@@ -8090,9 +3192,30 @@ if any(_s2_pass(c) for c in ("DT.DOD.DECT.GN.ZS", "DT.TDS.DECT.EX.ZS", "DERIVED.
     ], "appendix_concept", 133))
 
 _monetary_comps = [
-    comp("policy_rate", 1.0, [alt("BIS.CBPOL.POLICY_RATE_END", "exact", -1), alt("BIS.CBPOL.POLICY_RATE_AVG", "substitute_source", -1)], "appendix_concept", 141),
-    comp("real_policy_rate", 1.0, [alt("DERIVED.REAL_POLICY_RATE", "exact", -1)], "appendix_concept", 141),
-    comp("inflation", 1.0, [alt("IMF.PCPIPCH", "exact", -1), alt("FP.CPI.TOTL.ZG", "substitute_source", -1)], "appendix_concept", 141),
+    comp("policy_rate", 0.20, [
+        alt("BIS.CBPOL.POLICY_RATE_END", "exact", -1),
+        alt("BIS.CBPOL.POLICY_RATE_AVG", "substitute_source", -1),
+        alt("IMF.MFS_IR_POLICY_RATE", "substitute_source", -1),
+        alt("IMF.MFS_IR_MONEY_MARKET_RATE", "proxy_concept", -1),
+    ], "appendix_concept", 141),
+    comp("real_policy_rate", 0.20, [
+        alt("DERIVED.REAL_POLICY_RATE", "exact", -1),
+        alt("DERIVED.MFS_REAL_RATE", "substitute_source", -1),
+        alt("FR.INR.RINR", "substitute_source", -1),
+    ], "appendix_concept", 141),
+    comp("lending_rate", 0.20, [
+        alt("IMF.MFS_IR_LENDING_RATE", "exact", -1),
+        alt("FR.INR.LEND", "substitute_source", -1),
+        alt("IMF.MFS_IR_DEPOSIT_RATE", "proxy_concept", -1),
+    ], "appendix_concept", 141),
+    comp("money_growth", 0.20, [
+        alt("IMF.MFS_BROAD_MONEY_YOY", "exact", +1),
+        alt("FM.LBL.BMNY.ZG", "substitute_source", +1),
+    ], "appendix_concept", 141),
+    comp("inflation", 0.20, [
+        alt("IMF.PCPIPCH", "exact", -1),
+        alt("FP.CPI.TOTL.ZG", "substitute_source", -1),
+    ], "appendix_concept", 141),
 ]
 for _m_name, _m_code, _m_dir in [
     ("imf_policy_rate", "IMF.MFS_IR_POLICY_RATE", -1),
@@ -8490,9 +3613,9 @@ print("Weight sums != 1.0:", check_tree_weights(RAY_DALIO_GAUGE_TREES) or "none"
 print("S-3 Resolution state counts:", df_resolution["state"].value_counts().to_dict())
 ```
 
-    Retention: kept 214 series (1,512,539 rows).
+    Retention: kept 220 series (1,543,313 rows).
     Weight sums != 1.0: none
-    S-3 Resolution state counts: {'live': 140}
+    S-3 Resolution state counts: {'live': 140, 'dropped': 2}
 
 
 
@@ -8506,9 +3629,9 @@ def _stack_all(m):
 
 def _resid_mode(leaf_path, comp_name):
     if leaf_path == "productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj":
-        return "log_ols" if comp_name == "quality" else "ols"
+        return "cost_value_z"
     if leaf_path == "productivity_gauge/what_you_pay_vs_what_you_get/labor_productivity_cost_adj":
-        return "log_ols"
+        return "cost_ratio_log"
     if (
         leaf_path.startswith("productivity_gauge/what_you_pay_vs_what_you_get/working_hard")
         or leaf_path.startswith("productivity_gauge/what_you_pay_vs_what_you_get/investing")
@@ -8516,6 +3639,43 @@ def _resid_mode(leaf_path, comp_name):
     ):
         return "ols"
     return "none"
+
+def prepare_income_adjusted(mat, x_ln_gdp_pc, mode, min_cross_section=MIN_CROSS_SECTION):
+    """
+    - 'ols': cross-sectional OLS residual vs ln(NGDPDPC) (income-stage adjustment for culture/working_hard/investing).
+    - 'cost_ratio_log': ln(output_per_worker) - ln(NGDPDPC) (direct labor-cost arbitrage).
+    - 'cost_value_z': winsorized z(metric) - winsorized z(ln(NGDPDPC)) (balanced quality-per-dollar arbitrage).
+    """
+    out = pd.DataFrame(np.nan, index=mat.index, columns=mat.columns)
+    min_n = max(2, int(min_cross_section))
+    for y in mat.index:
+        valid = mat.loc[y].notna() & x_ln_gdp_pc.loc[y].notna()
+        if int(valid.sum()) < min_n:
+            continue
+        x = x_ln_gdp_pc.loc[y, valid].astype(float)
+        yv = mat.loc[y, valid].astype(float)
+        if mode == "cost_ratio_log":
+            out.loc[y, valid] = np.log(yv.clip(lower=1e-6)) - x
+        elif mode == "cost_value_z":
+            x_lo, x_hi = np.nanpercentile(x, [1.0, 99.0])
+            y_lo, y_hi = np.nanpercentile(yv, [1.0, 99.0])
+            xw, yw = np.clip(x, x_lo, x_hi), np.clip(yv, y_lo, y_hi)
+            sx = float(np.std(xw, ddof=0)) or 1.0
+            sy = float(np.std(yw, ddof=0)) or 1.0
+            zx = (x - float(np.mean(xw))) / sx
+            zy = (yv - float(np.mean(yw))) / sy
+            out.loc[y, valid] = zy - zx
+        elif mode == "ols":
+            x_lo, x_hi = np.nanpercentile(x, [1.0, 99.0])
+            y_lo, y_hi = np.nanpercentile(yv, [1.0, 99.0])
+            xw, yw = np.clip(x, x_lo, x_hi), np.clip(yv, y_lo, y_hi)
+            var_x = float(np.var(xw))
+            if var_x <= 1e-12:
+                continue
+            beta = float(np.cov(xw, yw, ddof=0)[0, 1] / var_x)
+            alpha = float(np.mean(yw) - beta * np.mean(xw))
+            out.loc[y, valid] = yv - (alpha + beta * x)
+    return out
 
 def residualize_against_income(mat, x_ln_gdp_pc, use_log_y=False, min_cross_section=MIN_CROSS_SECTION):
     """Cross-sectional OLS residualization vs ln(NGDPDPC) with 1%/99% winsorized slope fit."""
@@ -8670,10 +3830,10 @@ def run_gauge_engine(df, trees, year_floor=YEAR_FLOOR, target_end_year=TARGET_EN
             if rmode not in prep_cache:
                 if rmode == "none":
                     prep_cache[rmode] = w
-                elif rmode == "ols":
-                    prep_cache[rmode] = residualize_against_income(w, x_ln_gdp_pc, use_log_y=False, min_cross_section=min_n)
-                elif rmode == "log_ols":
-                    prep_cache[rmode] = residualize_against_income(w, x_ln_gdp_pc, use_log_y=True, min_cross_section=min_n)
+                else:
+                    prep_cache[rmode] = prepare_income_adjusted(
+                        w, x_ln_gdp_pc, rmode, min_cross_section=min_n
+                    )
 
         for d, rmode in specs:
             directed = prep_cache[rmode] * d
@@ -8893,36 +4053,36 @@ display(_v.pivot_table(index="country_code", columns="gauge", values=["total", "
 
 ```csv
 gauge.country_code,quality_only.economic_output,quality_only.education,quality_only.financial_center,quality_only.geology,quality_only.infrastructure_and_investment,quality_only.innovation_and_technology,quality_only.military,quality_only.reserve_currency,quality_only.trade,total.economic_output,total.education,total.financial_center,total.geology,total.infrastructure_and_investment,total.innovation_and_technology,total.military,total.reserve_currency,total.trade
-ARG,55.0,62.0,43.0,69.0,47.0,61.0,43.0,72.0,38.0,80.0,75.0,48.0,81.0,66.0,73.0,58.0,73.0,82.0
-AUS,86.0,91.0,95.0,86.0,76.0,92.0,93.0,98.0,75.0,90.0,88.0,95.0,91.0,84.0,92.0,76.0,98.0,91.0
-BRA,46.0,59.0,89.0,86.0,50.0,70.0,57.0,76.0,33.0,84.0,77.0,84.0,92.0,72.0,81.0,67.0,79.0,91.0
-CAN,85.0,90.0,97.0,84.0,73.0,90.0,88.0,96.0,79.0,92.0,88.0,97.0,91.0,84.0,93.0,75.0,98.0,94.0
-CHE,97.0,90.0,95.0,56.0,90.0,95.0,88.0,98.0,98.0,89.0,80.0,95.0,57.0,89.0,94.0,72.0,98.0,94.0
-CHN,51.0,67.0,96.0,47.0,93.0,92.0,74.0,92.0,42.0,88.0,84.0,97.0,73.0,96.0,95.0,93.0,98.0,100.0
-DEU,87.0,90.0,91.0,54.0,75.0,96.0,95.0,NaN,84.0,95.0,91.0,94.0,69.0,86.0,97.0,79.0,NaN,99.0
-ESP,80.0,66.0,92.0,60.0,75.0,81.0,87.0,NaN,73.0,91.0,77.0,93.0,71.0,84.0,87.0,75.0,NaN,93.0
-FRA,84.0,85.0,89.0,63.0,69.0,93.0,90.0,NaN,76.0,94.0,88.0,92.0,76.0,82.0,95.0,96.0,NaN,97.0
-GBR,84.0,91.0,93.0,58.0,65.0,93.0,93.0,98.0,79.0,93.0,92.0,96.0,70.0,80.0,96.0,97.0,99.0,97.0
-IDN,36.0,33.0,88.0,83.0,75.0,61.0,32.0,75.0,27.0,82.0,56.0,77.0,90.0,84.0,73.0,60.0,76.0,88.0
-IND,28.0,41.0,98.0,46.0,79.0,73.0,37.0,75.0,16.0,81.0,61.0,90.0,72.0,88.0,83.0,83.0,79.0,95.0
-ITA,82.0,63.0,87.0,46.0,70.0,87.0,87.0,NaN,73.0,92.0,76.0,90.0,63.0,81.0,91.0,76.0,NaN,96.0
-JPN,79.0,85.0,97.0,39.0,85.0,96.0,81.0,97.0,63.0,94.0,89.0,98.0,62.0,91.0,97.0,74.0,99.0,98.0
-KOR,84.0,92.0,98.0,40.0,93.0,99.0,89.0,76.0,77.0,92.0,89.0,96.0,56.0,95.0,99.0,76.0,77.0,97.0
-MEX,49.0,48.0,76.0,62.0,57.0,46.0,51.0,78.0,57.0,84.0,70.0,76.0,78.0,75.0,66.0,64.0,79.0,95.0
-NLD,93.0,88.0,92.0,73.0,78.0,93.0,96.0,NaN,96.0,90.0,84.0,94.0,64.0,84.0,94.0,77.0,NaN,98.0
-RUS,74.0,70.0,79.0,67.0,67.0,81.0,94.0,73.0,43.0,93.0,81.0,83.0,83.0,81.0,87.0,98.0,75.0,92.0
-SAU,88.0,68.0,91.0,62.0,89.0,75.0,98.0,74.0,67.0,92.0,78.0,86.0,65.0,91.0,81.0,79.0,75.0,90.0
-SGP,100.0,79.0,91.0,41.0,85.0,96.0,99.0,81.0,100.0,90.0,68.0,92.0,35.0,87.0,94.0,77.0,80.0,96.0
-TUR,70.0,55.0,74.0,49.0,85.0,84.0,79.0,76.0,53.0,90.0,66.0,80.0,68.0,91.0,88.0,73.0,78.0,89.0
-USA,95.0,91.0,98.0,70.0,68.0,96.0,98.0,99.0,67.0,98.0,95.0,99.0,85.0,84.0,98.0,99.0,100.0,100.0
-ZAF,34.0,54.0,94.0,78.0,46.0,53.0,31.0,80.0,36.0,74.0,72.0,85.0,81.0,64.0,67.0,55.0,78.0,84.0
+ARG,54.0,62.0,43.0,69.0,47.0,61.0,43.0,72.0,39.0,80.0,75.0,47.0,81.0,66.0,73.0,58.0,73.0,82.0
+AUS,86.0,91.0,95.0,86.0,76.0,92.0,93.0,98.0,74.0,90.0,88.0,95.0,91.0,85.0,93.0,76.0,98.0,91.0
+BRA,46.0,58.0,86.0,85.0,51.0,71.0,57.0,76.0,33.0,84.0,77.0,83.0,92.0,73.0,82.0,67.0,79.0,91.0
+CAN,85.0,89.0,97.0,83.0,74.0,91.0,88.0,96.0,79.0,92.0,88.0,97.0,90.0,85.0,93.0,75.0,98.0,94.0
+CHE,97.0,89.0,95.0,57.0,91.0,95.0,88.0,98.0,98.0,89.0,79.0,95.0,57.0,89.0,94.0,72.0,98.0,94.0
+CHN,51.0,64.0,96.0,48.0,93.0,90.0,73.0,92.0,42.0,88.0,82.0,97.0,74.0,96.0,95.0,93.0,98.0,100.0
+DEU,87.0,89.0,89.0,55.0,75.0,96.0,95.0,NaN,85.0,95.0,90.0,93.0,69.0,86.0,97.0,79.0,NaN,99.0
+ESP,80.0,66.0,92.0,61.0,75.0,82.0,87.0,NaN,73.0,91.0,77.0,93.0,72.0,84.0,88.0,75.0,NaN,93.0
+FRA,84.0,84.0,86.0,64.0,68.0,93.0,90.0,NaN,76.0,94.0,88.0,91.0,76.0,82.0,95.0,96.0,NaN,97.0
+GBR,84.0,89.0,93.0,59.0,65.0,93.0,94.0,98.0,79.0,93.0,91.0,96.0,71.0,80.0,96.0,97.0,99.0,97.0
+IDN,36.0,32.0,88.0,83.0,74.0,61.0,31.0,75.0,27.0,82.0,56.0,78.0,90.0,84.0,73.0,60.0,76.0,88.0
+IND,28.0,40.0,98.0,47.0,79.0,74.0,37.0,75.0,16.0,81.0,60.0,90.0,72.0,88.0,83.0,83.0,79.0,95.0
+ITA,82.0,62.0,85.0,46.0,71.0,87.0,87.0,NaN,72.0,92.0,75.0,88.0,63.0,81.0,91.0,76.0,NaN,96.0
+JPN,80.0,84.0,97.0,42.0,85.0,96.0,81.0,97.0,62.0,94.0,89.0,98.0,63.0,91.0,98.0,74.0,99.0,98.0
+KOR,84.0,92.0,98.0,41.0,93.0,99.0,89.0,76.0,77.0,92.0,89.0,96.0,57.0,95.0,99.0,76.0,77.0,97.0
+MEX,48.0,46.0,73.0,63.0,59.0,46.0,51.0,78.0,52.0,83.0,69.0,75.0,78.0,76.0,66.0,64.0,79.0,95.0
+NLD,93.0,88.0,92.0,74.0,78.0,93.0,96.0,NaN,96.0,90.0,84.0,94.0,64.0,84.0,94.0,77.0,NaN,98.0
+RUS,75.0,68.0,77.0,67.0,69.0,81.0,95.0,73.0,43.0,93.0,80.0,82.0,83.0,83.0,87.0,98.0,75.0,92.0
+SAU,88.0,68.0,91.0,63.0,89.0,75.0,98.0,74.0,66.0,92.0,78.0,86.0,65.0,91.0,81.0,79.0,75.0,90.0
+SGP,100.0,79.0,91.0,43.0,85.0,96.0,99.0,81.0,100.0,90.0,69.0,92.0,41.0,87.0,94.0,77.0,80.0,96.0
+TUR,65.0,54.0,72.0,48.0,85.0,84.0,78.0,76.0,48.0,88.0,65.0,80.0,68.0,91.0,88.0,73.0,78.0,89.0
+USA,95.0,91.0,98.0,71.0,68.0,96.0,98.0,99.0,66.0,98.0,95.0,99.0,85.0,84.0,98.0,99.0,100.0,100.0
+ZAF,34.0,56.0,94.0,78.0,47.0,53.0,30.0,80.0,37.0,74.0,74.0,85.0,81.0,64.0,67.0,55.0,78.0,84.0
 ```
 
 
 
 
 ```python
-# 7a. [prep] Appendix Audit Ledger, Pruned Gap Provenance & Diagnostic QA Reports
+# 7a. [qa / audit] Appendix Audit Ledger, Pruned Gap Provenance & Diagnostic QA Reports
 from IPython.display import display
 from scipy.stats import spearmanr
 
@@ -9053,7 +4213,7 @@ PRUNED_GAP_PROVENANCE = {
     50: ("dropped", "DISCONTINUED"),
     55: ("dropped", "DISCONTINUED"),
     56: ("dropped", "DISCONTINUED"),
-    64: ("gap", "MANUAL_DOWNLOAD"),
+    # 64: ("gap", "MANUAL_DOWNLOAD"),
     "WVS": ("gap", "MANUAL_DOWNLOAD"),
     "GEM": ("gap", "MANUAL_DOWNLOAD"),
     "GFCI": ("gap", "NO_PUBLIC_ROUTE"),
@@ -9063,7 +4223,7 @@ PRUNED_GAP_PROVENANCE = {
     "DEBT_FOR": ("gap", "NO_PUBLIC_ROUTE"),
     "VC": ("gap", "PROPRIETARY"),
     "INFRA": ("gap", "PROPRIETARY"),
-    "WIPO_GII": ("gap", "PROBED_FAILED"),
+    # "WIPO_GII": ("gap", "PROBED_FAILED"),
     "ILO_CB": ("dropped", "DISCONTINUED"),
     "ILO_MINW": ("dropped", "LOW_COVERAGE"),
     "COVID": ("dropped", "DISCONTINUED"),
@@ -9351,7 +4511,7 @@ show("7. Resolution table (S-3)", df_resolution, None)
 
 
 
-    2. Registry status counts: {'wired': 132, 'stand_in': 41, 'derived_input': 38, 'carried': 3}
+    2. Registry status counts: {'wired': 139, 'stand_in': 43, 'derived_input': 35, 'carried': 3}
     === 3. Dead candidates (in live tree, 0 rows) (0 rows) ===
 
 
@@ -9362,7 +4522,7 @@ show("7. Resolution table (S-3)", df_resolution, None)
 
 
 
-    === 4. Tree export / effective weights (140 rows) ===
+    === 4. Tree export / effective weights (142 rows) ===
 
 
 
@@ -9377,21 +4537,21 @@ show("7. Resolution table (S-3)", df_resolution, None)
 6,health_index,health_index,air_pollution,,appendix,136,[39],0.050000,0.050000,appendix,EN.ATM.PM25.MC.M3,substitute_source,live,"EN.ATM.PM25.MC.M3[sub,-1]"
 7,health_index,health_index,safely_managed_drinking_water,,appendix,136,[42],0.050000,0.050000,appendix,SH.H2O.SMDW.ZS,exact,live,"SH.H2O.SMDW.ZS[exa,+1] > SH.H2O.BASW.ZS[pro,+1]"
 8,health_index,health_index,basic_sanitation,,appendix,136,[W02],0.050000,0.050000,appendix,SH.STA.BASS.ZS,exact,live,"SH.STA.BASS.ZS[exa,+1] > SH.STA.SMSS.ZS[pro,+1]"
-9,happiness_index,happiness_index,life_satisfaction,,appendix,136,"[WHR_AFF, W03]",1.000000,1.000000,appendix,WHR.LIFE_LADDER,exact,live,"WHR.LIFE_LADDER[exa,+1] > WHR.CANTRIL_LADDER[s..."
-10,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_ge...,quality,,appendix_concept,162,[29],0.500000,0.087500,heuristic,DERIVED.PISA_MEAN,exact,live,"DERIVED.PISA_MEAN[exa,+1] > HD.HCI.HLOS[pro,+1..."
-11,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_ge...,attainment,,appendix,162,[16],0.500000,0.087500,heuristic,HDR.MYS,substitute_source,live,"BAR.SCHL.25UP[exa,+1] > HDR.MYS[sub,+1] > HDR...."
-12,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_ge...,output_per_worker,,appendix,165,[48],1.000000,0.175000,heuristic,PWT.RGDPO_PER_WORKER,exact,live,"PWT.RGDPO_PER_WORKER[exa,+1] > SL.GDP.PCAP.EM...."
-13,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_ge...,avg_hours,,appendix,158,[28],0.666667,0.116667,appendix,ILO.HOURS_WEEKLY_MALE,exact,live,"ILO.HOURS_WEEKLY_MALE[exa,+1] > ILO.HOURS_WEEK..."
-14,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_ge...,dependency_ratio_10y_fwd_change,,appendix,158,[W04],0.333333,0.058333,appendix,DERIVED.DEPENDENCY_RATIO_CHG_FWD10,exact,live,"DERIVED.DEPENDENCY_RATIO_CHG_FWD10[exa,-1]"
-15,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_ge...,investment_pct_gdp,,appendix,158,[W05],0.176136,0.030824,appendix,NE.GDI.FTOT.ZS,exact,live,"NE.GDI.FTOT.ZS[exa,+1] > IMF.NID_NGDP[pro,+1] ..."
-16,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_ge...,household_savings_rate,,appendix,158,[OECD_SAV],0.176136,0.030824,appendix,OECD.HH_SAVINGS_RATE,exact,live,"OECD.HH_SAVINGS_RATE[exa,+1] > IMF.NGSD_NGDP[p..."
-17,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_ge...,capital_productivity,,appendix,158,[W08],0.176136,0.030824,appendix,DERIVED.CAPITAL_PRODUCTIVITY,exact,live,"DERIVED.CAPITAL_PRODUCTIVITY[exa,+1]"
-18,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_ge...,capital_stock_growth,,appendix,158,[W09],0.176136,0.030824,appendix,PWT.RKNA_GROWTH,exact,live,"PWT.RKNA_GROWTH[exa,+1]"
-19,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_ge...,income_volatility,,appendix,158,"[49, W06]",0.147727,0.025852,appendix,DERIVED.GDP_GROWTH_VOL10,exact,live,"DERIVED.GDP_GROWTH_VOL10[exa,-1]"
-20,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_ge...,inflation_volatility,,appendix,158,[W07],0.147727,0.025852,appendix,DERIVED.INFLATION_VOL10,exact,live,"DERIVED.INFLATION_VOL10[exa,-1]"
+9,happiness_index,happiness_index,life_satisfaction,,appendix,136,"[WHR_AFF, W03]",1.000000,1.000000,appendix,WHR.LIFE_LADDER,exact,live,"WHR.LIFE_LADDER[exa,+1] > WHR.CANTRIL_LADDER[sub,+1]"
+10,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,quality,,appendix_concept,162,[29],0.500000,0.087500,heuristic,DERIVED.PISA_MEAN,exact,live,"DERIVED.PISA_MEAN[exa,+1] > HD.HCI.HLOS[pro,+1] > UIS.CR3[pro,+1]"
+11,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,attainment,,appendix,162,[16],0.500000,0.087500,heuristic,HDR.MYS,substitute_source,live,"BAR.SCHL.25UP[exa,+1] > HDR.MYS[sub,+1] > HDR.EYS[pro,+1] > HD.HCI.EYRS[pro,+1] > SE.TER.CUAT.BA.ZS[pro,+1]"
+12,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/labor_productivity_cost_adj,output_per_worker,,appendix,165,[48],1.000000,0.175000,heuristic,PWT.RGDPO_PER_WORKER,exact,live,"PWT.RGDPO_PER_WORKER[exa,+1] > SL.GDP.PCAP.EM.KD[sub,+1]"
+13,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/working_hard,avg_hours,,appendix,158,[28],0.666667,0.116667,appendix,ILO.HOURS_WEEKLY_MALE,exact,live,"ILO.HOURS_WEEKLY_MALE[exa,+1] > ILO.HOURS_WEEKLY_TOTAL[sub,+1] > DERIVED.PWT_HOURS_WEEKLY[pro,+1] > OECD.HOURS_WEEKLY[pro,+1]"
+14,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/working_hard,dependency_ratio_10y_fwd_change,,appendix,158,[W04],0.333333,0.058333,appendix,DERIVED.DEPENDENCY_RATIO_CHG_FWD10,exact,live,"DERIVED.DEPENDENCY_RATIO_CHG_FWD10[exa,-1]"
+15,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,investment_pct_gdp,,appendix,158,[W05],0.176136,0.030824,appendix,NE.GDI.FTOT.ZS,exact,live,"NE.GDI.FTOT.ZS[exa,+1] > IMF.NID_NGDP[pro,+1] > NE.GDI.TOTL.ZS[pro,+1]"
+16,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,household_savings_rate,,appendix,158,[OECD_SAV],0.176136,0.030824,appendix,OECD.HH_SAVINGS_RATE,exact,live,"OECD.HH_SAVINGS_RATE[exa,+1] > IMF.NGSD_NGDP[pro,+1] > NY.GNS.ICTR.ZS[pro,+1] > NY.GDS.TOTL.ZS[pro,+1]"
+17,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,capital_productivity,,appendix,158,[W08],0.176136,0.030824,appendix,DERIVED.CAPITAL_PRODUCTIVITY,exact,live,"DERIVED.CAPITAL_PRODUCTIVITY[exa,+1]"
+18,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,capital_stock_growth,,appendix,158,[W09],0.176136,0.030824,appendix,PWT.RKNA_GROWTH,exact,live,"PWT.RKNA_GROWTH[exa,+1]"
+19,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,income_volatility,,appendix,158,"[49, W06]",0.147727,0.025852,appendix,DERIVED.GDP_GROWTH_VOL10,exact,live,"DERIVED.GDP_GROWTH_VOL10[exa,-1]"
+20,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,inflation_volatility,,appendix,158,[W07],0.147727,0.025852,appendix,DERIVED.INFLATION_VOL10,exact,live,"DERIVED.INFLATION_VOL10[exa,-1]"
 21,productivity_gauge,productivity_gauge/culture/corruption,transparency_index,,appendix,171,[W10],0.500000,0.025000,appendix,TI.CPI,exact,live,"TI.CPI[exa,+1] > CC.EST[pro,+1]"
-22,productivity_gauge,productivity_gauge/culture/corruption,surveys_diversion_funds,,appendix_concept,171,"[46, W11]",0.166667,0.008333,heuristic,VDEM.v2exthftps,exact,live,"VDEM.v2exthftps[exa,+1] > VDEM.v2x_pubcorr[pro..."
-23,productivity_gauge,productivity_gauge/culture/corruption,surveys_irregular_payments,,appendix_concept,171,"[46, W12]",0.166667,0.008333,heuristic,VDEM.v2excrptps,exact,live,"VDEM.v2excrptps[exa,+1] > VDEM.v2x_execorr[pro..."
+22,productivity_gauge,productivity_gauge/culture/corruption,surveys_diversion_funds,,appendix_concept,171,"[46, W11]",0.166667,0.008333,heuristic,VDEM.v2exthftps,exact,live,"VDEM.v2exthftps[exa,+1] > VDEM.v2x_pubcorr[pro,-1]"
+23,productivity_gauge,productivity_gauge/culture/corruption,surveys_irregular_payments,,appendix_concept,171,"[46, W12]",0.166667,0.008333,heuristic,VDEM.v2excrptps,exact,live,"VDEM.v2excrptps[exa,+1] > VDEM.v2x_execorr[pro,-1]"
 24,productivity_gauge,productivity_gauge/culture/corruption,surveys_favoritism,,appendix_concept,171,"[51, W13]",0.166667,0.008333,heuristic,VDEM.v2clrspct,exact,live,"VDEM.v2clrspct[exa,+1] > GE.EST[pro,+1]"
 ```
 
@@ -9403,7 +4563,7 @@ show("7. Resolution table (S-3)", df_resolution, None)
 
 ```csv
 ,code,leaf_path,direction,ambiguous,tier
-39,DERIVED.INFLATION_VOL10,productivity_gauge/what_you_pay_vs_what_you_ge...,-1,True,exact
+39,DERIVED.INFLATION_VOL10,productivity_gauge/what_you_pay_vs_what_you_get/investing,-1,True,exact
 40,TI.CPI,productivity_gauge/culture/corruption,1,True,exact
 73,GC.XPN.TRFT.ZS,productivity_gauge/culture/self_sufficiency,-1,True,exact
 74,GC.XPN.TOTL.GD.ZS,productivity_gauge/culture/self_sufficiency,-1,True,exact
@@ -9412,17 +4572,17 @@ show("7. Resolution table (S-3)", df_resolution, None)
 86,GC.NLD.TOTL.GD.ZS,indebtedness_gauge/debt_levels_and_flow,1,True,substitute_source
 95,BIS.CBPOL.POLICY_RATE_END,indebtedness_gauge/monetary_policy,-1,True,exact
 96,BIS.CBPOL.POLICY_RATE_AVG,indebtedness_gauge/monetary_policy,-1,True,substitute_source
-97,DERIVED.REAL_POLICY_RATE,indebtedness_gauge/monetary_policy,-1,True,exact
-98,IMF.PCPIPCH,indebtedness_gauge/monetary_policy,-1,True,exact
-99,FP.CPI.TOTL.ZG,indebtedness_gauge/monetary_policy,-1,True,substitute_source
-146,SE.XPD.TOTL.GD.ZS,strength_determinants/education,1,True,exact
-166,OECD.EPL,resource_allocation_efficiency,-1,True,exact
-182,GC.XPN.TRFT.ZS,character_determination_civility,-1,True,exact
+99,DERIVED.REAL_POLICY_RATE,indebtedness_gauge/monetary_policy,-1,True,exact
+107,IMF.PCPIPCH,indebtedness_gauge/monetary_policy,-1,True,exact
+108,FP.CPI.TOTL.ZG,indebtedness_gauge/monetary_policy,-1,True,substitute_source
+155,SE.XPD.TOTL.GD.ZS,strength_determinants/education,1,True,exact
+175,OECD.EPL,resource_allocation_efficiency,-1,True,exact
+191,GC.XPN.TRFT.ZS,character_determination_civility,-1,True,exact
 ```
 
 
 
-    === 6. Agreement between alternatives (direction-signed) (99 rows) ===
+    === 6. Agreement between alternatives (direction-signed) (111 rows) ===
 
 
 
@@ -9432,18 +4592,18 @@ show("7. Resolution table (S-3)", df_resolution, None)
 1,health_index,safely_managed_drinking_water,SH.H2O.SMDW.ZS(+1),SH.H2O.BASW.ZS(+1),3716,2092,0.880,0.875
 2,health_index,basic_sanitation,SH.STA.BASS.ZS(+1),SH.STA.SMSS.ZS(+1),3569,2068,0.806,0.726
 3,happiness_index,life_satisfaction,WHR.LIFE_LADDER(+1),WHR.CANTRIL_LADDER(+1),2089,1257,1.000,1.000
-4,productivity_gauge/what_you_pay_vs_what_you_ge...,quality,DERIVED.PISA_MEAN(+1),HD.HCI.HLOS(+1),75,66,0.872,0.842
+4,productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,quality,DERIVED.PISA_MEAN(+1),HD.HCI.HLOS(+1),75,66,0.872,0.842
 ...,...,...,...,...,...,...,...,...
-94,wealth_values_gap,gini,SI.POV.GINI(-1),PIP.GINI(-1),2434,1811,0.990,0.988
-95,wealth_values_gap,top10_income,WID.TOP10_INCOME(-1),SI.DST.10TH.10(-1),2416,1810,0.849,0.856
-96,wealth_values_gap,top10_income,WID.TOP10_INCOME(-1),PIP.DECILE10(-1),2436,1826,0.841,0.846
-97,wealth_values_gap,top10_income,SI.DST.10TH.10(-1),PIP.DECILE10(-1),2434,1811,0.993,0.991
-98,wealth_values_gap,polarization,VDEM.v2cacamps(-1),VDEM.v2smpolsoc(+1),4561,2417,0.681,0.659
+106,wealth_values_gap,gini,SI.POV.GINI(-1),PIP.GINI(-1),2434,1811,0.990,0.988
+107,wealth_values_gap,top10_income,WID.TOP10_INCOME(-1),SI.DST.10TH.10(-1),2416,1810,0.849,0.856
+108,wealth_values_gap,top10_income,WID.TOP10_INCOME(-1),PIP.DECILE10(-1),2436,1826,0.841,0.846
+109,wealth_values_gap,top10_income,SI.DST.10TH.10(-1),PIP.DECILE10(-1),2434,1811,0.993,0.991
+110,wealth_values_gap,polarization,VDEM.v2cacamps(-1),VDEM.v2smpolsoc(+1),4561,2417,0.681,0.659
 ```
 
 
 
-    === 7. Resolution table (S-3) (140 rows) ===
+    === 7. Resolution table (S-3) (142 rows) ===
 
 
 
@@ -9455,18 +4615,18 @@ show("7. Resolution table (S-3)", df_resolution, None)
 3,health_index,health_index,child_mortality,,0.100000,SH.DYN.MORT,substitute_source,live,,
 4,health_index,health_index,homicide,,0.075000,VC.IHR.PSRC.P5,substitute_source,live,,
 ...,...,...,...,...,...,...,...,...,...,...
-135,wealth_values_gap,wealth_values_gap,top10_income,,0.142857,WID.TOP10_INCOME,exact,live,,
-136,wealth_values_gap,wealth_values_gap,top1_wealth,,0.142857,WID.TOP1_WEALTH,exact,live,,
-137,wealth_values_gap,wealth_values_gap,top10_wealth,,0.142857,WID.TOP10_WEALTH,exact,live,,
-138,wealth_values_gap,wealth_values_gap,equal_distribution_resources,,0.142857,VDEM.v2xeg_eqdr,proxy_concept,live,,
-139,wealth_values_gap,wealth_values_gap,polarization,,0.142857,VDEM.v2cacamps,proxy_concept,live,,
+137,wealth_values_gap,wealth_values_gap,top10_income,,0.142857,WID.TOP10_INCOME,exact,live,,
+138,wealth_values_gap,wealth_values_gap,top1_wealth,,0.142857,WID.TOP1_WEALTH,exact,live,,
+139,wealth_values_gap,wealth_values_gap,top10_wealth,,0.142857,WID.TOP10_WEALTH,exact,live,,
+140,wealth_values_gap,wealth_values_gap,equal_distribution_resources,,0.142857,VDEM.v2xeg_eqdr,proxy_concept,live,,
+141,wealth_values_gap,wealth_values_gap,polarization,,0.142857,VDEM.v2cacamps,proxy_concept,live,,
 ```
 
 
 
 
 ```python
-# 7b. [prep] Validation Suite (V-1..V-5, Appendix D Parity, Invariant Checks & Provenance Summary)
+# 7b. [qa / audit] Validation Suite (V-1..V-5, Appendix D Parity, Invariant Checks & Provenance Summary)
 HIST_ASOF_YEAR = 2023
 
 def resolve_ref(ref, trees):
@@ -9725,8 +4885,8 @@ def _build_val_table(df_ns, df_qs, df_emp_q, yr):
         ("p.170 Culture impact", _node_at(df_ns, "productivity_gauge/culture", yr), APPENDIX_REFERENCE["p170_culture"], "Income-adjusted"),
         ("p.146 Real GDP growth (Future Growth)", _node_at(df_ns, "future_growth", yr), APPENDIX_REFERENCE["p146_gdp_ea"], "25% WA + 75% GPW"),
         ("p.149 Growth/worker (GPW)", _node_at(df_ns, "future_growth/growth_per_worker", yr), APPENDIX_REFERENCE["p149_gpw_ea"], "65% Prod + 35% Debt"),
-        ("p.164 Edu cost-qual (log-OLS resid)", _node_at(df_ns, "productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj", yr), APPENDIX_REFERENCE["p164_qual_neg_cost"], ""),
-        ("p.165 Labor prod cost (log-OLS resid)", _node_at(df_ns, "productivity_gauge/what_you_pay_vs_what_you_get/labor_productivity_cost_adj", yr), APPENDIX_REFERENCE["p165_prod_neg_cost"], ""),
+        ("p.164 Edu cost-qual (cost-value z)", _node_at(df_ns, "productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj", yr), APPENDIX_REFERENCE["p164_qual_neg_cost"], ""),
+        ("p.165 Labor prod cost (log ratio)", _node_at(df_ns, "productivity_gauge/what_you_pay_vs_what_you_get/labor_productivity_cost_adj", yr), APPENDIX_REFERENCE["p165_prod_neg_cost"], ""),
         ("p.172 Culture: Corruption", _node_at(df_ns, "productivity_gauge/culture/corruption", yr), APPENDIX_REFERENCE["p172_corruption"], "OLS resid"),
         ("p.174 Culture: Bureaucracy", _node_at(df_ns, "productivity_gauge/culture/bureaucracy", yr), APPENDIX_REFERENCE["p174_bureaucracy"], "OLS resid"),
         ("p.176 Culture: Rule of Law", _node_at(df_ns, "productivity_gauge/culture/rule_of_law", yr), APPENDIX_REFERENCE["p176_rule_of_law"], "OLS resid"),
@@ -9853,7 +5013,7 @@ display(pd.DataFrame(_prov_rows).sort_values(["cohort", "gauge"]))
     OK: Components missing valid basis/page: none
     OK: APPENDIX_GAUGE_MAP nodes with 0 scores at 2023: none
     OK: APPENDIX_GAUGE_MAP nodes with 0 scores at 2025: none
-    OK: Non-live S-3 components (dead/dropped): 0
+    WARN: Non-live S-3 components (dead/dropped): 2
     OK: Scored rows with year >= PROJ_FROM (2026): 0
     OK: Live series with latest_actual_year < STALE_BEFORE (2022): none
     OK: EURO_AREA scored rows in reserve_currency (must be 0 / NaN post-KNN): 0
@@ -9878,14 +5038,14 @@ display(pd.DataFrame(_prov_rows).sort_values(["cohort", "gauge"]))
     INFO: D15 Empire weights: {'economic_output': 0.16, 'financial_center': 0.16, 'reserve_currency': 0.128, 'military': 0.128, 'innovation_and_technology': 0.128, 'trade': 0.106, 'education': 0.106, 'competitiveness': 0.085}
     
     === V-1 EMPIRE SCORE SANITY (2023) ===
-    INFO: Empire Total (all 23): rho=0.793 (n=23, strong)
-    INFO: Empire Total (wp >= 0.6): rho=0.793 (n=23, strong)
-    INFO: Empire Quality (all 23): rho=0.973 (n=23, strong)
-    INFO: Empire Quality (wp >= 0.6): rho=0.973 (n=23, strong)
+    INFO: Empire Total (all 23): rho=0.819 (n=23, strong)
+    INFO: Empire Total (wp >= 0.6): rho=0.819 (n=23, strong)
+    INFO: Empire Quality (all 23): rho=0.976 (n=23, strong)
+    INFO: Empire Quality (wp >= 0.6): rho=0.976 (n=23, strong)
     
     === V-1 EMPIRE SCORE SANITY (2025) ===
-    INFO: Empire Total (all 23): rho=0.791 (n=23, strong)
-    INFO: Empire Total (wp >= 0.6): rho=0.791 (n=23, strong)
+    INFO: Empire Total (all 23): rho=0.821 (n=23, strong)
+    INFO: Empire Total (wp >= 0.6): rho=0.821 (n=23, strong)
     INFO: Empire Quality (all 23): rho=0.965 (n=23, strong)
     INFO: Empire Quality (wp >= 0.6): rho=0.965 (n=23, strong)
     
@@ -9895,37 +5055,37 @@ display(pd.DataFrame(_prov_rows).sort_values(["cohort", "gauge"]))
 
 ```csv
 ,comparison,n,rho,strength,note,n_2025,rho_2025,str_2025
-0,p.135 Empire Total (empT),23,0.793,strong,,23,0.791,strong
-1,p.135 Empire Quality (empQ),23,0.973,strong,7 tagged dets (incl. ResQ),23,0.965,strong
-2,p.135 Education Total (EduT),23,0.798,strong,,23,0.818,strong
-3,p.135 Education Quality (EduQ),23,0.952,strong,,23,0.952,strong
-4,p.135 Innovation Total (InnT),23,0.949,strong,,23,0.960,strong
-5,p.135 Innovation Quality (InnQ),23,0.924,strong,,23,0.930,strong
-6,p.135 Competitiveness Total (CmpT),23,0.445,moderate,Total only,23,0.350,weak
-7,p.135 Military Total (MilT),23,0.649,moderate,,23,0.634,moderate
+0,p.135 Empire Total (empT),23,0.819,strong,,23,0.821,strong
+1,p.135 Empire Quality (empQ),23,0.976,strong,7 tagged dets (incl. ResQ),23,0.965,strong
+2,p.135 Education Total (EduT),23,0.798,strong,,23,0.825,strong
+3,p.135 Education Quality (EduQ),23,0.952,strong,,23,0.945,strong
+4,p.135 Innovation Total (InnT),23,0.946,strong,,23,0.953,strong
+5,p.135 Innovation Quality (InnQ),23,0.926,strong,,23,0.923,strong
+6,p.135 Competitiveness Total (CmpT),23,0.273,weak,Total only,23,0.146,weak
+7,p.135 Military Total (MilT),23,0.654,moderate,,23,0.634,moderate
 8,p.135 Military Quality (MilQ),23,0.939,strong,,23,0.917,strong
 9,p.135 Trade Total (TrdT),23,0.943,strong,size_share=1.0,23,0.946,strong
 10,p.135 Trade Quality (TrdQ),23,0.964,strong,,23,0.979,strong
-11,p.135 Economic Output Total (EcoT),23,0.359,weak,,23,0.381,weak
+11,p.135 Economic Output Total (EcoT),23,0.369,weak,,23,0.372,weak
 12,p.135 Economic Output Quality (EcoQ),23,0.990,strong,,23,0.988,strong
-13,p.135 Financial Center Total (FinT),23,0.853,strong,,23,0.846,strong
-14,p.135 Financial Center Quality (FinQ),23,0.636,moderate,,23,0.665,moderate
+13,p.135 Financial Center Total (FinT),23,0.853,strong,,23,0.837,strong
+14,p.135 Financial Center Quality (FinQ),23,0.642,moderate,,23,0.645,moderate
 15,p.135 Reserve Currency Total (ResT),18,0.834,strong,size_share=1.0,18,0.816,strong
-16,p.135 Reserve Currency Quality (ResQ),18,0.837,strong,share / NGDPD,18,0.820,strong
-17,p.150 Productivity impact,35,0.303,weak,Income-adjusted,35,0.303,weak
-18,p.151 Indebtedness impact,35,0.310,weak,Fixed monetary signs,35,-0.032,weak
-19,p.159 What-you-pay-vs-get,35,0.262,weak,Income-adjusted,35,0.189,weak
-20,p.170 Culture impact,35,0.419,moderate,Income-adjusted,35,0.409,moderate
-21,p.146 Real GDP growth (Future Growth),35,0.489,moderate,25% WA + 75% GPW,35,0.410,moderate
-22,p.149 Growth/worker (GPW),35,0.272,weak,65% Prod + 35% Debt,35,0.080,weak
-23,p.164 Edu cost-qual (log-OLS resid),34,-0.464,weak,,34,-0.293,weak
-24,p.165 Labor prod cost (log-OLS resid),35,0.279,weak,,35,-0.131,weak
-25,p.172 Culture: Corruption,35,0.831,strong,OLS resid,35,0.850,strong
-26,p.174 Culture: Bureaucracy,35,0.484,moderate,OLS resid,35,0.523,moderate
-27,p.176 Culture: Rule of Law,35,0.233,weak,OLS resid,35,0.170,weak
-28,p.178 Culture: Savoring vs Achieving,35,0.526,moderate,OLS resid,35,0.546,moderate
-29,p.180 Culture: Innovation,35,0.729,strong,OLS resid,35,0.752,strong
-30,p.182 Culture: Self-Sufficiency,35,0.845,strong,OLS resid,35,0.891,strong
+16,p.135 Reserve Currency Quality (ResQ),18,0.837,strong,share / NGDPD,18,0.807,strong
+17,p.150 Productivity impact,35,0.563,moderate,Income-adjusted,35,0.616,moderate
+18,p.151 Indebtedness impact,35,0.315,weak,Fixed monetary signs,35,-0.010,weak
+19,p.159 What-you-pay-vs-get,35,0.663,moderate,Income-adjusted,35,0.736,strong
+20,p.170 Culture impact,35,0.434,moderate,Income-adjusted,35,0.416,moderate
+21,p.146 Real GDP growth (Future Growth),35,0.687,moderate,25% WA + 75% GPW,35,0.609,moderate
+22,p.149 Growth/worker (GPW),35,0.525,moderate,65% Prod + 35% Debt,35,0.362,weak
+23,p.164 Edu cost-qual (cost-value z),34,-0.145,weak,,34,0.006,weak
+24,p.165 Labor prod cost (log ratio),35,0.877,strong,,35,0.873,strong
+25,p.172 Culture: Corruption,35,0.829,strong,OLS resid,35,0.862,strong
+26,p.174 Culture: Bureaucracy,35,0.486,moderate,OLS resid,35,0.505,moderate
+27,p.176 Culture: Rule of Law,35,0.220,weak,OLS resid,35,0.156,weak
+28,p.178 Culture: Savoring vs Achieving,35,0.524,moderate,OLS resid,35,0.555,moderate
+29,p.180 Culture: Innovation,35,0.736,strong,OLS resid,35,0.703,strong
+30,p.182 Culture: Self-Sufficiency,35,0.832,strong,OLS resid,35,0.871,strong
 ```
 
 
@@ -9937,10 +5097,10 @@ display(pd.DataFrame(_prov_rows).sort_values(["cohort", "gauge"]))
 
 ```csv
 ,comparison,n,rho,strength,note
-0,Empire D15 weights vs empT,23,0.793,strong,n=23/23
-1,Empire Equal 1/8 weights vs empT,23,0.801,strong,Equal-weight sensitivity
-2,Competitiveness only vs p.135 CmpT,23,0.445,moderate,Tree mapping
-3,Comp+Culture+Invest composite vs p.135 CmpT,23,0.778,strong,p.135 header sensitivity
+0,Empire D15 weights vs empT,23,0.819,strong,n=23/23
+1,Empire Equal 1/8 weights vs empT,23,0.849,strong,Equal-weight sensitivity
+2,Competitiveness only vs p.135 CmpT,23,0.273,weak,Tree mapping
+3,Comp+Culture+Invest composite vs p.135 CmpT,23,0.773,strong,p.135 header sensitivity
 ```
 
 
@@ -9952,21 +5112,21 @@ display(pd.DataFrame(_prov_rows).sort_values(["cohort", "gauge"]))
 
 ```csv
 ,comparison_UNIVERSE,n,rho,strength,n_d35,rho_d35,str_d35
-0,p.135 Empire Total (empT),23,0.793,strong,23,0.863,strong
-1,p.135 Empire Quality (empQ),23,0.973,strong,23,0.973,strong
+0,p.135 Empire Total (empT),23,0.819,strong,23,0.867,strong
+1,p.135 Empire Quality (empQ),23,0.976,strong,23,0.973,strong
 2,p.135 Education Total (EduT),23,0.798,strong,23,0.828,strong
 3,p.135 Education Quality (EduQ),23,0.952,strong,23,0.933,strong
-4,p.135 Innovation Total (InnT),23,0.949,strong,23,0.949,strong
-5,p.135 Innovation Quality (InnQ),23,0.924,strong,23,0.927,strong
-6,p.135 Competitiveness Total (CmpT),23,0.445,moderate,23,0.387,weak
-7,p.135 Military Total (MilT),23,0.649,moderate,23,0.704,strong
+4,p.135 Innovation Total (InnT),23,0.946,strong,23,0.949,strong
+5,p.135 Innovation Quality (InnQ),23,0.926,strong,23,0.927,strong
+6,p.135 Competitiveness Total (CmpT),23,0.273,weak,23,0.176,weak
+7,p.135 Military Total (MilT),23,0.654,moderate,23,0.704,strong
 8,p.135 Military Quality (MilQ),23,0.939,strong,23,0.939,strong
 9,p.135 Trade Total (TrdT),23,0.943,strong,23,0.942,strong
 10,p.135 Trade Quality (TrdQ),23,0.964,strong,23,0.964,strong
-11,p.135 Economic Output Total (EcoT),23,0.359,weak,23,0.888,strong
+11,p.135 Economic Output Total (EcoT),23,0.369,weak,23,0.888,strong
 12,p.135 Economic Output Quality (EcoQ),23,0.990,strong,23,0.990,strong
 13,p.135 Financial Center Total (FinT),23,0.853,strong,23,0.842,strong
-14,p.135 Financial Center Quality (FinQ),23,0.636,moderate,23,0.727,strong
+14,p.135 Financial Center Quality (FinQ),23,0.642,moderate,23,0.727,strong
 15,p.135 Reserve Currency Total (ResT),18,0.834,strong,18,0.835,strong
 16,p.135 Reserve Currency Quality (ResQ),18,0.837,strong,18,0.805,strong
 ```
