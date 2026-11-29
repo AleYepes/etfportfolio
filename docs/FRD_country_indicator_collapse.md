@@ -1,6 +1,7 @@
 # FRD: Country-Weighted Macroeconomic Indicator Collapse
 
-**Status:** Draft  
+**Status:** Draft
+**Date:** 06 October 2026
 **Scope:** New `bronze.country_indicators` table + new `ingest/country_indicators.py` module + new collapse step in `prep/panel.py`
 
 ---

@@ -1,30 +1,30 @@
-
-
-``` python
-# 0. Setup, Constants & Shared Helpers
-import io, os, re, time, gzip, zipfile, json, math, warnings
+```python
+# 0. [ingest] Setup, Dynamic Calendar Anchors & Shared HTTP / Cache / ISO Helpers
+import io, os, re, time, gzip, zipfile, json, math, shutil, subprocess, tempfile, datetime, warnings
 from pathlib import Path
-from collections import defaultdict, namedtuple
+from collections import defaultdict
 import numpy as np
 import pandas as pd
 import requests
 import country_converter as coco
-from scipy.stats import spearmanr
 
 warnings.filterwarnings("ignore", category=FutureWarning)
 
-# --- Constants Block (FRD D7, D8, D14, D22-D23, §3) ---
+# --- Dynamic Calendar Anchors (FRD §3) ---
+CURRENT_YEAR = datetime.date.today().year
+TARGET_END_YEAR = CURRENT_YEAR - 1
+PROJ_FROM = CURRENT_YEAR
 YEAR_FLOOR = 1950
-STALE_BEFORE = 2023
-MIN_CROSS_SECTION = 30
-PROJ_FROM = 2026
-ASOF_YEAR = 2023
-# Clear to set() once repaired sources have re-cached cleanly
-REFRESH = {"wb_wdi", "eia", "bis_fin", "unctad", "imf_fin", "open_probes"}
+
+# Clear to set() once new/repaired sources have cached cleanly
+REFRESH = {
+    "wb_wdi", "wb_other", "wb_edstats", "imf_weo", "owid", "whr",
+    "unhcr", "imf_fin", "wb_debt", "uis", "emdat", "wb_bready", "wipo_gii",
+}
 UA = {"User-Agent": "Mozilla/5.0"}
 STD_COLS = ["country_code", "indicator_code", "year", "value", "source", "is_projection"]
 
-# --- EIA API Key (FRD Working Principle 5) ---
+# --- EIA API Key ---
 EIA_API_KEY = os.environ.get("EIA_API_KEY")
 if not EIA_API_KEY and Path(".env").exists():
     for line in Path(".env").read_text().splitlines():
@@ -33,24 +33,11 @@ if not EIA_API_KEY and Path(".env").exists():
 if not EIA_API_KEY:
     print("WARNING: EIA_API_KEY is not set in the environment or .env. EIA fetch will fail without a valid key.")
 
-# --- Directories (FRD D5) ---
+# --- Bronze Raw Directory ---
 RAW_DIR = Path("data/dalitest/raw")
-OUT_DIR = Path("data/dalitest/out")
 RAW_DIR.mkdir(parents=True, exist_ok=True)
-OUT_DIR.mkdir(parents=True, exist_ok=True)
 
-# --- Headline Entity Sets ---
-DALIO_24 = [
-    "USA", "CHN", "DEU", "JPN", "KOR", "IND", "GBR", "FRA", "RUS", "SGP",
-    "AUS", "TUR", "CAN", "CHE", "BRA", "NLD", "IDN", "ITA", "ESP", "SAU",
-    "MEX", "ZAF", "ARG"
-]
-DALIO_35 = DALIO_24 + [
-    "ARE", "POL", "COL", "THA", "CHL", "SWE", "HUN", "CZE", "PRT", "BEL",
-    "NOR", "GRC"
-]
-
-# --- Shared Helpers & Logging ---
+# --- Shared Fetch Logging & Probe Provenance ---
 FETCH_LOG = []
 PROBE_NOTES = {}
 
@@ -141,11 +128,11 @@ def http_get(url, params=None, headers=None, timeout=30, tries=3, backoff=1.8):
                 last_err = f"HTTP {r.status_code}"
                 if k < tries - 1:
                     ra = r.headers.get("Retry-After")
-                    default_wait = (10.0 * (k + 1)) if r.status_code == 429 else (backoff ** (k + 1))
+                    default_wait = (15.0 * (k + 1)) if r.status_code == 429 else (backoff ** (k + 1))
                     try:
-                        wait_s = min(60.0, max(1.0, float(ra))) if ra else min(60.0, default_wait)
+                        wait_s = min(90.0, max(1.0, float(ra))) if ra else min(90.0, default_wait)
                     except ValueError:
-                        wait_s = min(60.0, default_wait)
+                        wait_s = min(90.0, default_wait)
                     time.sleep(wait_s)
                 continue
             return r
@@ -186,7 +173,7 @@ def _download_zip_atomic(url, path, label, timeout=(30, 120), tries=8):
         try:
             with requests.get(url, stream=True, timeout=timeout, headers=hdrs) as r:
                 if r.status_code == 416 and existing > 0:
-                    pass  # already downloaded to EOF
+                    pass
                 elif r.status_code not in (200, 206):
                     print(f"  {label} download HTTP {r.status_code}")
                     time.sleep(3 * attempt)
@@ -231,7 +218,7 @@ def to_iso3(values, src=None):
     return vals.map(mp)
 
 def tidy(df, source=None):
-    """Force master schema (FRD §3): country_code, indicator_code, year, value, source, is_projection."""
+    """Force bronze schema: country_code, indicator_code, year, value, source, is_projection."""
     if df is None or len(df) == 0:
         return pd.DataFrame(columns=STD_COLS)
     out = df.copy()
@@ -249,68 +236,25 @@ def tidy(df, source=None):
     return out[STD_COLS].reset_index(drop=True)
 ```
 
-``` python
-# 1. Global Sovereign Universe & Target Observation Weights
-import duckdb
 
+```python
+# 1. [ingest] Global Sovereign Universe (250 ISO3 Economies; EUR Omitted)
 cc = coco.CountryConverter()
 raw_iso3 = cc.data["ISO3"].dropna().unique()
 UNIVERSE = sorted([
     str(c).strip().upper() for c in raw_iso3
-    if isinstance(c, str) and len(c.strip()) == 3 and c.strip().lower() not in ("not_found", "not found")
+    if isinstance(c, str) and len(c.strip()) == 3 and c.strip().lower() not in ("not_found", "not found") and c.strip().upper() != "EUR"
 ])
 
-print(f"UNIVERSE initialized: {len(UNIVERSE)} sovereign ISO3 economies.")
-
-# --- Load Database Observations (read-only) & Build OBS_WEIGHTS ---
-DB_PATH = Path("data/etf.duckdb")
-target_countries = []
-OBS_WEIGHTS = pd.Series(0.0, index=UNIVERSE, dtype=float)
-
-if DB_PATH.exists():
-    try:
-        con = duckdb.connect(str(DB_PATH), read_only=True)
-        df_obs = con.execute("SELECT * FROM silver.observations WHERE family = 'country'").df()
-        con.close()
-
-        target_codes = df_obs[["metric", "code"]].drop_duplicates().copy()
-        target_codes["iso3"] = coco.convert(names=target_codes["code"].tolist(), to="ISO3", not_found=None)
-
-        iso2_to_iso3 = target_codes.dropna(subset=["iso3"]).set_index("code")["iso3"].to_dict()
-        df_obs["iso3"] = df_obs["code"].map(iso2_to_iso3)
-        valid_obs = df_obs[df_obs["iso3"].isin(UNIVERSE)]
-
-        counts = valid_obs["iso3"].value_counts()
-        total_obs = counts.sum()
-
-        if total_obs > 0:
-            for c, cnt in counts.items():
-                OBS_WEIGHTS[c] = cnt / total_obs
-
-        target_countries = sorted(counts.index.tolist())
-        print(f"Loaded {len(target_countries)} target countries from silver.observations ({total_obs:,} valid records).")
-    except Exception as e:
-        print(f"WARNING: Failed to read silver.observations from {DB_PATH}: {e}")
-else:
-    print(f"WARNING: DuckDB database not found at {DB_PATH}.")
-
-if OBS_WEIGHTS.sum() == 0:
-    print("WARNING: Falling back to equal weights across DALIO_35.")
-    target_countries = [c for c in DALIO_35 if c in UNIVERSE]
-    for c in target_countries:
-        OBS_WEIGHTS[c] = 1.0 / len(target_countries)
-
-TARGET_SET = set(target_countries)
+print(f"[ingest] UNIVERSE initialized: {len(UNIVERSE)} sovereign ISO3 economies (TARGET_END_YEAR={TARGET_END_YEAR}, PROJ_FROM={PROJ_FROM}).")
 ```
 
-    UNIVERSE initialized: 250 sovereign ISO3 economies.
+    [ingest] UNIVERSE initialized: 250 sovereign ISO3 economies (TARGET_END_YEAR=2025, PROJ_FROM=2026).
 
-    nan not found in ISO3
 
-    Loaded 109 target countries from silver.observations (283,037 valid records).
 
-``` python
-# 2a. World Bank WDI (db 2) with Paced Retries, v2 REST Fallback & End-of-Run Cleanup Pass
+```python
+# 2a. [ingest] World Bank WDI (db 2) with 429 Cooldown, v2 REST Fallback & Multi-Pass Recovery
 import wbgapi as wb
 
 WDI_CODES = sorted(set([
@@ -352,9 +296,9 @@ WDI_CODES = sorted(set([
 ]))
 
 def _wb_v2_rest_fetch(code, source_id=2, source_label="WB-WDI", date_range=None, prefix=None, projection=False):
-    """Paged World Bank v2 REST fallback supporting WDI, DB, WGI, HCI, EdStats, and Projections."""
+    """Paged World Bank v2 REST fallback supporting WDI, WGI, HCI, EdStats, B-READY, and Projections."""
     url = f"https://api.worldbank.org/v2/country/all/indicator/{code}"
-    dr = date_range or "1960:2025"
+    dr = date_range or f"1960:{TARGET_END_YEAR}"
     ind_code = f"{prefix}{code}" if prefix else code
     rows = []
     page = 1
@@ -362,7 +306,7 @@ def _wb_v2_rest_fetch(code, source_id=2, source_label="WB-WDI", date_range=None,
         params = {"format": "json", "per_page": 20000, "date": dr, "page": page}
         if source_id != 2:
             params["source"] = source_id
-        r = http_get(url, params=params, timeout=60, tries=5, backoff=2.2)
+        r = http_get(url, params=params, timeout=60, tries=6, backoff=2.5)
         if r is None or r.status_code != 200:
             status = r.status_code if r is not None else "CONN_ERR"
             return pd.DataFrame(columns=STD_COLS), f"{url} -> HTTP {status}"
@@ -395,11 +339,11 @@ def _wb_v2_rest_fetch(code, source_id=2, source_label="WB-WDI", date_range=None,
         if page >= total_pages:
             break
         page += 1
-        time.sleep(0.4)
+        time.sleep(0.5)
     return tidy(pd.DataFrame(rows)), None
 
 def fetch_wb_wdi():
-    print(f"Fetching WDI {len(WDI_CODES)} indicators across all economies (wbgapi + v2 REST fallback)...")
+    print(f"Fetching WDI {len(WDI_CODES)} indicators across all economies (wbgapi + paced v2 REST fallback)...")
     wb.get_options["timeout"] = 60
     frames = []
     wbgapi_failed, rest_recovered, final_failed = [], [], []
@@ -409,7 +353,7 @@ def fetch_wb_wdi():
         last_err = ""
         for attempt in range(1, 3):
             try:
-                d = wb.data.DataFrame(code, time=range(1960, 2026), labels=False)
+                d = wb.data.DataFrame(code, time=range(1960, TARGET_END_YEAR + 1), labels=False)
                 if d is not None and not d.empty:
                     d = d.reset_index()
                     year_cols = [c for c in d.columns if re.match(r"^YR\d{4}$", str(c))]
@@ -429,14 +373,14 @@ def fetch_wb_wdi():
                 last_err = f"{type(e).__name__}: {str(e)[:120]}"
                 if "429" in last_err:
                     break
-                time.sleep(2.0 if any(x in last_err for x in ["Connection failed", "Failed to resolve", "nodename"]) else attempt)
+                time.sleep(2.5 if any(x in last_err for x in ["Connection failed", "Failed to resolve", "nodename"]) else attempt)
 
         if not success:
-            print(f"  [{i}/{len(WDI_CODES)}] wbgapi failed for {code} ({last_err}); cooling down & trying v2 REST...")
+            print(f"  [{i}/{len(WDI_CODES)}] wbgapi failed for {code} ({last_err}); cooling down 35s & trying v2 REST...")
             wbgapi_failed.append(code)
             if "429" in last_err:
-                time.sleep(20.0)
-            df_rest, err = _wb_v2_rest_fetch(code, source_id=2, source_label="WB-WDI", date_range="1960:2025")
+                time.sleep(35.0)
+            df_rest, err = _wb_v2_rest_fetch(code, source_id=2, source_label="WB-WDI", date_range=f"1960:{TARGET_END_YEAR}")
             if not df_rest.empty:
                 frames.append(df_rest)
                 rest_recovered.append(code)
@@ -447,25 +391,31 @@ def fetch_wb_wdi():
         elif i % 25 == 0 or i == len(WDI_CODES):
             print(f"  [{i}/{len(WDI_CODES)}] processed ({len(frames)} series ingested)")
 
-        time.sleep(1.0)
+        time.sleep(1.3)
+        if i % 25 == 0 and i < len(WDI_CODES):
+            time.sleep(12.0)
 
-    # Final recovery pass after rate-limit cooldown for any remaining stragglers
-    if final_failed:
-        print(f"  Waiting 45s before final WDI recovery pass for {final_failed}...")
-        time.sleep(45.0)
+    # Multi-pass recovery after rate-limit cooldown for any remaining stragglers (e.g., SE.PRM.ENRL)
+    for cooldown in (60.0, 90.0):
+        if not final_failed:
+            break
+        print(f"  Waiting {int(cooldown)}s before WDI recovery pass for {final_failed}...")
+        time.sleep(cooldown)
         still_failed = []
         for code in final_failed:
-            df_rest, err = _wb_v2_rest_fetch(code, source_id=2, source_label="WB-WDI", date_range="1960:2025")
+            df_rest, err = _wb_v2_rest_fetch(code, source_id=2, source_label="WB-WDI", date_range=f"1960:{TARGET_END_YEAR}")
             if not df_rest.empty:
                 frames.append(df_rest)
                 rest_recovered.append(code)
-                print(f"    -> Final pass recovered {len(df_rest):,} rows ({df_rest['country_code'].nunique()} countries) for {code}.")
+                print(f"    -> Recovery pass recovered {len(df_rest):,} rows ({df_rest['country_code'].nunique()} countries) for {code}.")
             else:
-                print(f"    -> Final pass failed for {code}: {err}")
-                record_probe(code, f"https://api.worldbank.org/v2/country/all/indicator/{code}", "FAILED", "PROBED_FAILED", str(err))
+                print(f"    -> Recovery pass failed for {code}: {err}")
                 still_failed.append(code)
-            time.sleep(2.0)
+            time.sleep(3.0)
         final_failed = still_failed
+
+    for code in final_failed:
+        record_probe(code, f"https://api.worldbank.org/v2/country/all/indicator/{code}", "FAILED", "PROBED_FAILED", "WDI rate-limited or empty")
 
     print(f"  WDI summary: wbgapi failed={len(wbgapi_failed)}, REST recovered={len(rest_recovered)}, final failed={len(final_failed)} {final_failed}")
     out = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=STD_COLS)
@@ -474,25 +424,32 @@ def fetch_wb_wdi():
 df_wb_wdi = cached("wb_wdi", fetch_wb_wdi, refresh="wb_wdi" in REFRESH, expected_series=len(WDI_CODES))
 ```
 
-    Fetching WDI 89 indicators across all economies (wbgapi + v2 REST fallback)...
+    Fetching WDI 89 indicators across all economies (wbgapi + paced v2 REST fallback)...
+      [18/89] wbgapi failed for FP.CPI.TOTL.ZG (APIError: APIError: [429] Too Many Requests (https://api.worldbank.org/v2/en/sources/2/series/FP.CPI.TOTL.ZG/country/all/time/YR19); cooling down 35s & trying v2 REST...
+        -> REST recovered 9,151 rows (193 countries) for FP.CPI.TOTL.ZG.
       [25/89] processed (25 series ingested)
+      [33/89] wbgapi failed for IS.AIR.GOOD.MT.K1 (ReadTimeout: HTTPSConnectionPool(host='api.worldbank.org', port=443): Read timed out. (read timeout=60)); cooling down 35s & trying v2 REST...
+        -> REST recovered 7,560 rows (184 countries) for IS.AIR.GOOD.MT.K1.
       [50/89] processed (50 series ingested)
-      [55/89] wbgapi failed for SE.PRM.ENRL (APIError: APIError: [429] Too Many Requests (https://api.worldbank.org/v2/en/sources/2/series/SE.PRM.ENRL/country/all/time/YR1960;); cooling down & trying v2 REST...
-    WARNING: GET https://api.worldbank.org/v2/country/all/indicator/SE.PRM.ENRL failed after 5 tries: HTTP 429
-        -> REST fallback failed for SE.PRM.ENRL: https://api.worldbank.org/v2/country/all/indicator/SE.PRM.ENRL -> HTTP 429
-      [56/89] wbgapi failed for SE.SEC.CUAT.UP.ZS (APIError: APIError: [429] Too Many Requests (https://api.worldbank.org/v2/en/sources/2/series/SE.SEC.CUAT.UP.ZS/country/all/time/Y); cooling down & trying v2 REST...
-        -> REST recovered 2,464 rows (199 countries) for SE.SEC.CUAT.UP.ZS.
-      [57/89] wbgapi failed for SE.SEC.ENRL (APIError: APIError: [429] Too Many Requests (https://api.worldbank.org/v2/en/sources/2/series/SE.SEC.ENRL/country/all/time/YR1960;); cooling down & trying v2 REST...
-        -> REST recovered 7,567 rows (210 countries) for SE.SEC.ENRL.
-      [58/89] wbgapi failed for SE.TER.CUAT.BA.ZS (APIError: APIError: [429] Too Many Requests (https://api.worldbank.org/v2/en/sources/2/series/SE.TER.CUAT.BA.ZS/country/all/time/Y); cooling down & trying v2 REST...
-        -> REST recovered 1,403 rows (188 countries) for SE.TER.CUAT.BA.ZS.
-      [75/89] processed (74 series ingested)
-      [89/89] processed (88 series ingested)
-      WDI summary: wbgapi failed=4, REST recovered=3, final failed=1 ['SE.PRM.ENRL']
-    WARNING:   [wb_wdi        ]  569983 rows | 216 countries |  88 series / 89 expected -> FEWER SERIES THAN EXPECTED!
+      [75/89] processed (75 series ingested)
+      [77/89] wbgapi failed for SP.POP.SCIE.RD.P6 (APIError: APIError: [429] Too Many Requests (https://api.worldbank.org/v2/en/sources/2/series/SP.POP.SCIE.RD.P6/country/all/time/Y); cooling down 35s & trying v2 REST...
+        -> REST recovered 1,973 rows (145 countries) for SP.POP.SCIE.RD.P6.
+      [78/89] wbgapi failed for SP.POP.TOTL (APIError: APIError: [429] Too Many Requests (https://api.worldbank.org/v2/en/sources/2/series/SP.POP.TOTL/country/all/time/YR1960;); cooling down 35s & trying v2 REST...
+        -> REST recovered 14,226 rows (216 countries) for SP.POP.TOTL.
+      [79/89] wbgapi failed for TM.VAL.AGRI.ZS.UN (APIError: APIError: [429] Too Many Requests (https://api.worldbank.org/v2/en/sources/2/series/TM.VAL.AGRI.ZS.UN/country/all/time/Y); cooling down 35s & trying v2 REST...
+        -> REST recovered 8,084 rows (198 countries) for TM.VAL.AGRI.ZS.UN.
+      [80/89] wbgapi failed for TM.VAL.FOOD.ZS.UN (APIError: APIError: [429] Too Many Requests (https://api.worldbank.org/v2/en/sources/2/series/TM.VAL.FOOD.ZS.UN/country/all/time/Y); cooling down 35s & trying v2 REST...
+        -> REST recovered 8,093 rows (198 countries) for TM.VAL.FOOD.ZS.UN.
+      [81/89] wbgapi failed for TM.VAL.FUEL.ZS.UN (APIError: APIError: [429] Too Many Requests (https://api.worldbank.org/v2/en/sources/2/series/TM.VAL.FUEL.ZS.UN/country/all/time/Y); cooling down 35s & trying v2 REST...
+        -> REST recovered 8,083 rows (198 countries) for TM.VAL.FUEL.ZS.UN.
+      [89/89] processed (89 series ingested)
+      WDI summary: wbgapi failed=7, REST recovered=7, final failed=0 []
+      [wb_wdi        ]  578817 rows | 216 countries |  89 series / 89 expected
 
-``` python
-# 2b. World Bank - Other Databases (REST fallback enabled for ALL blocks: WGI, DB, HCI, PROJ)
+
+
+```python
+# 2b. [ingest] World Bank - Other Databases (WGI, HCI, Projections)
 def _wb_long(d, source, codes, prefix=None, projection=False):
     d = d.reset_index()
     y_cols = [c for c in d.columns if re.match(r"^YR\d{4}$", str(c))]
@@ -509,23 +466,18 @@ def _wb_long(d, source, codes, prefix=None, projection=False):
 
 def fetch_wb_other():
     wb.get_options["timeout"] = 45
-    time.sleep(3.0)  # brief cooldown after WDI
+    time.sleep(3.0)
     frames = []
+    proj_end = TARGET_END_YEAR + 11
     blocks = [
         ("WB-WGI", 3, ["GOV_WGI_CC.EST", "GOV_WGI_GE.EST", "GOV_WGI_RL.EST", "GOV_WGI_RQ.EST"], {}),
-        ("WB-DB", 1, [
-            "IC.CNST.PRMT.DFRN.DB1619", "IC.CNST.PRMT.DFRN.DB0615",
-            "PROT.MINOR.INV.DFRN.DB1519", "PROT.MINOR.INV.DFRN.DB0614",
-            "ENF.CONT.COEN.DB1719.DFRN", "ENF.CONT.COEN.DB0415.DFRN",
-            "IC.REG.DFRN.PC.DFRN", "IC.CRED.ACC.LGL.RGHT.012.XD.DB1519.DFRN",
-        ], {}),
         ("WB-HCI", 63, ["HD.HCI.OVRL", "HD.HCI.EYRS", "HD.HCI.HLOS"], {}),
-        ("WB-PROJ", 40, ["SP.POP.1564.TO", "SP.POP.DPND"], {"time": range(2026, 2041)}),
+        ("WB-PROJ", 40, ["SP.POP.1564.TO", "SP.POP.DPND"], {"time": range(CURRENT_YEAR, proj_end + 1)}),
     ]
     for source, db, codes, kw in blocks:
         is_proj = (source == "WB-PROJ")
         prefix = "PROJ." if is_proj else None
-        date_range = "2026:2040" if is_proj else f"{YEAR_FLOOR}:2025"
+        date_range = f"{CURRENT_YEAR}:{proj_end}" if is_proj else f"{YEAR_FLOOR}:{TARGET_END_YEAR}"
 
         for code in codes:
             df_part = pd.DataFrame(columns=STD_COLS)
@@ -536,7 +488,7 @@ def fetch_wb_other():
             except Exception as e:
                 print(f"  {source} {code} wbgapi failed ({type(e).__name__}: {str(e)[:90]}); trying REST db={db}...")
                 if "429" in str(e):
-                    time.sleep(4.0)
+                    time.sleep(5.0)
 
             if df_part.empty:
                 df_part, err = _wb_v2_rest_fetch(
@@ -555,13 +507,15 @@ def fetch_wb_other():
     out = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=STD_COLS)
     return tidy(out)
 
-df_wb_other = cached("wb_other", fetch_wb_other, refresh="wb_other" in REFRESH, expected_series=17)
+df_wb_other = cached("wb_other", fetch_wb_other, refresh="wb_other" in REFRESH, expected_series=9)
 ```
 
-      [wb_other      ]   44075 rows | 224 countries |  17 series / 17 expected
+      [wb_other      ]   28890 rows | 224 countries |   9 series / 9 expected
 
-``` python
-# 2c. World Bank EdStats (db 12) with REST Fallback
+
+
+```python
+# 2c. [ingest] World Bank EdStats (db 12) with REST Fallback
 warnings.filterwarnings("ignore", category=pd.errors.PerformanceWarning)
 
 EDSTATS_CODES = [
@@ -585,7 +539,7 @@ def fetch_wb_edstats():
                 time.sleep(4 * attempt)
 
         if df_part.empty:
-            df_part, err = _wb_v2_rest_fetch(code, source_id=12, source_label="WB-EDSTATS")
+            df_part, err = _wb_v2_rest_fetch(code, source_id=12, source_label="WB-EDSTATS", date_range=f"{YEAR_FLOOR}:{TARGET_END_YEAR}")
             if df_part.empty:
                 print(f"  EdStats {code} REST fallback failed ({err}).")
 
@@ -600,8 +554,10 @@ df_wb_edstats = cached("wb_edstats", fetch_wb_edstats, refresh="wb_edstats" in R
 
       [wb_edstats    ]    9178 rows | 153 countries |   8 series / 8 expected
 
-``` python
-# 2d. IMF WEO
+
+
+```python
+# 2d. [ingest] IMF WEO
 IMF_API = "https://api.imf.org/external/sdmx/3.0/data/dataflow"
 IMF_CODES = [
     "GGXWDG_NGDP", "GGXCNL_NGDP", "NGDP_RPCH", "BCA_NGDPD", "PCPIPCH", "LUR",
@@ -645,15 +601,17 @@ df_imf_weo = cached("imf_weo", fetch_imf_weo, refresh="imf_weo" in REFRESH)
     Fetching IMF WEO via SDMX...
       [imf_weo       ]  110719 rows | 195 countries |  14 series
 
-``` python
-# 2e. IMF COFER (Reserve Currency)
+
+
+```python
+# 2e. [ingest] IMF COFER (Reserve Currency Shares)
 EURO_AREA = {
     "AUT", "BEL", "BGR", "HRV", "CYP", "EST", "FIN", "FRA", "DEU", "GRC", "IRL", "ITA",
     "LVA", "LTU", "LUX", "MLT", "NLD", "PRT", "SVK", "SVN", "ESP",
 }
 COFER_ISSUERS = {
     "USD": ["USA"],
-    "EUR": [],             # D27: EUR share assigned to nobody; members receive no rows
+    "EUR": [],             # EUR share assigned to no sovereign; Eurozone members omitted (INELIGIBLE)
     "JPY": ["JPN"],
     "GBP": ["GBR"],
     "CNY": ["CHN"],
@@ -692,6 +650,7 @@ def fetch_imf_cofer():
     d["year"] = pd.to_numeric(d["TIME_PERIOD"].astype(str).str[:4], errors="coerce")
     d["value"] = pd.to_numeric(d["OBS_VALUE"], errors="coerce")
     d = d.dropna(subset=["year", "value"]).sort_values("TIME_PERIOD").groupby(["ccy", "year"], as_index=False).last()
+    d = d[d["year"] <= TARGET_END_YEAR]
 
     currency_shares = defaultdict(dict)
     all_years = set()
@@ -732,16 +691,15 @@ def fetch_imf_cofer():
 df_imf_cofer = cached("imf_cofer", fetch_imf_cofer, refresh="imf_cofer" in REFRESH)
 ```
 
-      [imf_cofer     ]    6412 rows | 229 countries |   1 series
+      [imf_cofer     ]    6183 rows | 229 countries |   1 series
 
-``` python
-# 2f. US EIA International
-import io, json, zipfile, requests
-import pandas as pd
 
+
+```python
+# 2f. [ingest] US EIA International Bulk
 def fetch_eia_bulk():
     url = "https://api.eia.gov/bulk/INTL.zip"
-    r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=(30, 120))
+    r = requests.get(url, headers=UA, timeout=(30, 120))
     r.raise_for_status()
 
     rows = []
@@ -752,8 +710,6 @@ def fetch_eia_bulk():
                 obj = json.loads(line)
                 if "series_id" not in obj or obj.get("f") != "A":
                     continue
-                # Example: inspect obj["name"], obj["units"], obj.get("geography") / obj.get("iso3166")
-                # Legacy INTL series IDs encode product-activity-country-unit, e.g. INTL.44-1-USA-QBTU.A
                 sid = obj["series_id"]
                 if sid.startswith("INTL.44-1-") and sid.endswith("-QBTU.A"):
                     code = "EIA.ENERGY.PRODUCTION_QBTU"
@@ -771,10 +727,13 @@ def fetch_eia_bulk():
                     if val is None or val == "--" or val == "NA":
                         continue
                     try:
+                        y_int = int(yr)
+                        if y_int > TARGET_END_YEAR:
+                            continue
                         rows.append({
                             "country_code": iso3,
                             "indicator_code": code,
-                            "year": int(yr),
+                            "year": y_int,
                             "value": float(val),
                             "source": "EIA",
                             "is_projection": False,
@@ -788,8 +747,10 @@ df_eia = cached("eia", fetch_eia_bulk, refresh="eia" in REFRESH, expected_series
 
       [eia           ]   28193 rows | 218 countries |   3 series / 3 expected
 
-``` python
-# 2g. V-Dem
+
+
+```python
+# 2g. [ingest] V-Dem
 VDEM_URL = "https://www.v-dem.net/media/datasets/V-Dem-CY-FullOthers-v16_csv.zip"
 VDEM_KEEP = [
     "v2cltrnslw", "v2excrptps", "v2exthftps", "v2clrspct", "v2x_rule", "v2cacamps",
@@ -818,12 +779,14 @@ df_vdem = cached("vdem", fetch_vdem, refresh="vdem" in REFRESH)
     Streaming V-Dem v16 dataset into memory...
       [vdem          ]  363220 rows | 176 countries |  16 series
 
-``` python
-# 2h. ND-GAIN
+
+
+```python
+# 2h. [ingest] ND-GAIN
 NDGAIN_URL = "https://gain.nd.edu/assets/647440/ndgain_countryindex_2026.zip"
 
 def fetch_ndgain():
-    print("Streaming ND-GAIN 2026 archive into memory...")
+    print("Streaming ND-GAIN archive into memory...")
     r = http_get(NDGAIN_URL, timeout=90)
     if r is None or r.status_code != 200:
         print(f"ND-GAIN fetch failed: HTTP {r.status_code if r is not None else 'CONN_ERR'}")
@@ -867,18 +830,19 @@ def fetch_ndgain():
 df_ndgain = cached("ndgain", fetch_ndgain, refresh="ndgain" in REFRESH)
 ```
 
-    Streaming ND-GAIN 2026 archive into memory...
+    Streaming ND-GAIN archive into memory...
       [ndgain        ]  969581 rows | 192 countries |  18 series
 
-``` python
-# 2i. Our World in Data (F-2.2: repaired COVID excess mortality date & column parsing)
+
+
+```python
+# 2i. [ingest] Our World in Data (Core Indicators)
 OWID_CHARTS = {
     "nuclear-warhead-stockpiles": "FAS.NUCLEAR_STOCKPILE",
     "happiness-cantril-ladder": "WHR.CANTRIL_LADDER",
     "electricity-generation": "OWID.ELECTRICITY_GEN_TWH",
     "ti-corruption-perception-index": "TI.CPI",
     "deaths-in-armed-conflicts": "UCDP.INTERNAL_CONFLICT_DEATHS",
-    "excess-mortality-p-scores-average-baseline": "COVID.EXCESS_MORTALITY_PSCORE",
 }
 
 def fetch_owid():
@@ -896,8 +860,6 @@ def fetch_owid():
         if r is None or r.status_code != 200:
             status = r.status_code if r is not None else "CONN_ERR"
             print(f"  OWID chart {slug} HTTP {status} ({url})")
-            if code == "COVID.EXCESS_MORTALITY_PSCORE":
-                record_probe(code, url, status, "PROBED_FAILED", f"OWID {slug} HTTP {status}")
             continue
 
         df_c = pd.read_csv(io.StringIO(r.text))
@@ -908,41 +870,16 @@ def fetch_owid():
         df_c = df_c[df_c["Code"].isin(UNIVERSE)]
 
         meta_cols = {"Entity", "Code", "Year", "Day", "Week", "Date"}
-        val_cols = [c for c in df_c.columns if c not in meta_cols]
+        val_cols = [c for c in df_c.columns if c not in meta_cols and "annotation" not in c.lower()]
         if not val_cols:
             print(f"  OWID chart {slug}: no value columns found (cols={list(df_c.columns)})")
             continue
 
-        if code == "COVID.EXCESS_MORTALITY_PSCORE":
-            # Prefer the headline all-ages P-score column rather than annotations/sub-ages
-            pref_cols = [c for c in val_cols if any(k in c.lower() for k in ("all ages", "p_avg_all", "p_score", "p-score"))
-                         and "annotation" not in c.lower() and "projected" not in c.lower()]
-            val_col = pref_cols[0] if pref_cols else val_cols[0]
-            tcol = next((c for c in ("Day", "Week", "Date", "Year") if c in df_c.columns), None)
-            df_c[val_col] = pd.to_numeric(df_c[val_col], errors="coerce")
-            df_c = df_c.dropna(subset=[val_col])
-            if tcol is None:
-                print(f"  OWID COVID: no time column in {list(df_c.columns)}")
-                record_probe(code, url, r.status_code, "PROBED_FAILED", f"No time col in {list(df_c.columns)}")
-                continue
-            if tcol == "Year":
-                yr = pd.to_numeric(df_c[tcol], errors="coerce")
-                covid_window = df_c[(yr >= 2020) & (yr <= 2022)]
-            else:
-                dt = pd.to_datetime(df_c[tcol], format="mixed", errors="coerce")
-                covid_window = df_c[(dt >= "2020-01-01") & (dt <= "2022-12-31")]
-            agg = covid_window.groupby("Code", as_index=False)[val_col].mean()
-            agg["Year"] = 2022
-            df_c = agg
-            print(f"  OWID COVID parsed: {len(df_c)} countries (2020-2022 mean stamped 2022; col='{val_col}', tcol='{tcol}').")
-            if df_c.empty:
-                record_probe(code, url, r.status_code, "PROBED_FAILED", f"0 rows in 2020-2022 window (tcol={tcol}, val_col={val_col})")
-        else:
-            val_col = val_cols[0]
-            tcol = next((c for c in ("Day", "Week", "Date") if c in df_c.columns), None)
-            if tcol:
-                df_c["Year"] = pd.to_datetime(df_c[tcol], format="mixed", errors="coerce").dt.year
-                df_c = df_c.groupby(["Code", "Year"], as_index=False)[val_col].mean()
+        val_col = val_cols[0]
+        tcol = next((c for c in ("Day", "Week", "Date") if c in df_c.columns), None)
+        if tcol:
+            df_c["Year"] = pd.to_datetime(df_c[tcol], format="mixed", errors="coerce").dt.year
+            df_c = df_c.groupby(["Code", "Year"], as_index=False)[val_col].mean()
 
         if code == "FAS.NUCLEAR_STOCKPILE":
             nuclear_states = set(df_c["Code"].unique())
@@ -952,7 +889,9 @@ def fetch_owid():
                 df_c = pd.concat([df_c, pd.DataFrame(zero_rows)], ignore_index=True)
 
         df_c[val_col] = pd.to_numeric(df_c[val_col], errors="coerce")
+        df_c["Year"] = pd.to_numeric(df_c["Year"], errors="coerce")
         df_c = df_c.dropna(subset=["Year", val_col])
+        df_c = df_c[df_c["Year"] <= TARGET_END_YEAR]
         for iso3, yr, val in zip(df_c["Code"], df_c["Year"], df_c[val_col]):
             rows.append({
                 "country_code": iso3,
@@ -965,15 +904,16 @@ def fetch_owid():
 
     return tidy(pd.DataFrame(rows))
 
-df_owid = cached("owid", fetch_owid, refresh="owid" in REFRESH)
+df_owid = cached("owid", fetch_owid, refresh="owid" in REFRESH, expected_series=len(OWID_CHARTS))
 ```
 
-    Fetching 6 OWID charts with strict Code-column checking...
-      OWID COVID parsed: 125 countries (2020-2022 mean stamped 2022; col='Excess mortality P-scores, 5-year average baseline, all ages', tcol='Day').
-      [owid          ]   38944 rows | 250 countries |   6 series
+    Fetching 5 OWID charts with strict Code-column checking...
+      [owid          ]   38569 rows | 250 countries |   5 series / 5 expected
 
-``` python
-# 2j. ILOSTAT
+
+
+```python
+# 2j. [ingest] ILOSTAT
 ILO_URL = "https://rplumber.ilo.org/data/indicator/?id={ind}&timefrom=2000&format=.csv"
 
 def load_ilo_df(url):
@@ -989,10 +929,12 @@ def load_ilo_df(url):
 
 def _ilo_rows(sub, code_name):
     sub = sub.dropna(subset=["country_code", "time", "obs_value"])
-    return [
-        {"country_code": c, "indicator_code": code_name, "year": int(float(y)), "value": float(v), "source": "ILO", "is_projection": False}
-        for c, y, v in zip(sub["country_code"], sub["time"], sub["obs_value"])
-    ]
+    out = []
+    for c, y, v in zip(sub["country_code"], sub["time"], sub["obs_value"]):
+        yi = int(float(y))
+        if yi <= TARGET_END_YEAR:
+            out.append({"country_code": c, "indicator_code": code_name, "year": yi, "value": float(v), "source": "ILO", "is_projection": False})
+    return out
 
 def fetch_ilostat():
     print("Fetching ILOSTAT indicators...")
@@ -1029,14 +971,18 @@ df_ilostat = cached("ilostat", fetch_ilostat, refresh="ilostat" in REFRESH)
 
     Fetching ILOSTAT indicators...
 
+
     KOS not found in ISO3
     ANT not found in ISO3
     ANT not found in ISO3
 
+
       [ilostat       ]   11969 rows | 191 countries |   5 series
 
-``` python
-# 2k. BIS Bulk Files (Total Credit & Policy Rates)
+
+
+```python
+# 2k. [ingest] BIS Bulk Files (Total Credit & Central Bank Policy Rates)
 BIS_BULK_URLS = {
     "WS_TC": "https://data.bis.org/static/bulk/WS_TC_csv_flat.zip",
     "WS_CBPOL": "https://data.bis.org/static/bulk/WS_CBPOL_csv_flat.zip",
@@ -1095,6 +1041,7 @@ def fetch_bis():
             sub["year"] = pd.to_numeric(sub["TIME_PERIOD"].astype(str).str[:4], errors="coerce")
             sub = sub.dropna(subset=["country_code", "year", "OBS_VALUE"])
             sub["year"] = sub["year"].astype(int)
+            sub = sub[sub["year"] <= TARGET_END_YEAR]
             agg = sub.groupby(["country_code", "year"])["OBS_VALUE"].mean().reset_index()
             for _, r_val in agg.iterrows():
                 rows.append({
@@ -1119,7 +1066,7 @@ def fetch_bis():
         df_cb["year"] = pd.to_numeric(df_cb["TIME_PERIOD"].astype(str).str[:4], errors="coerce")
         df_cb = df_cb.dropna(subset=["country_code", "year", "OBS_VALUE"])
         df_cb["year"] = df_cb["year"].astype(int)
-        df_cb = df_cb.sort_values("TIME_PERIOD")
+        df_cb = df_cb[df_cb["year"] <= TARGET_END_YEAR].sort_values("TIME_PERIOD")
         agg = df_cb.groupby(["country_code", "year"])["OBS_VALUE"].agg(end="last", avg="mean").reset_index()
         for code_name, col in [("BIS.CBPOL.POLICY_RATE_END", "end"), ("BIS.CBPOL.POLICY_RATE_AVG", "avg")]:
             for _, r_val in agg.iterrows():
@@ -1139,6 +1086,7 @@ df_bis = cached("bis", fetch_bis, refresh="bis" in REFRESH)
 
     Fetching BIS bulk files...
 
+
     5A not found in ISO2
     5R not found in ISO2
     G2 not found in ISO2
@@ -1156,26 +1104,29 @@ df_bis = cached("bis", fetch_bis, refresh="bis" in REFRESH)
     XM not found in ISO2
     XM not found in ISO2
 
-      [bis           ]    9799 rows |  52 countries |   5 series
 
-``` python
-# 2l. World Happiness Report (probe all Table 2.1 panel routes; never default missing year)
+      [bis           ]    9596 rows |  52 countries |   5 series
+
+
+
+```python
+# 2l. [ingest] World Happiness Report (Dynamic Table & Figure 2.1 Probes)
 WHR_INDEX_PAGES = [
     "https://worldhappiness.report/data-sharing/",
     "https://www.worldhappiness.report/data-sharing/",
-    "https://worldhappiness.report/ed/2024/",
 ]
 WHR_TABLE21_URLS = [
-    "https://files.worldhappiness.report/WHR26_Data_Table_2.1.xlsx",
-    "https://files.worldhappiness.report/WHR25_Data_Table_2.1.xlsx",
-    "https://files.worldhappiness.report/WHR24_Data_Table_2.1.xlsx",
+    f"https://files.worldhappiness.report/WHR{y % 100:02d}_Data_Table_2.1.xlsx"
+    for y in range(CURRENT_YEAR, CURRENT_YEAR - 5, -1)
+] + [
     "https://happiness-report.s3.amazonaws.com/2024/DataForTable2.1.xls",
     "https://happiness-report.s3.amazonaws.com/2024/DataForTable2.1.xlsx",
     "https://happiness-report.s3.amazonaws.com/2023/DataForTable2.1WHR2023.xls",
-    "https://happiness-report.s3.amazonaws.com/2022/DataForTable2.1.xls",
-    "https://files.worldhappiness.report/WHR26_Data_Figure_2.1.xlsx",
+] + [
+    f"https://files.worldhappiness.report/WHR{y % 100:02d}_Data_Figure_2.1.xlsx"
+    for y in range(CURRENT_YEAR, CURRENT_YEAR - 4, -1)
+] + [
     "https://files.worldhappiness.report/WHR25_Data_Figure_2.1v3.xlsx",
-    "https://files.worldhappiness.report/WHR24_Data_Figure_2.1.xlsx",
 ]
 
 def _discover_whr_urls():
@@ -1215,7 +1166,7 @@ def _parse_whr_bytes(content, url):
         df_w["country_code"] = to_iso3(df_w[col_c])
         df_w["_year"] = pd.to_numeric(df_w[col_y], errors="coerce")
         df_w = df_w.dropna(subset=["country_code", "_year"])
-        df_w = df_w[(df_w["_year"] >= YEAR_FLOOR) & (df_w["_year"] <= 2030)]
+        df_w = df_w[(df_w["_year"] >= YEAR_FLOOR) & (df_w["_year"] <= TARGET_END_YEAR)]
         if df_w.empty:
             continue
 
@@ -1249,10 +1200,11 @@ def _parse_whr_bytes(content, url):
     return pd.DataFrame(rows)
 
 def fetch_whr():
-    print("Probing WHR Table 2.1 country-year panel routes...")
+    print("Probing WHR Table 2.1 & Figure 2.1 country-year panel routes...")
     urls = _discover_whr_urls()
     collected = []
     probe_errors = []
+    recency_cutoff = TARGET_END_YEAR - 3
 
     for url in urls[:25]:
         r = http_get(url, timeout=40, tries=2)
@@ -1266,20 +1218,21 @@ def fetch_whr():
             probe_errors.append(f"{url} -> parse error: {type(e).__name__}")
             continue
         if df_u.empty:
-            probe_errors.append(f"{url} -> parsed 0 panel rows (no explicit Year or matching columns)")
+            probe_errors.append(f"{url} -> parsed 0 panel rows")
             continue
         codes_found = sorted(df_u["indicator_code"].unique())
         yr_min, yr_max = int(df_u["year"].min()), int(df_u["year"].max())
         print(f"  WHR hit {url}: series={codes_found}, years={yr_min}-{yr_max}, rows={len(df_u)}")
         collected.append(df_u)
         have = set().union(*(d["indicator_code"].unique() for d in collected))
-        if {"WHR.LIFE_LADDER", "WHR.SOCIAL_SUPPORT", "WHR.POSITIVE_AFFECT"} <= have and yr_max >= STALE_BEFORE:
+        if {"WHR.LIFE_LADDER", "WHR.SOCIAL_SUPPORT", "WHR.POSITIVE_AFFECT"} <= have and yr_max >= recency_cutoff:
             break
 
     if not collected:
         msg = "; ".join(probe_errors[:4])
         record_probe("WHR.POSITIVE_AFFECT", urls[0] if urls else WHR_TABLE21_URLS[0], "FAILED", "PROBED_FAILED", msg)
-        print(f"  WHR Table 2.1 probe returned 0 panel rows ({msg}).")
+        record_probe("WHR.SOCIAL_SUPPORT", urls[0] if urls else WHR_TABLE21_URLS[0], "FAILED", "PROBED_FAILED", msg)
+        print(f"  WHR probe returned 0 panel rows ({msg}).")
         return pd.DataFrame(columns=STD_COLS)
 
     out = tidy(pd.concat(collected, ignore_index=True))
@@ -1297,14 +1250,17 @@ def fetch_whr():
 df_whr = cached("whr", fetch_whr, refresh="whr" in REFRESH)
 ```
 
-    Probing WHR Table 2.1 country-year panel routes...
+    Probing WHR Table 2.1 & Figure 2.1 country-year panel routes...
       WHR hit https://files.worldhappiness.report/WHR26_Data_Figure_2.1.xlsx: series=['WHR.LIFE_LADDER'], years=2011-2025, rows=2116
+      WHR hit https://files.worldhappiness.report/WHR25_Data_Figure_2.1.xlsx: series=['WHR.LIFE_LADDER'], years=2011-2024, rows=1969
       WHR hit https://files.worldhappiness.report/WHR25_Data_Figure_2.1v3.xlsx: series=['WHR.LIFE_LADDER'], years=2011-2024, rows=1969
       WHR WHR.LIFE_LADDER: 165 countries, years 2011..2025
       [whr           ]    2106 rows | 165 countries |   1 series
 
-``` python
-# 2m. UNHCR Displacement
+
+
+```python
+# 2m. [ingest] UNHCR Displacement
 UNHCR_API = "https://api.unhcr.org/population/v1/population/"
 
 def fetch_unhcr():
@@ -1321,7 +1277,7 @@ def fetch_unhcr():
     while True:
         params = {
             "coo_all": "true", "cf_type": "ISO",
-            "yearFrom": YEAR_FLOOR, "yearTo": 2025,
+            "yearFrom": YEAR_FLOOR, "yearTo": TARGET_END_YEAR,
             "limit": 1000, "page": page,
         }
         r = http_get(UNHCR_API, params=params, timeout=60)
@@ -1369,8 +1325,10 @@ df_unhcr = cached("unhcr", fetch_unhcr, refresh="unhcr" in REFRESH)
     Fetching UNHCR displacement by country of origin...
       [unhcr         ]    7497 rows | 214 countries |   1 series
 
-``` python
-# 2n. World Bank PIP
+
+
+```python
+# 2n. [ingest] World Bank PIP
 PIP_URL = "https://api.worldbank.org/pip/v1/pip"
 
 def fetch_pip():
@@ -1384,14 +1342,16 @@ def fetch_pip():
                 sub = df_pip.dropna(subset=["country_code", "reporting_year", col]).copy()
                 sub["country_code"] = to_iso3(sub["country_code"])
                 for iso3, yr, val in zip(sub["country_code"], sub["reporting_year"], sub[col]):
-                    rows.append({
-                        "country_code": iso3,
-                        "indicator_code": ind_code,
-                        "year": int(yr),
-                        "value": float(val),
-                        "source": "WB-PIP",
-                        "is_projection": False,
-                    })
+                    yi = int(yr)
+                    if yi <= TARGET_END_YEAR:
+                        rows.append({
+                            "country_code": iso3,
+                            "indicator_code": ind_code,
+                            "year": yi,
+                            "value": float(val),
+                            "source": "WB-PIP",
+                            "is_projection": False,
+                        })
         return tidy(pd.DataFrame(rows))
     return pd.DataFrame(columns=STD_COLS)
 
@@ -1401,8 +1361,10 @@ df_pip = cached("pip", fetch_pip, refresh="pip" in REFRESH)
     Fetching World Bank PIP...
       [pip           ]    7764 rows | 172 countries |   3 series
 
-``` python
-# 2o. OECD NAAG - Net Household Saving Rate
+
+
+```python
+# 2o. [ingest] OECD NAAG - Net Household Saving Rate
 OECD_BASE = "https://sdmx.oecd.org/public/rest/data/"
 OECD_FLOWS = ["OECD.SDD.NAD,DSD_NAAG@DF_NAAG_V,1.0", "OECD.SDD.NAD,DSD_NAAG@DF_NAAG_V"]
 OECD_MEASURE = "B8NS1M"
@@ -1413,7 +1375,7 @@ def fetch_oecd():
     key = f"A..{OECD_MEASURE}.{OECD_UNIT}."
     need = {"REF_AREA", "MEASURE", "UNIT_MEASURE", "TIME_PERIOD", "OBS_VALUE"}
     for flow in OECD_FLOWS:
-        r = http_get(f"{OECD_BASE}{flow}/{key}", params={"startPeriod": "2000", "format": "csvfile"}, timeout=90, tries=2)
+        r = http_get(f"{OECD_BASE}{flow}/{key}", params={"startPeriod": "2000", "endPeriod": str(TARGET_END_YEAR), "format": "csvfile"}, timeout=90, tries=2)
         if r is None or r.status_code != 200 or not r.text.strip():
             continue
         d = pd.read_csv(io.StringIO(r.text))
@@ -1423,6 +1385,7 @@ def fetch_oecd():
         d["year"] = pd.to_numeric(d["TIME_PERIOD"], errors="coerce")
         d["value"] = pd.to_numeric(d["OBS_VALUE"], errors="coerce")
         d = d.dropna(subset=["year", "value"])
+        d = d[d["year"] <= TARGET_END_YEAR]
         if d.empty:
             continue
         out = pd.DataFrame({
@@ -1442,10 +1405,12 @@ df_oecd = cached("oecd", fetch_oecd, refresh="oecd" in REFRESH)
     Fetching OECD household savings rate...
       [oecd          ]     850 rows |  35 countries |   1 series
 
-``` python
-# 2p. ARWU (Shanghai Ranking)
+
+
+```python
+# 2p. [ingest] ARWU (Shanghai Ranking)
 ARWU_API = "https://www.shanghairanking.com/api/pub/v1/arwu/rank"
-ARWU_YEARS = range(2019, 2027)
+ARWU_YEARS = range(2019, TARGET_END_YEAR + 2)
 ARWU_REGION_ALIAS = {
     "Chinese Mainland": "CHN", "Mainland China": "CHN", "Taiwan Region": "TWN",
     "Hong Kong SAR": "HKG", "Macau SAR": "MAC", "Hong Kong": "HKG",
@@ -1455,6 +1420,8 @@ def fetch_arwu():
     print("Fetching ARWU rankings...")
     frames = []
     for y in ARWU_YEARS:
+        if y > TARGET_END_YEAR:
+            continue
         r = http_get(ARWU_API, params={"version": y}, timeout=30)
         if r is None:
             print("  Network offline: stopping remaining ARWU requests.")
@@ -1499,17 +1466,4735 @@ df_arwu = cached("arwu", fetch_arwu, refresh="arwu" in REFRESH)
 
     Fetching ARWU rankings...
 
+
     More than one regular expression match for China-Taiwan
     More than one regular expression match for China-Taiwan
     More than one regular expression match for China-Taiwan
-    ...
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Macau
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
+    More than one regular expression match for China-Taiwan
     More than one regular expression match for China-Taiwan
     More than one regular expression match for China-Taiwan
 
-      [arwu          ]    4000 rows | 250 countries |   2 series
 
-``` python
-# 2q. Penn World Table 11.0
+      [arwu          ]    3500 rows | 250 countries |   2 series
+
+
+
+```python
+# 2q. [ingest] Penn World Table 11.0
 PWT_VARS = ["rgdpo", "emp", "avh", "rkna"]
 
 def fetch_pwt():
@@ -1543,6 +6228,7 @@ def fetch_pwt():
     m = pd.melt(df_pwt, id_vars=["country_code", "year"], value_vars=[v for v in PWT_VARS if v in df_pwt.columns], var_name="indicator_code", value_name="value")
     m["indicator_code"] = "PWT." + m["indicator_code"].str.upper()
     out = tidy(m, source="PWT")
+    out = out[out["year"] <= TARGET_END_YEAR]
 
     extra = []
     for iso3, g in out.groupby("country_code"):
@@ -1565,8 +6251,10 @@ df_pwt = cached("pwt", fetch_pwt, refresh="pwt" in REFRESH)
     Loading Penn World Table 11.0...
       [pwt           ]   52185 rows | 185 countries |   6 series
 
-``` python
-# 2r. World Inequality Database bulk download
+
+
+```python
+# 2r. [ingest] World Inequality Database (WID) Bulk Download
 WID_URL = "https://wid.world/bulk_download/wid_all_data.zip"
 WID_SERIES = {
     ("sptinc992j", "p99p100"): "WID.TOP1_INCOME", ("sptinc992j", "p90p100"): "WID.TOP10_INCOME",
@@ -1596,17 +6284,24 @@ def fetch_wid():
             d = d[d["variable"].isin(wanted_vars) & d["percentile"].isin(wanted_pcts)]
             for (v, p), code in WID_SERIES.items():
                 s = d[(d["variable"] == v) & (d["percentile"] == p)]
-                rows += [{"country_code": c, "indicator_code": code, "year": int(y), "value": float(x), "source": "WID", "is_projection": False}
-                         for y, x in zip(s["year"], s["value"])]
+                rows += [
+                    {"country_code": c, "indicator_code": code, "year": int(y), "value": float(x), "source": "WID", "is_projection": False}
+                    for y, x in zip(s["year"], s["value"]) if int(y) <= TARGET_END_YEAR
+                ]
     return tidy(pd.DataFrame(rows))
 
 df_wid = cached("wid", fetch_wid, refresh="wid" in REFRESH, expected_series=4)
 ```
 
-      downloading WID bulk zip (~900 MB) (attempt 1/3)...
+      downloading WID bulk zip (~900 MB) (attempt 1/3, resume=0 MB)...
+        100 MB
         200 MB
+        300 MB
         400 MB
+        500 MB
         600 MB
+        700 MB
+
 
     CS not found in ISO2
     DD not found in ISO2
@@ -1619,10 +6314,13 @@ df_wid = cached("wid", fetch_wid, refresh="wid" in REFRESH, expected_series=4)
     XE not found in ISO2
     XI not found in ISO2
 
+
       [wid           ]   45070 rows | 215 countries |   4 series / 4 expected
 
-``` python
-# 2s. WHO Global Health Observatory: UHC service coverage index (SDG 3.8.1)
+
+
+```python
+# 2s. [ingest] WHO Global Health Observatory: UHC Service Coverage Index (SDG 3.8.1)
 def fetch_who_uhc():
     r = http_get("https://ghoapi.azureedge.net/api/UHC_INDEX_REPORTED", params={"$filter": "SpatialDimType eq 'COUNTRY'"}, timeout=90)
     if r is None or r.status_code != 200:
@@ -1633,10 +6331,13 @@ def fetch_who_uhc():
         return pd.DataFrame(columns=STD_COLS)
     d = d[d["Dim1"].isna()] if "Dim1" in d.columns else d
     d = d.assign(value=pd.to_numeric(d["NumericValue"], errors="coerce")).dropna(subset=["value"])
+    d["year"] = pd.to_numeric(d["TimeDim"], errors="coerce")
+    d = d.dropna(subset=["year"])
+    d = d[d["year"] <= TARGET_END_YEAR]
     return tidy(pd.DataFrame({
         "country_code": d["SpatialDim"],
         "indicator_code": "SH.UHC.SRVS.CV.XD",
-        "year": d["TimeDim"].astype(int),
+        "year": d["year"].astype(int),
         "value": d["value"],
         "source": "WHO-GHO",
         "is_projection": False,
@@ -1647,18 +6348,22 @@ df_who = cached("who", fetch_who_uhc, refresh="who" in REFRESH)
 
       [who           ]    4680 rows | 195 countries |   1 series
 
-``` python
-# 2t. OECD Labour-Market Indicators
+
+
+```python
+# 2t. [ingest] OECD Labour-Market Indicators
 def _oecd_csv(flow, start="1985"):
-    r = http_get(f"https://sdmx.oecd.org/public/rest/data/{flow}/all", params={"startPeriod": start, "format": "csvfile"}, timeout=120)
+    r = http_get(f"https://sdmx.oecd.org/public/rest/data/{flow}/all", params={"startPeriod": start, "endPeriod": str(TARGET_END_YEAR), "format": "csvfile"}, timeout=120)
     if r is None or r.status_code != 200:
         print(f"  OECD {flow}: HTTP {r.status_code if r is not None else 'CONN_ERR'}")
         return None
     return pd.read_csv(io.StringIO(r.text)).dropna(subset=["OBS_VALUE"])
 
 def _oecd_rows(d, code):
-    return [{"country_code": c, "indicator_code": code, "year": int(y), "value": float(v), "source": "OECD", "is_projection": False}
-            for c, y, v in zip(d["REF_AREA"], d["TIME_PERIOD"], d["OBS_VALUE"])]
+    return [
+        {"country_code": c, "indicator_code": code, "year": int(y), "value": float(v), "source": "OECD", "is_projection": False}
+        for c, y, v in zip(d["REF_AREA"], d["TIME_PERIOD"], d["OBS_VALUE"]) if int(y) <= TARGET_END_YEAR
+    ]
 
 def fetch_oecd_labour():
     rows = []
@@ -1678,8 +6383,10 @@ df_oecd_lab = cached("oecd_lab", fetch_oecd_labour, refresh="oecd_lab" in REFRES
 
       [oecd_lab      ]    6156 rows |  75 countries |   3 series
 
-``` python
-# 2u. BIS Bulk Files (LBS banking claims, international debt securities, OTC FX turnover & currency shares)
+
+
+```python
+# 2u. [ingest] BIS Bulk Files (LBS Banking Claims, Debt Securities, OTC FX Turnover & Currency Shares)
 BIS_FILES_DIR = RAW_DIR / "bis_probe"
 
 def _bis_zip(flow):
@@ -1708,15 +6415,18 @@ def _code(series):
 
 BIS_CCY_COUNTRY = {
     "USD": "USA", "JPY": "JPN", "GBP": "GBR", "CHF": "CHE", "CAD": "CAN", "AUD": "AUS", "SEK": "SWE", "NOK": "NOR", "DKK": "DNK",
-    "NZD": "NZL", "CNY": "CHN", "HKD": "HKG", "SGD": "SGP", "KRW": "KOR", "INR": "IND", "MXN": "MEX", "BRL": "BRA", "RUB": "RUS",
-    "ZAR": "ZAF", "TRY": "TUR", "PLN": "POL", "CZK": "CZE", "HUF": "HUN", "ILS": "ISR", "THB": "THA", "IDR": "IDN", "TWD": "TWN",
-    "MYR": "MYS", "PHP": "PHL", "CLP": "CHL", "COP": "COL", "ARS": "ARG", "SAR": "SAU", "AED": "ARE", "RON": "ROU", "ISK": "ISL", "PEN": "PER",
+    "NZD": "NZL", "CNY": "CHN", "HKD": "HKG", "SGD": "SGP", "KRW": "KOR", "INR": "IND", "MXN": "MEX", "BRL": "BRA", "RUS": "RUS",
+    "RUB": "RUS", "ZAR": "ZAF", "TRY": "TUR", "PLN": "POL", "CZK": "CZE", "HUF": "HUN", "ILS": "ISR", "THB": "THA", "IDR": "IDN",
+    "TWD": "TWN", "MYR": "MYS", "PHL": "PHL", "PHP": "PHL", "CLP": "CHL", "COP": "COL", "ARS": "ARG", "SAR": "SAU", "AED": "ARE",
+    "RON": "ROU", "ISK": "ISL", "PEN": "PER",
 }
 
 def _share_rows(code, shares):
     out = []
     euro = globals().get("EURO_AREA", set())
     for y, g in shares.groupby("year"):
+        if int(y) > TARGET_END_YEAR:
+            continue
         by_country = {BIS_CCY_COUNTRY[c]: s for c, s in zip(g["ccy"], g["share"]) if c in BIS_CCY_COUNTRY}
         for c in UNIVERSE:
             if c in by_country:
@@ -1738,7 +6448,7 @@ def fetch_bis_fin():
             parts.append(pd.DataFrame({"rep": _code(ch["L_REP_CTY"]), "year": ch["TIME_PERIOD"].str[:4].astype(int), "value": pd.to_numeric(ch["OBS_VALUE"], errors="coerce")}))
     if parts:
         d = pd.concat(parts).dropna(subset=["value"])
-        d = d[d["rep"] != "5A"]
+        d = d[(d["rep"] != "5A") & (d["year"] <= TARGET_END_YEAR)]
         d["country_code"] = to_iso3(d["rep"], src="ISO2").values
         rows += [{"country_code": c, "indicator_code": "BIS.LBS.CROSSBORDER_CLAIMS", "year": y, "value": v, "source": "BIS", "is_projection": False}
                  for c, y, v in zip(d["country_code"], d["year"], d["value"]) if c]
@@ -1759,7 +6469,7 @@ def fetch_bis_fin():
                                        "value": pd.to_numeric(c["OBS_VALUE"], errors="coerce")}))
     if parts:
         d = pd.concat(parts).dropna(subset=["value"])
-        d = d[d["rep"] != "5J"]
+        d = d[(d["rep"] != "5J") & (d["year"] <= TARGET_END_YEAR)]
         d["pref"] = d["basis"].map({"C": 0, "B": 1, "A": 2}).fillna(3)
         d = d.sort_values("pref").drop_duplicates(["rep", "year"])
         d["country_code"] = to_iso3(d["rep"], src="ISO2").values
@@ -1790,7 +6500,7 @@ def fetch_bis_fin():
                                            "value": pd.to_numeric(g["OBS_VALUE"], errors="coerce")}))
     if res_parts:
         d = pd.concat(res_parts).dropna(subset=["value"])
-        d = d[d["res"] != "3P"]
+        d = d[(d["res"] != "3P") & (d["year"] <= TARGET_END_YEAR)]
         d["country_code"] = to_iso3(d["res"], src="ISO2").values
         rows += [{"country_code": c, "indicator_code": "BIS.DEBT_SEC.OUTSTANDING", "year": y, "value": v, "source": "BIS", "is_projection": False}
                  for c, y, v in zip(d["country_code"], d["year"], d["value"]) if c]
@@ -1810,10 +6520,12 @@ df_bis_fin = cached("bis_fin", fetch_bis_fin, refresh="bis_fin" in REFRESH, expe
 
       downloading BIS WS_LBS_D_PUB (attempt 1/8, resume=0 MB)...
         100 MB
-      BIS WS_LBS_D_PUB download interrupted: ('Connection broken: IncompleteRead(178904561 bytes read, 186686334 more expected)', IncompleteRead(178904561 bytes read, 186686334 more expected))
-      downloading BIS WS_LBS_D_PUB (attempt 2/8, resume=170 MB)...
         200 MB
         300 MB
+      downloading BIS WS_DER_OTC_TOV (attempt 1/8, resume=0 MB)...
+      downloading BIS WS_DEBT_SEC2_PUB (attempt 1/8, resume=0 MB)...
+        100 MB
+
 
     4W not found in ISO2
     4U not found in ISO2
@@ -1827,14 +6539,17 @@ df_bis_fin = cached("bis_fin", fetch_bis_fin, refresh="bis_fin" in REFRESH, expe
     CS not found in ISO2
     4Y not found in ISO2
 
+
       [bis_fin       ]   24974 rows | 250 countries |   5 series / 5 expected
 
-``` python
-# 2v. UNDP Human Development Report (F-6.1: Mean & Expected Years of Schooling)
+
+
+```python
+# 2v. [ingest] UNDP Human Development Report (Mean & Expected Years of Schooling)
 HDR_URL = "https://hdr.undp.org/sites/default/files/2025_HDR/HDR25_Composite_indices_complete_time_series.csv"
 
 def fetch_hdr():
-    print("Fetching UNDP HDR composite time series (F-6.1)...")
+    print("Fetching UNDP HDR composite time series...")
     r = http_get(HDR_URL, timeout=60)
     if r is None or r.status_code != 200 or not r.content:
         st = r.status_code if r is not None else "CONN_ERR"
@@ -1854,6 +6569,7 @@ def fetch_hdr():
             continue
         m = pd.melt(d, id_vars=[iso_col], value_vars=cols, var_name="year", value_name="value")
         m["year"] = m["year"].str.replace(prefix, "", regex=False).astype(int)
+        m = m[m["year"] <= TARGET_END_YEAR]
         m["country_code"] = m[iso_col]
         m["indicator_code"] = ind_code
         frames.append(tidy(m, source="UNDP-HDR"))
@@ -1861,32 +6577,15 @@ def fetch_hdr():
     return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=STD_COLS)
 
 df_hdr = cached("hdr", fetch_hdr, refresh="hdr" in REFRESH)
-
-# Verify Spearman agreement with BAR.SCHL.25UP in 2000, 2005, 2010 (F-6.1)
-if not df_hdr.empty and not df_wb_edstats.empty:
-    _bl = df_wb_edstats[df_wb_edstats["indicator_code"] == "BAR.SCHL.25UP"]
-    for _hdr_code in ("HDR.MYS", "HDR.EYS"):
-        _hd = df_hdr[df_hdr["indicator_code"] == _hdr_code]
-        ag_strs = []
-        for _y in (2000, 2005, 2010):
-            _m = _bl[_bl["year"] == _y][["country_code", "value"]].merge(
-                _hd[_hd["year"] == _y][["country_code", "value"]], on="country_code", suffixes=("_bl", "_hdr")
-            ).dropna()
-            if len(_m) >= 10:
-                _rho = spearmanr(_m["value_bl"], _m["value_hdr"])[0]
-                ag_strs.append(f"{_y}: rho={_rho:.3f} (n={len(_m)})")
-        print(f"  Agreement {_hdr_code} vs BAR.SCHL.25UP -> " + (", ".join(ag_strs) or "insufficient overlap"))
 ```
 
-    Fetching UNDP HDR composite time series (F-6.1)...
+    Fetching UNDP HDR composite time series...
       [hdr           ]   12391 rows | 195 countries |   2 series
-      Agreement HDR.MYS vs BAR.SCHL.25UP -> 2000: rho=0.954 (n=143), 2005: rho=0.961 (n=143), 2010: rho=0.969 (n=143)
-      Agreement HDR.EYS vs BAR.SCHL.25UP -> 2000: rho=0.819 (n=142), 2005: rho=0.830 (n=143), 2010: rho=0.821 (n=143)
 
-``` python
-# 2w. UNCTAD Liner Shipping Connectivity Index (.7z py7zr >= 1.0 + zip + gzip + curl/schema-safe)
-import shutil, subprocess, tempfile
 
+
+```python
+# 2w. [ingest] UNCTAD Liner Shipping Connectivity Index
 UNCTAD_LSCI_URLS = [
     "https://unctadstat-api.unctad.org/bulkdownload/US.LSCI/US_LSCI",
     "https://unctadstat-api.unctad.org/bulkdownload/US.LSCI/US_LSCI.7z",
@@ -1940,7 +6639,7 @@ def _extract_7z_first_csv(raw_bytes):
                     csv_p = next(Path(td).rglob(ext), None)
                     if csv_p:
                         return csv_p.read_bytes()
-    raise RuntimeError("UNCTAD endpoint serves .7z; install 'py7zr' (pip install py7zr) or 7z CLI")
+    raise RuntimeError("UNCTAD endpoint serves .7z; install 'py7zr' or 7z CLI")
 
 def _unctad_download():
     hdrs = {
@@ -1960,7 +6659,6 @@ def _unctad_download():
         else:
             last_status = r.status_code if r is not None else "CONN_ERR"
 
-        # Cloudflare TLS fingerprint fallback via curl if available
         curl = shutil.which("curl")
         if curl:
             res = subprocess.run(
@@ -1997,34 +6695,23 @@ def fetch_unctad():
         df_u = _read_csv_bytes(raw_bytes)
 
     if df_u is None or df_u.empty:
-        print(f"  UNCTAD LSCI empty/unparsed archive from {hit_url} (magic={raw_bytes[:6]!r}, bytes={len(raw_bytes)})")
         record_probe("UNCTAD.LSCI", hit_url, status, "PROBED_FAILED", "Unrecognized/empty archive")
         return pd.DataFrame(columns=STD_COLS)
 
     cols_l = {c.lower(): c for c in df_u.columns}
-
-    # Economy column: prefer label/name over numeric code
-    eco_cands = []
-    for k in ("economy_label", "economy label", "economy_name", "country_label", "country", "entity", "economy", "economy_code"):
-        if k in cols_l:
-            eco_cands.append(cols_l[k])
+    eco_cands = [cols_l[k] for k in ("economy_label", "economy label", "economy_name", "country_label", "country", "entity", "economy", "economy_code") if k in cols_l]
     eco_cands += [c for c in df_u.columns if ("econ" in c.lower() or "countr" in c.lower()) and c not in eco_cands]
     eco_col = eco_cands[0] if eco_cands else None
 
-    # Time column: only accept a column that actually yields 4-digit years
-    yr_cands = []
-    for k in ("year", "quarter_label", "quarter", "period", "time_period", "date"):
-        if k in cols_l:
-            yr_cands.append(cols_l[k])
+    yr_cands = [cols_l[k] for k in ("year", "quarter_label", "quarter", "period", "time_period", "date") if k in cols_l]
     yr_cands += [c for c in df_u.columns if any(k in c.lower() for k in ("year", "quarter", "period", "time", "date")) and c not in yr_cands]
     yr_col = None
     for c in yr_cands:
         yrs = pd.to_numeric(df_u[c].astype(str).str.extract(r"(\d{4})")[0], errors="coerce")
-        if yrs.between(YEAR_FLOOR, 2030).any():
+        if yrs.between(YEAR_FLOOR, TARGET_END_YEAR + 1).any():
             yr_col = c
             break
 
-    # Filter long-format indicator/series column if present
     for subcol in df_u.columns:
         sl = subcol.lower()
         if subcol not in (eco_col, yr_col) and any(k in sl for k in ("series", "indicator", "measure", "variable")) and "footnote" not in sl:
@@ -2035,7 +6722,6 @@ def fetch_unctad():
                 if tot:
                     df_u = df_u[df_u[subcol] == tot[0]].copy()
 
-    # Value column: prefer index/lsci/value columns, exclude footnotes/ranks/codes
     val_col = next((cols_l[k] for k in ("index_value", "lsci", "value", "obs_value", "index") if k in cols_l), None)
     if val_col is None:
         bad_kw = ("footnote", "missing", "rank", "growth", "change", "code", "id")
@@ -2049,17 +6735,14 @@ def fetch_unctad():
         val_col = val_cands[0] if val_cands else None
 
     if not eco_col or not yr_col or not val_col:
-        print(f"  UNCTAD LSCI schema unrecognized: cols={list(df_u.columns)} (eco={eco_col}, yr={yr_col}, val={val_col})")
         record_probe("UNCTAD.LSCI", hit_url, status, "PROBED_FAILED", f"cols={list(df_u.columns)}")
         return pd.DataFrame(columns=STD_COLS)
 
-    n_raw = len(df_u)
     df_u = df_u[[eco_col, yr_col, val_col]].copy()
     df_u["year"] = pd.to_numeric(df_u[yr_col].astype(str).str.extract(r"(\d{4})")[0], errors="coerce")
     df_u["value"] = pd.to_numeric(df_u[val_col], errors="coerce")
     df_u = df_u.dropna(subset=["year", "value"])
-    df_u = df_u[df_u["year"].between(YEAR_FLOOR, 2030)]
-    n_num = len(df_u)
+    df_u = df_u[df_u["year"].between(YEAR_FLOOR, TARGET_END_YEAR)]
 
     eco_vals = df_u[eco_col].astype(str).str.strip()
     if not eco_vals.empty and eco_vals.str.fullmatch(r"\d{1,3}").mean() > 0.5:
@@ -2069,8 +6752,7 @@ def fetch_unctad():
     df_u = df_u[df_u["country_code"].isin(UNIVERSE)]
 
     if df_u.empty:
-        print(f"  UNCTAD LSCI yielded 0 rows (raw={n_raw}, after year/val={n_num}, eco_col={eco_col}, yr_col={yr_col}, val_col={val_col})")
-        record_probe("UNCTAD.LSCI", hit_url, status, "PROBED_FAILED", f"0 rows after filtering (raw={n_raw}, num={n_num})")
+        record_probe("UNCTAD.LSCI", hit_url, status, "PROBED_FAILED", "0 rows after UNIVERSE filtering")
         return pd.DataFrame(columns=STD_COLS)
 
     agg = df_u.groupby(["country_code", "year"], as_index=False)["value"].mean()
@@ -2086,6 +6768,8 @@ df_unctad = cached("unctad", fetch_unctad, refresh="unctad" in REFRESH, expected
 ```
 
     Fetching UNCTAD Liner Shipping Connectivity Index...
+      UNCTAD py7zr extract note (ModuleNotFoundError: No module named 'py7zr'); trying CLI fallback...
+
 
     More than one regular expression match for China, Taiwan Province of
     More than one regular expression match for China, Taiwan Province of
@@ -2122,17 +6806,20 @@ df_unctad = cached("unctad", fetch_unctad, refresh="unctad" in REFRESH, expected
     Netherlands Antilles not found in regex
     Serbia and Montenegro not found in regex
 
-      UNCTAD.LSCI parsed: 187 countries, years 2006..2026
-      [unctad        ]    3726 rows | 187 countries |   1 series / 1 expected
 
-``` python
-# 2x. Indebtedness Specialized DB Probes (WB QEDS & IMF MFS_IR SDMX 3.0)
+      UNCTAD.LSCI parsed: 187 countries, years 2006..2025
+      [unctad        ]    3549 rows | 187 countries |   1 series / 1 expected
+
+
+
+```python
+# 2x. [ingest] Indebtedness & Monetary Breadth Probes (WB QEDS & IMF SDMX 3.0 MFS_IR + MFS_MA)
 def fetch_wb_debt():
     print("Probing WB specialized debt DBs (22 QEDS SDDS, 23 QEDS GDDS)...")
     frames = []
     probe_errs = []
     for db_id, label, date_param in [
-        (22, "WB-QEDS-SDDS", "2000Q1:2025Q4"),
+        (22, "WB-QEDS-SDDS", f"2000Q1:{TARGET_END_YEAR}Q4"),
         (23, "WB-QEDS-GDDS", None),
     ]:
         url = "https://api.worldbank.org/v2/country/all/indicator/DT.DOD.DECT.CD.AR.US"
@@ -2175,12 +6862,15 @@ def fetch_wb_debt():
                 dt_s = str(rec.get("date", ""))
                 if val is None or len(dt_s) < 4 or not dt_s[:4].isdigit():
                     continue
+                yr = int(dt_s[:4])
+                if yr > TARGET_END_YEAR:
+                    continue
                 cty = rec.get("country") or {}
                 iso3 = rec.get("countryiso3code") or cty.get("id")
                 if iso3 not in UNIVERSE:
                     iso3 = name_map.get(cty.get("value"))
                 if iso3 in UNIVERSE:
-                    recs.append({"country_code": iso3, "period": dt_s, "year": int(dt_s[:4]), "value": float(val)})
+                    recs.append({"country_code": iso3, "period": dt_s, "year": yr, "value": float(val)})
 
             total_pages = int(meta.get("pages", 1) or 1)
             if page >= total_pages:
@@ -2203,7 +6893,6 @@ def fetch_wb_debt():
 
     if not frames:
         detail = "; ".join(probe_errs) or "No QEDS rows returned"
-        print(f"  WB QEDS probe returned 0 rows: {detail}")
         record_probe("WB.QEDS.EXT_DEBT_USD", "https://api.worldbank.org/v2/sources/22", "EMPTY", "PROBED_FAILED", detail)
         record_probe("DERIVED.QEDS_EXT_DEBT_PCT_GDP", "https://api.worldbank.org/v2/sources/22", "EMPTY", "PROBED_FAILED", detail)
         return pd.DataFrame(columns=STD_COLS)
@@ -2226,65 +6915,98 @@ def _imf_sdmx3_key(agency, flow_id, freq="M"):
     return ""
 
 def fetch_imf_fin():
-    print("Probing IMF SDMX 3.0 for MFS_IR (MFS166 policy, MFS162 lending, MMRT fallback)...")
+    print("Probing IMF SDMX 3.0 MFS_IR (rates) & MFS_MA (broad money growth)...")
     rows = []
 
-    dfs = []
+    # 1. IMF.STA/MFS_IR: extract each rate series independently
+    dfs_ir = []
     mfs_url = f"{IMF_API}/IMF.STA/MFS_IR/~/"
     for freq in ("M", "A"):
         key = _imf_sdmx3_key("IMF.STA", "MFS_IR", freq=freq)
         url_f = f"{IMF_API}/IMF.STA/MFS_IR/~/{key}" if key else mfs_url
-        r_mfs = http_get(url_f, headers={"Accept": "text/csv"}, params={"c[TIME_PERIOD]": "ge:2010"}, timeout=60, tries=2)
+        r_mfs = http_get(url_f, headers={"Accept": "text/csv"}, params={"c[TIME_PERIOD]": "ge:2005"}, timeout=60, tries=2)
         if r_mfs is not None and r_mfs.status_code == 200 and r_mfs.text.strip():
             d_part = pd.read_csv(io.StringIO(r_mfs.text), low_memory=False)
             if not d_part.empty:
-                d_part["_freq"] = freq
-                dfs.append(d_part)
+                dfs_ir.append(d_part)
 
-    if not dfs:
-        print(f"  IMF MFS_IR probe returned no data ({mfs_url})")
-        for c in ("IMF.MFS_IR_POLICY_RATE", "IMF.MFS_IR_LENDING_RATE", "DERIVED.MFS_REAL_RATE"):
+    if dfs_ir:
+        d = pd.concat(dfs_ir, ignore_index=True)
+        geo = next((c for c in ("COUNTRY", "REF_AREA") if c in d.columns), None)
+        ind_c = next((c for c in ("INDICATOR", "SERIES_CODE") if c in d.columns), None)
+        if geo and ind_c and "TIME_PERIOD" in d.columns and "OBS_VALUE" in d.columns:
+            d = d[d[geo].isin(UNIVERSE)].copy()
+            d["TIME_PERIOD"] = d["TIME_PERIOD"].astype(str)
+            d["year"] = pd.to_numeric(d["TIME_PERIOD"].str[:4], errors="coerce")
+            d["value"] = pd.to_numeric(d["OBS_VALUE"], errors="coerce")
+            d = d.dropna(subset=["year", "value"])
+            d = d[d["year"] <= TARGET_END_YEAR].sort_values("TIME_PERIOD")
+            ind_str = d[ind_c].astype(str)
+
+            ir_specs = [
+                (["MFS166_RT_PT_A_PT", "FPOLM", "MPOL"], "IMF.MFS_IR_POLICY_RATE", "last"),
+                (["MMRT_RT_PT_A_PT", "FIMM"], "IMF.MFS_IR_MONEY_MARKET_RATE", "mean"),
+                (["MFS135_RT_PT_A_PT", "FIDR"], "IMF.MFS_IR_DEPOSIT_RATE", "mean"),
+                (["MFS162_RT_PT_A_PT", "FILR"], "IMF.MFS_IR_LENDING_RATE", "mean"),
+                (["GSTBILY_RT_PT_A_PT"], "IMF.MFS_IR_TBILL_RATE", "mean"),
+                (["S13BOND_RT_PT_A_PT"], "IMF.MFS_IR_BOND_YIELD", "mean"),
+            ]
+            for pats, target_code, agg_fn in ir_specs:
+                sub = pd.DataFrame()
+                chosen = None
+                for pat in pats:
+                    cand = d[ind_str.str.contains(pat, case=False, regex=False)]
+                    if not cand.empty:
+                        chosen = cand[ind_c].value_counts().index[0]
+                        sub = cand[cand[ind_c] == chosen]
+                        break
+                if not sub.empty:
+                    sub_y = sub.groupby([geo, "year"], as_index=False)["value"].agg(agg_fn)
+                    for iso3, yr, val in zip(sub_y[geo], sub_y["year"], sub_y["value"]):
+                        rows.append({
+                            "country_code": iso3, "indicator_code": target_code,
+                            "year": int(yr), "value": float(val), "source": "IMF-MFS_IR", "is_projection": False,
+                        })
+                    print(f"  {target_code} ({chosen}): {sub_y[geo].nunique()} countries, max year {int(sub_y['year'].max())}")
+                else:
+                    record_probe(target_code, mfs_url, "NO_MATCH", "PROBED_FAILED", "Pattern not matched in MFS_IR")
+    else:
+        for c in ("IMF.MFS_IR_POLICY_RATE", "IMF.MFS_IR_MONEY_MARKET_RATE", "IMF.MFS_IR_DEPOSIT_RATE", "IMF.MFS_IR_LENDING_RATE"):
             record_probe(c, mfs_url, "EMPTY", "PROBED_FAILED", "No M/A rows returned from IMF.STA/MFS_IR")
-        return pd.DataFrame(columns=STD_COLS)
 
-    d = pd.concat(dfs, ignore_index=True)
-    geo = next((c for c in ("COUNTRY", "REF_AREA") if c in d.columns), None)
-    ind_c = next((c for c in ("INDICATOR", "SERIES_CODE") if c in d.columns), None)
-    if not (geo and ind_c and "TIME_PERIOD" in d.columns and "OBS_VALUE" in d.columns):
-        record_probe("IMF.MFS_IR_LENDING_RATE", mfs_url, "SCHEMA", "PROBED_FAILED", f"cols={list(d.columns[:8])}")
-        return pd.DataFrame(columns=STD_COLS)
-
-    d = d[d[geo].isin(UNIVERSE)].copy()
-    d["TIME_PERIOD"] = d["TIME_PERIOD"].astype(str)
-    d["year"] = pd.to_numeric(d["TIME_PERIOD"].str[:4], errors="coerce")
-    d["value"] = pd.to_numeric(d["OBS_VALUE"], errors="coerce")
-    d = d.dropna(subset=["year", "value"]).sort_values("TIME_PERIOD")
-    ind_str = d[ind_c].astype(str)
-
-    specs = [
-        (["MFS166_RT_PT_A_PT", "FPOLM", "MPOL", "MMRT_RT_PT_A_PT"], "IMF.MFS_IR_POLICY_RATE", "last"),
-        (["MFS162_RT_PT_A_PT", "FILR", "LEND"], "IMF.MFS_IR_LENDING_RATE", "mean"),
-    ]
-    for prefs, target_code, agg_fn in specs:
-        sub = pd.DataFrame()
-        chosen_ind = None
-        for pat in prefs:
-            cand = d[ind_str.str.contains(pat, case=False, regex=False)]
-            if not cand.empty:
-                chosen_ind = cand[ind_c].value_counts().index[0]
-                sub = cand[cand[ind_c] == chosen_ind]
-                break
-        if not sub.empty:
-            sub_y = sub.groupby([geo, "year"], as_index=False)["value"].agg(agg_fn)
-            for iso3, yr, val in zip(sub_y[geo], sub_y["year"], sub_y["value"]):
-                rows.append({
-                    "country_code": iso3, "indicator_code": target_code,
-                    "year": int(yr), "value": float(val), "source": "IMF-MFS_IR", "is_projection": False,
-                })
-            print(f"  {target_code} ({chosen_ind}): {sub_y[geo].nunique()} countries, max year {int(sub_y['year'].max())}")
-        else:
-            print(f"  {target_code}: no rows matched in {d[ind_c].nunique()} indicators (sample={list(d[ind_c].dropna().unique()[:6])})")
-            record_probe(target_code, mfs_url, "NO_MATCH", "PROBED_FAILED", f"Available sample: {list(d[ind_c].dropna().unique()[:6])}")
+    # 2. IMF.STA/MFS_MA: broad money YoY growth probe (domestic currency XDC)
+    ma_url = f"{IMF_API}/IMF.STA/MFS_MA/~/"
+    key_ma = _imf_sdmx3_key("IMF.STA", "MFS_MA", freq="A")
+    url_ma = f"{IMF_API}/IMF.STA/MFS_MA/~/{key_ma}" if key_ma else ma_url
+    r_ma = http_get(url_ma, headers={"Accept": "text/csv"}, params={"c[TIME_PERIOD]": "ge:2005"}, timeout=60, tries=2)
+    if r_ma is not None and r_ma.status_code == 200 and r_ma.text.strip():
+        d_ma = pd.read_csv(io.StringIO(r_ma.text), low_memory=False)
+        geo = next((c for c in ("COUNTRY", "REF_AREA") if c in d_ma.columns), None)
+        ind_c = next((c for c in ("INDICATOR", "SERIES_CODE") if c in d_ma.columns), None)
+        if geo and ind_c and "TIME_PERIOD" in d_ma.columns and "OBS_VALUE" in d_ma.columns:
+            d_ma = d_ma[d_ma[geo].isin(UNIVERSE)].copy()
+            if "UNIT" in d_ma.columns and (d_ma["UNIT"].astype(str) == "XDC").any():
+                d_ma = d_ma[d_ma["UNIT"].astype(str) == "XDC"]
+            d_ma["year"] = pd.to_numeric(d_ma["TIME_PERIOD"].astype(str).str[:4], errors="coerce")
+            d_ma["value"] = pd.to_numeric(d_ma["OBS_VALUE"], errors="coerce")
+            d_ma = d_ma.dropna(subset=["year", "value"])
+            d_ma = d_ma[d_ma["year"] <= TARGET_END_YEAR].sort_values("TIME_PERIOD")
+            ind_str = d_ma[ind_c].astype(str)
+            bm_cand = d_ma[ind_str.str.contains("BM|M3|FM", case=False, regex=True)]
+            if not bm_cand.empty:
+                best_ind = bm_cand[ind_c].value_counts().index[0]
+                bm = bm_cand[bm_cand[ind_c] == best_ind].groupby([geo, "year"], as_index=False)["value"].last()
+                bm = bm.sort_values([geo, "year"])
+                bm["prev_val"] = bm.groupby(geo)["value"].shift(1)
+                bm["prev_yr"] = bm.groupby(geo)["year"].shift(1)
+                bm = bm[(bm["year"] - bm["prev_yr"] == 1) & (bm["prev_val"] > 0)].copy()
+                bm["yoy"] = (bm["value"] / bm["prev_val"] - 1.0) * 100.0
+                for iso3, yr, val in zip(bm[geo], bm["year"], bm["yoy"]):
+                    rows.append({
+                        "country_code": iso3, "indicator_code": "IMF.MFS_BROAD_MONEY_YOY",
+                        "year": int(yr), "value": float(val), "source": "IMF-MFS_MA", "is_projection": False,
+                    })
+                print(f"  IMF.MFS_BROAD_MONEY_YOY ({best_ind}): {bm[geo].nunique()} countries, max year {int(bm['year'].max())}")
 
     return tidy(pd.DataFrame(rows))
 
@@ -2294,23 +7016,32 @@ df_imf_fin = cached("imf_fin", fetch_imf_fin, refresh="imf_fin" in REFRESH)
 
     Probing WB specialized debt DBs (22 QEDS SDDS, 23 QEDS GDDS)...
 
+
     Euro area not found in regex
+
 
       WB-QEDS-SDDS: 128 countries, max year 2025
       [wb_debt       ]    2300 rows | 128 countries |   1 series
-    Probing IMF SDMX 3.0 for MFS_IR (MFS166 policy, MFS162 lending, MMRT fallback)...
-      IMF.MFS_IR_POLICY_RATE (MFS166_RT_PT_A_PT): 82 countries, max year 2026
-      IMF.MFS_IR_LENDING_RATE (MFS162_RT_PT_A_PT): 133 countries, max year 2026
-      [imf_fin       ]    6714 rows | 139 countries |   2 series
+    Probing IMF SDMX 3.0 MFS_IR (rates) & MFS_MA (broad money growth)...
+      IMF.MFS_IR_POLICY_RATE (MFS166_RT_PT_A_PT): 82 countries, max year 2025
+      IMF.MFS_IR_MONEY_MARKET_RATE (MMRT_RT_PT_A_PT): 89 countries, max year 2025
+      IMF.MFS_IR_DEPOSIT_RATE (MFS135_RT_PT_A_PT): 138 countries, max year 2025
+      IMF.MFS_IR_LENDING_RATE (MFS162_RT_PT_A_PT): 133 countries, max year 2025
+      IMF.MFS_IR_TBILL_RATE (GSTBILY_RT_PT_A_PT): 85 countries, max year 2025
+      IMF.MFS_IR_BOND_YIELD (S13BOND_RT_PT_A_PT): 67 countries, max year 2025
+      IMF.MFS_BROAD_MONEY_YOY (BM_MAI): 144 countries, max year 2025
+      [imf_fin       ]   21478 rows | 169 countries |   7 series
 
-``` python
-# 2y. OECD Pensions & Hours Worked (Effective Retirement Age & Weekly Hours)
+
+
+```python
+# 2y. [ingest] OECD Pensions & Hours Worked (Effective Retirement Age & Weekly Hours)
 def fetch_oecd_work():
     print("Fetching OECD effective retirement age and annual hours worked...")
     rows = []
 
     ret_url = f"{OECD_BASE}OECD.ELS.SPD,DSD_PAG@DF_PAG,1.0/all"
-    r_ret = http_get(ret_url, params={"startPeriod": "2000", "format": "csvfile"}, timeout=45, tries=2)
+    r_ret = http_get(ret_url, params={"startPeriod": "2000", "endPeriod": str(TARGET_END_YEAR), "format": "csvfile"}, timeout=45, tries=2)
     if r_ret is not None and r_ret.status_code == 200 and r_ret.text.strip():
         d_ret = pd.read_csv(io.StringIO(r_ret.text), low_memory=False)
         meas_c = next((c for c in ("MEASURE", "INDICATOR") if c in d_ret.columns), None)
@@ -2323,7 +7054,8 @@ def fetch_oecd_work():
             sub = sub[sub["REF_AREA"].isin(UNIVERSE)].copy()
             sub["year"] = pd.to_numeric(sub["TIME_PERIOD"], errors="coerce")
             sub["value"] = pd.to_numeric(sub["OBS_VALUE"], errors="coerce")
-            sub = sub.dropna(subset=["year", "value"]).groupby(["REF_AREA", "year"], as_index=False)["value"].mean()
+            sub = sub.dropna(subset=["year", "value"])
+            sub = sub[sub["year"] <= TARGET_END_YEAR].groupby(["REF_AREA", "year"], as_index=False)["value"].mean()
             for iso3, yr, val in zip(sub["REF_AREA"], sub["year"], sub["value"]):
                 rows.append({"country_code": iso3, "indicator_code": "OECD.EFFECTIVE_RETIREMENT_AGE",
                              "year": int(yr), "value": float(val), "source": "OECD", "is_projection": False})
@@ -2332,7 +7064,7 @@ def fetch_oecd_work():
         record_probe("OECD.EFFECTIVE_RETIREMENT_AGE", ret_url, st, "PROBED_FAILED", f"HTTP {st}")
 
     hrs_url = f"{OECD_BASE}OECD.ELS.SAE,DSD_HW@DF_AVG_ANN_HRS_WKD,1.0/all"
-    r_hrs = http_get(hrs_url, params={"startPeriod": "2000", "format": "csvfile"}, timeout=45, tries=2)
+    r_hrs = http_get(hrs_url, params={"startPeriod": "2000", "endPeriod": str(TARGET_END_YEAR), "format": "csvfile"}, timeout=45, tries=2)
     if r_hrs is not None and r_hrs.status_code == 200 and r_hrs.text.strip():
         d_hrs = pd.read_csv(io.StringIO(r_hrs.text), low_memory=False)
         if {"REF_AREA", "TIME_PERIOD", "OBS_VALUE"} <= set(d_hrs.columns):
@@ -2342,7 +7074,8 @@ def fetch_oecd_work():
                     sub = sub[sub[dim_c] == pref_val]
             sub["year"] = pd.to_numeric(sub["TIME_PERIOD"], errors="coerce")
             sub["value"] = pd.to_numeric(sub["OBS_VALUE"], errors="coerce") / 52.0
-            sub = sub.dropna(subset=["year", "value"]).groupby(["REF_AREA", "year"], as_index=False)["value"].median()
+            sub = sub.dropna(subset=["year", "value"])
+            sub = sub[sub["year"] <= TARGET_END_YEAR].groupby(["REF_AREA", "year"], as_index=False)["value"].median()
             for iso3, yr, val in zip(sub["REF_AREA"], sub["year"], sub["value"]):
                 rows.append({"country_code": iso3, "indicator_code": "OECD.HOURS_WEEKLY",
                              "year": int(yr), "value": float(val), "source": "OECD", "is_projection": False})
@@ -2357,8 +7090,10 @@ df_oecd_work = cached("oecd_work", fetch_oecd_work, refresh="oecd_work" in REFRE
     Fetching OECD effective retirement age and annual hours worked...
       [oecd_work     ]    2407 rows |  52 countries |   2 series / 2 expected
 
-``` python
-# 2z. OWID PISA Academic Performance
+
+
+```python
+# 2z. [ingest] OWID PISA Academic Performance
 def fetch_owid_pisa():
     print("Fetching PISA (Math, Reading, Science) via OWID academic-performance...")
     rows = []
@@ -2375,7 +7110,6 @@ def fetch_owid_pisa():
             dp["Code"] = to_iso3(dp[ent_c])
             code_c = "Code"
         if code_c is None or yr_c is None:
-            print(f"  OWID {pcode} unexpected columns: {list(dp.columns)}")
             continue
         if "subject" in cols_l:
             dp = dp[dp[cols_l["subject"]].astype(str).str.lower() == subj]
@@ -2385,12 +7119,12 @@ def fetch_owid_pisa():
         ignore = {c for c in (ent_c, code_c, yr_c, cols_l.get("subject"), cols_l.get("sex")) if c}
         vcols = [c for c in dp.columns if c not in ignore and "annotation" not in c.lower()]
         if not vcols:
-            print(f"  OWID {pcode} no value column found in {list(dp.columns)}")
             continue
         vc = vcols[0]
         dp[vc] = pd.to_numeric(dp[vc], errors="coerce")
         dp[yr_c] = pd.to_numeric(dp[yr_c], errors="coerce")
         dp = dp.dropna(subset=[yr_c, vc])
+        dp = dp[dp[yr_c] <= TARGET_END_YEAR]
         for iso3, yr, val in zip(dp[code_c], dp[yr_c], dp[vc]):
             rows.append({"country_code": iso3, "indicator_code": pcode,
                          "year": int(yr), "value": float(val), "source": "OWID-PISA", "is_projection": False})
@@ -2402,12 +7136,14 @@ df_owid_pisa = cached("owid_pisa", fetch_owid_pisa, refresh="owid_pisa" in REFRE
     Fetching PISA (Math, Reading, Science) via OWID academic-performance...
       [owid_pisa     ]     261 rows |  87 countries |   3 series / 3 expected
 
-``` python
-# 2aa. UNESCO UIS Completion Rate (CR.3)
+
+
+```python
+# 2aa. [ingest] UNESCO UIS Completion Rate (CR.3)
 def fetch_uis():
     print("Fetching UNESCO UIS CR.3 (upper secondary completion rate)...")
     uis_url = "https://api.uis.unesco.org/api/public/data/indicators"
-    r_uis = http_get(uis_url, params={"indicator": "CR.3", "startYear": 2015, "endYear": 2025}, timeout=30, tries=2)
+    r_uis = http_get(uis_url, params={"indicator": "CR.3", "startYear": 2015, "endYear": TARGET_END_YEAR}, timeout=30, tries=2)
     if r_uis is None or r_uis.status_code != 200:
         print(f"  UNESCO UIS HTTP {r_uis.status_code if r_uis is not None else 'CONN_ERR'}")
         return pd.DataFrame(columns=STD_COLS)
@@ -2417,6 +7153,7 @@ def fetch_uis():
          "year": int(rec["year"]), "value": float(rec["value"]), "source": "UNESCO-UIS", "is_projection": False}
         for rec in recs
         if rec.get("geoUnit") in UNIVERSE and rec.get("year") is not None and rec.get("value") is not None
+        and int(rec["year"]) <= TARGET_END_YEAR
     ]
     return tidy(pd.DataFrame(rows))
 
@@ -2424,120 +7161,387 @@ df_uis = cached("uis", fetch_uis, refresh="uis" in REFRESH, expected_series=1)
 ```
 
     Fetching UNESCO UIS CR.3 (upper secondary completion rate)...
-      [uis           ]    1913 rows | 184 countries |   1 series / 1 expected
+      [uis           ]    1912 rows | 184 countries |   1 series / 1 expected
 
-``` python
-# 2ab. Unresolved Open-Data Probes (WIPO GII)
-def _parse_wipo_gii_excel(raw_bytes, yr, url):
-    xl = pd.ExcelFile(io.BytesIO(raw_bytes))
-    diag = [f"sheets={xl.sheet_names}"]
-    for sheet in xl.sheet_names:
-        raw_df = xl.parse(sheet, header=None)
-        if raw_df.empty or raw_df.shape[0] < 3:
+
+
+```python
+# 2ab. [ingest] EM-DAT Natural Disasters via OWID (acts_of_nature active replacement)
+EMDAT_DEATHS_URL = "https://ourworldindata.org/grapher/natural-disasters-deaths.csv?v=1&csvType=full&useColumnShortNames=false"
+
+def fetch_emdat():
+    print("Fetching EM-DAT natural disaster deaths via OWID...")
+    r = http_get(EMDAT_DEATHS_URL, timeout=60, tries=3)
+    if r is None or r.status_code != 200 or not r.text.strip():
+        st = r.status_code if r is not None else "CONN_ERR"
+        record_probe("OWID.EMDAT_DISASTER_DEATHS", EMDAT_DEATHS_URL, st, "PROBED_FAILED", f"HTTP {st}")
+        return pd.DataFrame(columns=STD_COLS)
+
+    df_e = pd.read_csv(io.StringIO(r.text), low_memory=False)
+    if "Code" not in df_e.columns or "Year" not in df_e.columns:
+        record_probe("OWID.EMDAT_DISASTER_DEATHS", EMDAT_DEATHS_URL, "SCHEMA", "PROBED_FAILED", f"cols={list(df_e.columns)}")
+        return pd.DataFrame(columns=STD_COLS)
+
+    df_e = df_e[df_e["Code"].isin(UNIVERSE)].copy()
+    df_e["Year"] = pd.to_numeric(df_e["Year"], errors="coerce")
+    df_e = df_e.dropna(subset=["Year"])
+    df_e["Year"] = df_e["Year"].astype(int)
+    df_e = df_e[(df_e["Year"] >= YEAR_FLOOR) & (df_e["Year"] <= TARGET_END_YEAR)]
+
+    meta_cols = {"Entity", "Code", "Year", "Day", "Week", "Date"}
+    val_cols = [
+        c for c in df_e.columns
+        if c not in meta_cols and not any(k in c.lower() for k in ("annotation", "projected", "per 100", "rate", "share"))
+    ]
+    if not val_cols:
+        record_probe("OWID.EMDAT_DISASTER_DEATHS", EMDAT_DEATHS_URL, "NO_COL", "PROBED_FAILED", f"cols={list(df_e.columns)}")
+        return pd.DataFrame(columns=STD_COLS)
+
+    tot_col = next((c for c in val_cols if any(k in c.lower() for k in ("all disaster", "all_disaster", "total"))), None)
+    if tot_col is not None:
+        df_e["_val"] = pd.to_numeric(df_e[tot_col], errors="coerce")
+    else:
+        num_df = df_e[val_cols].apply(pd.to_numeric, errors="coerce")
+        df_e["_val"] = num_df.sum(axis=1, min_count=1)
+
+    df_e = df_e.dropna(subset=["_val"]).groupby(["Code", "Year"], as_index=False)["_val"].sum()
+    if df_e.empty:
+        return pd.DataFrame(columns=STD_COLS)
+
+    # Zero-handling check: if non-zero rows are sparse across active EM-DAT reporting years,
+    # zero-fill 0.0 for participating UNIVERSE countries so peaceful years are not NaN/imputed upward.
+    participating = sorted(df_e["Code"].unique())
+    min_yr, max_yr = int(df_e["Year"].min()), int(df_e["Year"].max())
+    full_grid = pd.MultiIndex.from_product([participating, range(min_yr, max_yr + 1)], names=["Code", "Year"])
+    density = len(df_e) / max(1, len(full_grid))
+    zero_share = float((df_e["_val"] == 0).mean())
+    if density < 0.90:
+        df_e = df_e.set_index(["Code", "Year"]).reindex(full_grid).fillna({"_val": 0.0}).reset_index()
+        print(f"  EM-DAT zero-filled sparse panel (raw density={density:.2f}, raw zero_share={zero_share:.2f}) -> {len(df_e):,} rows ({len(participating)} countries, {min_yr}..{max_yr}).")
+    else:
+        print(f"  EM-DAT dense panel (density={density:.2f}, zero_share={zero_share:.2f}) -> {len(df_e):,} rows ({len(participating)} countries, {min_yr}..{max_yr}).")
+
+    out = pd.DataFrame({
+        "country_code": df_e["Code"],
+        "indicator_code": "OWID.EMDAT_DISASTER_DEATHS",
+        "year": df_e["Year"],
+        "value": df_e["_val"],
+        "source": "OWID-EMDAT",
+        "is_projection": False,
+    })
+    return tidy(out)
+
+df_emdat = cached("emdat", fetch_emdat, refresh="emdat" in REFRESH, expected_series=1)
+```
+
+    Fetching EM-DAT natural disaster deaths via OWID...
+      EM-DAT zero-filled sparse panel (raw density=0.36, raw zero_share=0.26) -> 16,492 rows (217 countries, 1950..2025).
+      [emdat         ]   16492 rows | 217 countries |   1 series / 1 expected
+
+
+
+```python
+# 2ac. [ingest] World Bank B-READY (bureaucracy & rule_of_law active replacement for Doing Business)
+BREADY_DEFAULT_CODES = [
+    "IC.BRE.P1.RF", "IC.BRE.P2.PS", "IC.BRE.P3.OE",
+    "IC.BRE.BE.OS", "IC.BRE.BE.P1", "IC.BRE.BE.P2", "IC.BRE.BE.P3",
+    "IC.BRE.DR.OS", "IC.BRE.DR.P1", "IC.BRE.DR.P2", "IC.BRE.DR.P3",
+]
+
+def _discover_bready_source_and_codes():
+    src_ids = [2]
+    r_src = http_get("https://api.worldbank.org/v2/sources", params={"format": "json", "per_page": 200}, timeout=30, tries=2)
+    if r_src is not None and r_src.status_code == 200:
+        try:
+            payload = r_src.json()
+            if isinstance(payload, list) and len(payload) > 1 and isinstance(payload[1], list):
+                for s in payload[1]:
+                    nm = str(s.get("name", "")).lower()
+                    if "business ready" in nm or "b-ready" in nm:
+                        sid = int(s["id"])
+                        if sid not in src_ids:
+                            src_ids.insert(0, sid)
+        except Exception:
+            pass
+
+    discovered = []
+    for sid in src_ids:
+        r_ind = http_get(
+            f"https://api.worldbank.org/v2/indicator",
+            params={"source": sid, "format": "json", "per_page": 1000},
+            timeout=45, tries=2,
+        )
+        if r_ind is None or r_ind.status_code != 200:
             continue
-        hdr_idx = 0
-        for r_i in range(min(15, len(raw_df))):
-            row_vals = [str(v).strip().lower() for v in raw_df.iloc[r_i].tolist() if pd.notna(v)]
-            if any(k in row_vals for k in ("economy", "country", "iso3", "code", "name", "num")) or sum(v in UNIVERSE for v in map(str.upper, row_vals)) >= 20:
-                hdr_idx = r_i
-                break
-        df_g = raw_df.iloc[hdr_idx + 1:].copy()
-        df_g.columns = [str(c).strip() for c in raw_df.iloc[hdr_idx].tolist()]
-
-        iso_cols = [c for c in df_g.columns if c.upper() in UNIVERSE]
-        if len(iso_cols) >= 30:
-            text_cols = [c for c in df_g.columns if c not in iso_cols]
-            gii_row = None
-            for tc in text_cols:
-                s = df_g[tc].astype(str).str.strip()
-                m = s.str.fullmatch(r"(?i)(?:gii|global innovation index(?:\s*score)?|overall(?:\s*gii)?(?:\s*score)?)")
-                if not m.any():
-                    m = s.str.contains(r"(?i)^global innovation index", na=False)
-                if m.any():
-                    gii_row = df_g[m].iloc[0]
-                    break
-            if gii_row is not None:
-                out_rows = [
-                    {"country_code": c.upper(), "indicator_code": "WIPO.GII_SCORE", "year": yr,
-                     "value": float(v), "source": "WIPO-GII", "is_projection": False}
-                    for c in iso_cols if pd.notna(v := pd.to_numeric(gii_row[c], errors="coerce"))
-                ]
-                if len(out_rows) >= 30:
-                    return out_rows, f"wide ISO3 matrix on sheet '{sheet}'"
-
-        eco_c = next((c for c in df_g.columns if any(k in c.lower() for k in ("economy", "country", "iso3"))), None)
-        scr_c = next((c for c in df_g.columns if any(k in c.lower() for k in ("score", "value", "gii", "overall"))), None)
-        if not (eco_c and scr_c):
-            diag.append(f"{sheet}:cols={list(df_g.columns[:8])}")
+        try:
+            payload = r_ind.json()
+            if isinstance(payload, list) and len(payload) > 1 and isinstance(payload[1], list):
+                for rec in payload[1]:
+                    cid = str(rec.get("id", ""))
+                    cname = str(rec.get("name", "")).lower()
+                    if cid.startswith("IC.BRE.") and any(
+                        k in cname for k in ("overall", "regulatory framework", "public services", "operational efficiency", "business entry", "dispute resolution")
+                    ):
+                        discovered.append((sid, cid))
+        except Exception:
             continue
-        ind_c = next((c for c in df_g.columns if c not in (eco_c, scr_c)
-                      and any(k in c.lower() for k in ("indicator", "code", "index", "name", "title", "metric"))), None)
-        if ind_c is not None and len(df_g) > 250:
-            s_ind = df_g[ind_c].astype(str).str.strip()
-            mask = s_ind.str.fullmatch(r"(?i)(?:gii|global innovation index(?:\s*score)?|overall(?:\s*gii)?(?:\s*score)?|0(?:\.0)?)")
-            if not mask.any():
-                mask = s_ind.str.contains(r"(?i)^global innovation index", na=False)
-            if not mask.any():
-                diag.append(f"{sheet}:no_gii_filter({s_ind.nunique()} inds)")
+        if discovered:
+            break
+
+    if not discovered:
+        discovered = [(src_ids[0], c) for c in BREADY_DEFAULT_CODES]
+    return discovered
+
+def fetch_wb_bready():
+    print("Probing World Bank B-READY (v2 API + Data360 fallback)...")
+    targets = _discover_bready_source_and_codes()
+    frames = []
+    seen_codes = set()
+
+    for sid, code in targets[:15]:
+        if code in seen_codes:
+            continue
+        df_part, _ = _wb_v2_rest_fetch(code, source_id=sid, source_label="WB-BREADY", date_range=f"2023:{TARGET_END_YEAR}")
+        if df_part.empty and sid != 2:
+            df_part, _ = _wb_v2_rest_fetch(code, source_id=2, source_label="WB-BREADY", date_range=f"2023:{TARGET_END_YEAR}")
+        if not df_part.empty:
+            frames.append(df_part)
+            seen_codes.add(code)
+        time.sleep(0.3)
+
+    # Data360 API fallback if v2 endpoints have not yet mirrored B-READY pillars
+    if not frames:
+        d360_url = "https://data360api.worldbank.org/data360/data"
+        for code in BREADY_DEFAULT_CODES:
+            ind_360 = "WB_BREADY_" + code.replace(".", "_")
+            r3 = http_get(d360_url, params={"DATABASE_ID": "WB_BREADY", "INDICATOR": ind_360}, timeout=45, tries=2)
+            if r3 is None or r3.status_code != 200:
                 continue
-            df_g = df_g[mask].copy()
+            try:
+                recs = r3.json().get("value", [])
+                rows = []
+                for rec in recs:
+                    iso3 = str(rec.get("REF_AREA", "")).strip()
+                    yr = pd.to_numeric(rec.get("TIME_PERIOD"), errors="coerce")
+                    val = pd.to_numeric(rec.get("OBS_VALUE"), errors="coerce")
+                    if iso3 in UNIVERSE and pd.notna(yr) and pd.notna(val) and int(yr) <= TARGET_END_YEAR:
+                        rows.append({
+                            "country_code": iso3, "indicator_code": code,
+                            "year": int(yr), "value": float(val), "source": "WB-BREADY", "is_projection": False,
+                        })
+                if rows:
+                    frames.append(tidy(pd.DataFrame(rows)))
+            except Exception:
+                continue
 
-        df_g["country_code"] = df_g[eco_c].where(df_g[eco_c].astype(str).str.upper().isin(UNIVERSE), to_iso3(df_g[eco_c]))
-        df_g["val"] = pd.to_numeric(df_g[scr_c], errors="coerce")
-        sub = df_g.dropna(subset=["country_code", "val"])
-        sub = sub[sub["country_code"].isin(UNIVERSE)].drop_duplicates("country_code")
-        if 30 <= len(sub) <= 250:
-            return [
-                {"country_code": c, "indicator_code": "WIPO.GII_SCORE", "year": yr,
-                 "value": float(v), "source": "WIPO-GII", "is_projection": False}
-                for c, v in zip(sub["country_code"], sub["val"])
-            ], f"table on sheet '{sheet}'"
-    return [], "; ".join(diag[:5])
+    if not frames:
+        record_probe("WB.BREADY", "https://api.worldbank.org/v2/sources", "EMPTY", "PROBED_FAILED", "No B-READY series returned")
+        return pd.DataFrame(columns=STD_COLS)
 
-def fetch_open_probes():
-    print("Running unresolved open-data probes (WIPO GII)...")
-    rows = []
+    out = tidy(pd.concat(frames, ignore_index=True))
+    print(f"  WB B-READY ingested: {out['indicator_code'].nunique()} series, {out['country_code'].nunique()} countries.")
+    return out
+
+df_wb_bready = cached("wb_bready", fetch_wb_bready, refresh="wb_bready" in REFRESH)
+```
+
+    Probing World Bank B-READY (v2 API + Data360 fallback)...
+      WB B-READY ingested: 15 series, 100 countries.
+      [wb_bready     ]    1500 rows | 100 countries |  15 series
+
+
+
+```python
+# 2ad. [ingest] WIPO Global Innovation Index (Index Structure -> NUM Lookup -> Data)
+def _parse_wipo_gii_excel(raw_bytes, edition_year):
+    xl = pd.ExcelFile(io.BytesIO(raw_bytes))
+    if not {"Index Structure", "Data"} <= set(xl.sheet_names):
+        return [], f"missing Index Structure/Data sheets ({xl.sheet_names})"
+
+    idx_df = xl.parse("Index Structure")
+    idx_df.columns = [str(c).strip().upper() for c in idx_df.columns]
+    if not {"NUM", "NAME"} <= set(idx_df.columns):
+        return [], f"Index Structure unexpected cols={list(idx_df.columns)}"
+
+    idx_df["NUM_STR"] = idx_df["NUM"].astype(str).str.strip()
+    idx_df["NAME_STR"] = idx_df["NAME"].astype(str).str.strip()
+
+    # Resolve overall GII score NUM (and optional major websites / VC sub-indicators)
+    target_nums = {}
+    gii_mask = idx_df["NAME_STR"].str.fullmatch(r"(?i)global innovation index(?:\s*score)?")
+    if not gii_mask.any() and "LEVEL" in idx_df.columns:
+        gii_mask = pd.to_numeric(idx_df["LEVEL"], errors="coerce").eq(0)
+    if not gii_mask.any():
+        gii_mask = idx_df["NAME_STR"].str.contains(r"(?i)^global innovation index", na=False)
+    if gii_mask.any():
+        target_nums[idx_df.loc[gii_mask, "NUM_STR"].iloc[0]] = "WIPO.GII_SCORE"
+
+    web_mask = idx_df["NAME_STR"].str.contains(r"(?i)github|top-level domains|websites", na=False)
+    if web_mask.any():
+        target_nums[idx_df.loc[web_mask, "NUM_STR"].iloc[0]] = "WIPO.NEW_MAJOR_WEBSITES"
+
+    if not target_nums:
+        return [], "no GII NUM matched in Index Structure"
+
+    data_df = xl.parse("Data")
+    data_df.columns = [str(c).strip().upper() for c in data_df.columns]
+    num_col = next((c for c in data_df.columns if c in ("NUM", "IND_CODE", "CODE", "INDICATOR")), None)
+    val_col = next((c for c in data_df.columns if c in ("SCORE", "VALUE", "OBS_VALUE", "DATA")), None)
+    iso_col = next((c for c in data_df.columns if c in ("ISO3", "ECONOMY_ISO3", "COUNTRY_CODE")), None)
+    eco_col = next((c for c in data_df.columns if "ECONOMY" in c or "COUNTRY" in c), None)
+    yr_col = next((c for c in data_df.columns if "YEAR" in c), None)
+
+    if num_col is None or val_col is None:
+        return [], f"Data sheet missing NUM/SCORE cols={list(data_df.columns)}"
+
+    if iso_col is None and "Economies" in xl.sheet_names and eco_col is not None:
+        econ_df = xl.parse("Economies")
+        econ_df.columns = [str(c).strip().upper() for c in econ_df.columns]
+        if {"ISO3", "ECONOMY_NAME"} <= set(econ_df.columns):
+            eco_map = econ_df.dropna(subset=["ISO3", "ECONOMY_NAME"]).set_index("ECONOMY_NAME")["ISO3"].to_dict()
+            data_df["ISO3"] = data_df[eco_col].map(eco_map)
+            iso_col = "ISO3"
+
+    if iso_col is None and eco_col is not None:
+        data_df["ISO3"] = to_iso3(data_df[eco_col])
+        iso_col = "ISO3"
+    if iso_col is None:
+        return [], f"Data sheet missing ISO3/ECONOMY cols={list(data_df.columns)}"
+
+    data_df["NUM_STR"] = data_df[num_col].astype(str).str.strip()
+    sub = data_df[data_df["NUM_STR"].isin(target_nums)].copy()
+    sub["country_code"] = sub[iso_col].astype(str).str.strip().str.upper()
+    sub = sub[sub["country_code"].isin(UNIVERSE)].copy()
+    sub["value"] = pd.to_numeric(sub[val_col], errors="coerce")
+    sub["year"] = pd.to_numeric(sub[yr_col], errors="coerce").fillna(edition_year) if yr_col else edition_year
+    sub = sub.dropna(subset=["value", "year"])
+    sub = sub[sub["year"] <= TARGET_END_YEAR]
+
+    out_rows = []
+    for _, r in sub.iterrows():
+        out_rows.append({
+            "country_code": r["country_code"],
+            "indicator_code": target_nums[r["NUM_STR"]],
+            "year": int(r["year"]),
+            "value": float(r["value"]),
+            "source": "WIPO-GII",
+            "is_projection": False,
+        })
+    return out_rows, f"parsed {len(out_rows)} rows across {sorted(set(target_nums.values()))}"
+
+def fetch_wipo_gii():
+    print("Fetching WIPO Global Innovation Index (2024/2025 Excel workbooks)...")
     gii_urls = [
         (2025, "https://tind.wipo.int/record/58882/files/wipo-pub-2000-2025-gii-tech1.xlsx"),
         (2024, "https://tind.wipo.int/record/50205/files/wipo-pub-2000-2024-tech1.xlsx"),
     ]
-    gii_hit, gii_errs = False, []
+    all_rows, errs = [], []
     for yr, url in gii_urls:
+        if yr > TARGET_END_YEAR:
+            continue
         r = http_get(url, timeout=45, tries=2)
         if r is None or r.status_code != 200 or not r.content:
-            gii_errs.append(f"{url} -> HTTP {r.status_code if r is not None else 'CONN_ERR'}")
+            errs.append(f"{url} -> HTTP {r.status_code if r is not None else 'CONN_ERR'}")
             continue
         try:
-            gii_rows, info = _parse_wipo_gii_excel(r.content, yr, url)
+            gii_rows, info = _parse_wipo_gii_excel(r.content, yr)
             if gii_rows:
-                rows.extend(gii_rows)
-                gii_hit = True
-                print(f"  WIPO GII {yr} parsed: {len(gii_rows)} countries ({info}) from {url}")
-                break
-            gii_errs.append(f"{url} -> {info}")
+                all_rows.extend(gii_rows)
+                print(f"  WIPO GII {yr}: {info}")
+            else:
+                errs.append(f"{url} -> {info}")
         except Exception as e:
-            gii_errs.append(f"{url} -> parse {type(e).__name__}: {str(e)[:80]}")
-    if not gii_hit:
-        msg = "; ".join(gii_errs) or "No GII Excel schema matched"
-        print(f"  WIPO GII probe failed: {msg}")
-        record_probe("WIPO.GII_SCORE", gii_urls[0][1], "FAILED", "PROBED_FAILED", msg)
-    record_probe("WIPO.NEW_MAJOR_WEBSITES", gii_urls[0][1], "MANUAL", "MANUAL_DOWNLOAD",
-                 "WIPO GII sub-indicator 7.3.4 (GitHub/websites) requires WIPO GII bulk tables / manual download.")
-    return tidy(pd.DataFrame(rows))
+            errs.append(f"{url} -> parse {type(e).__name__}: {str(e)[:80]}")
 
-df_open_probes = cached("open_probes", fetch_open_probes, refresh="open_probes" in REFRESH)
+    if not all_rows:
+        msg = "; ".join(errs) or "No WIPO GII rows parsed"
+        record_probe("WIPO.GII_SCORE", gii_urls[0][1], "FAILED", "PROBED_FAILED", msg)
+        return pd.DataFrame(columns=STD_COLS)
+
+    out = tidy(pd.DataFrame(all_rows)).drop_duplicates(["country_code", "indicator_code", "year"], keep="first")
+    return out
+
+df_wipo_gii = cached("wipo_gii", fetch_wipo_gii, refresh="wipo_gii" in REFRESH)
 ```
 
-    Running unresolved open-data probes (WIPO GII)...
-      WIPO GII probe failed: https://tind.wipo.int/record/58882/files/wipo-pub-2000-2025-gii-tech1.xlsx -> sheets=['Index Structure', 'Economies', 'Data', 'Metadata']; Index Structure:cols=['NUM', 'NAME', 'LEVEL', 'TYPE', 'PROFILE', 'DESCRIPTION', 'SOURCE', 'WEBSITE']; Economies:cols=['ISO3', 'ECONOMY_NAME', 'INCOME', 'REG_UN', 'REG_UN_CODE', 'POP', 'PPPGDP', 'PPPPC']; Data:no_gii_filter(139 inds); Metadata:cols=['Index Structure', 'NUM', 'Complete GII Index']; https://tind.wipo.int/record/50205/files/wipo-pub-2000-2024-tech1.xlsx -> sheets=['Index Structure', 'Economies', 'Data', 'Metadata']; Index Structure:cols=['NUM', 'NAME', 'LEVEL', 'TYPE', 'PROFILE', 'DESCRIPTION', 'SOURCE', 'WEBSITE']; Economies:cols=['ISO3', 'ECONOMY_NAME', 'INCOME', 'REG_UN', 'REG_UN_CODE', 'POP', 'PPPGDP', 'PPPPC']; Data:no_gii_filter(133 inds); Metadata:cols=['Index Structure', 'NUM', 'Complete GII Index']
-    WARNING: fetch for open_probes returned empty dataframe.
-    Keeping existing snapshot for open_probes.
-      [open_probes (snap)]    4581 rows | 190 countries |   6 series
+    Fetching WIPO Global Innovation Index (2024/2025 Excel workbooks)...
+      WIPO GII 2025: parsed 278 rows across ['WIPO.GII_SCORE', 'WIPO.NEW_MAJOR_WEBSITES']
+      WIPO GII 2024: parsed 266 rows across ['WIPO.GII_SCORE', 'WIPO.NEW_MAJOR_WEBSITES']
+      [wipo_gii      ]     544 rows | 139 countries |   2 series
 
-``` python
-# 3. Derived Series (F-2.5, F-6)
+
+
+```python
+# 3a. [prep] Prep Constants, Output Paths & ETF Observation Weights (silver.observations)
+import duckdb
+from sklearn.impute import KNNImputer
+
+STALE_BEFORE = TARGET_END_YEAR - 3
+MIN_CROSS_SECTION = 30
+OUT_DIR = Path("data/dalitest/out")
+OUT_DIR.mkdir(parents=True, exist_ok=True)
+
+DALIO_24 = [
+    "USA", "CHN", "DEU", "JPN", "KOR", "IND", "GBR", "FRA", "RUS", "SGP",
+    "AUS", "TUR", "CAN", "CHE", "BRA", "NLD", "IDN", "ITA", "ESP", "SAU",
+    "MEX", "ZAF", "ARG",
+]
+DALIO_35 = DALIO_24 + [
+    "ARE", "POL", "COL", "THA", "CHL", "SWE", "HUN", "CZE", "PRT", "BEL",
+    "NOR", "GRC",
+]
+
+DB_PATH = Path("data/etf.duckdb")
+target_countries = []
+OBS_WEIGHTS = pd.Series(0.0, index=UNIVERSE, dtype=float)
+
+if DB_PATH.exists():
+    try:
+        con = duckdb.connect(str(DB_PATH), read_only=True)
+        df_obs = con.execute("SELECT * FROM silver.observations WHERE family = 'country'").df()
+        con.close()
+
+        target_codes = df_obs[["metric", "code"]].drop_duplicates().copy()
+        target_codes["iso3"] = coco.convert(names=target_codes["code"].tolist(), to="ISO3", not_found=None)
+
+        iso2_to_iso3 = target_codes.dropna(subset=["iso3"]).set_index("code")["iso3"].to_dict()
+        df_obs["iso3"] = df_obs["code"].map(iso2_to_iso3)
+        valid_obs = df_obs[df_obs["iso3"].isin(UNIVERSE)]
+
+        counts = valid_obs["iso3"].value_counts()
+        total_obs = counts.sum()
+
+        if total_obs > 0:
+            for c, cnt in counts.items():
+                OBS_WEIGHTS[c] = cnt / total_obs
+
+        target_countries = sorted(counts.index.tolist())
+        print(f"Loaded {len(target_countries)} target countries from silver.observations ({total_obs:,} valid records).")
+    except Exception as e:
+        print(f"WARNING: Failed to read silver.observations from {DB_PATH}: {e}")
+else:
+    print(f"WARNING: DuckDB database not found at {DB_PATH}.")
+
+if OBS_WEIGHTS.sum() == 0:
+    print("WARNING: Falling back to equal weights across DALIO_35.")
+    target_countries = [c for c in DALIO_35 if c in UNIVERSE]
+    for c in target_countries:
+        OBS_WEIGHTS[c] = 1.0 / len(target_countries)
+
+TARGET_SET = set(target_countries)
+```
+
+    nan not found in ISO3
+
+
+    Loaded 109 target countries from silver.observations (283,037 valid records).
+
+
+
+```python
+# 3b. [prep] Derived Series (Pre-Projection-Filter) & Raw-to-Full Master Assembly
 def build_derived(df_base):
-    print("Building derived series...")
+    print("Building derived series (before filtering is_projection == True)...")
     rows = []
 
     def wide(code):
@@ -2546,27 +7550,34 @@ def build_derived(df_base):
             return pd.DataFrame()
         return sub.pivot_table(index="year", columns="country_code", values="value", aggfunc="first").sort_index()
 
+    def _emit(mat, code, proj_flag=None):
+        if mat is None or mat.empty:
+            return
+        for y in mat.index:
+            yi = int(y)
+            is_p = (yi >= PROJ_FROM) if proj_flag is None else bool(proj_flag)
+            for c, val in mat.loc[y].dropna().items():
+                rows.append({
+                    "country_code": c, "indicator_code": code,
+                    "year": yi, "value": float(val), "source": "DERIVED", "is_projection": is_p,
+                })
+
     # 1. Working age population growth YoY & forward 10y
     wa = wide("SP.POP.1564.TO")
     wa_proj = wide("PROJ.SP.POP.1564.TO")
-    if wa.empty:
-        print("  NOTE: SP.POP.1564.TO has no rows; working-age growth series cannot be built.")
-    elif wa_proj.empty:
-        print("  NOTE: PROJ.SP.POP.1564.TO has no rows; forward-10y growth stops 10 years before the last actual year.")
     if not wa.empty:
         wa_combined = wa.combine_first(wa_proj) if not wa_proj.empty else wa
         yoy = (wa_combined.pct_change() * 100.0).dropna(how="all")
-        for y in yoy.index:
-            for c, val in yoy.loc[y].dropna().items():
-                rows.append({"country_code": c, "indicator_code": "DERIVED.WORKING_AGE_GROWTH_YOY",
-                             "year": int(y), "value": float(val), "source": "DERIVED", "is_projection": int(y) >= PROJ_FROM})
+        _emit(yoy, "DERIVED.WORKING_AGE_GROWTH_YOY")
         for y in wa_combined.index:
             if y + 10 in wa_combined.index:
                 t0, t10 = wa_combined.loc[y], wa_combined.loc[y + 10]
-                fwd = (((t10 / t0).replace(0, np.nan) ** (1.0 / 10.0)) - 1.0) * 100.0
+                fwd = (((t10 / t0.where(t0 > 0)).replace(0, np.nan) ** (1.0 / 10.0)) - 1.0) * 100.0
                 for c, val in fwd.dropna().items():
-                    rows.append({"country_code": c, "indicator_code": "DERIVED.WORKING_AGE_GROWTH_FWD10",
-                                 "year": int(y), "value": float(val), "source": "DERIVED", "is_projection": int(y) >= PROJ_FROM})
+                    rows.append({
+                        "country_code": c, "indicator_code": "DERIVED.WORKING_AGE_GROWTH_FWD10",
+                        "year": int(y), "value": float(val), "source": "DERIVED", "is_projection": int(y) >= PROJ_FROM,
+                    })
 
     # 2. Dependency ratio change forward 10y: DPND(t+10) - DPND(t)
     dpnd = wide("SP.POP.DPND")
@@ -2577,31 +7588,27 @@ def build_derived(df_base):
             if y + 10 in dpnd_comb.index:
                 chg = dpnd_comb.loc[y + 10] - dpnd_comb.loc[y]
                 for c, val in chg.dropna().items():
-                    rows.append({"country_code": c, "indicator_code": "DERIVED.DEPENDENCY_RATIO_CHG_FWD10",
-                                 "year": int(y), "value": float(val), "source": "DERIVED", "is_projection": int(y) >= PROJ_FROM})
+                    rows.append({
+                        "country_code": c, "indicator_code": "DERIVED.DEPENDENCY_RATIO_CHG_FWD10",
+                        "year": int(y), "value": float(val), "source": "DERIVED", "is_projection": int(y) >= PROJ_FROM,
+                    })
 
     # 3. Trailing 10y volatilities: GDP growth and inflation (>= 8 obs)
     for code, derived_name in [("NY.GDP.MKTP.KD.ZG", "DERIVED.GDP_GROWTH_VOL10"), ("FP.CPI.TOTL.ZG", "DERIVED.INFLATION_VOL10")]:
         mat = wide(code)
         if not mat.empty:
-            vol = mat.rolling(10, min_periods=8).std()
-            for y in vol.index:
-                for c, val in vol.loc[y].dropna().items():
-                    rows.append({"country_code": c, "indicator_code": derived_name,
-                                 "year": int(y), "value": float(val), "source": "DERIVED", "is_projection": False})
+            mat = mat.reindex(range(int(mat.index.min()), int(mat.index.max()) + 1))
+            _emit(mat.rolling(10, min_periods=8).std(), derived_name, proj_flag=False)
 
     # 4. Capital productivity: mean GDP growth / mean investment % over t-9..t
     gdp_g = wide("NY.GDP.MKTP.KD.ZG")
     inv_pct = wide("NE.GDI.FTOT.ZS")
     if not gdp_g.empty and not inv_pct.empty:
-        m_g = gdp_g.rolling(10, min_periods=8).mean()
-        m_inv = inv_pct.rolling(10, min_periods=8).mean()
-        cp = m_g / m_inv.replace(0, np.nan)
-        for y in cp.index:
-            for c, val in cp.loc[y].dropna().items():
-                if m_inv.loc[y, c] > 0:
-                    rows.append({"country_code": c, "indicator_code": "DERIVED.CAPITAL_PRODUCTIVITY",
-                                 "year": int(y), "value": float(val), "source": "DERIVED", "is_projection": False})
+        full_idx = range(min(int(gdp_g.index.min()), int(inv_pct.index.min())), max(int(gdp_g.index.max()), int(inv_pct.index.max())) + 1)
+        m_g = gdp_g.reindex(full_idx).rolling(10, min_periods=8).mean()
+        m_inv = inv_pct.reindex(full_idx).rolling(10, min_periods=8).mean()
+        cp = m_g / m_inv.where(m_inv > 0)
+        _emit(cp, "DERIVED.CAPITAL_PRODUCTIVITY", proj_flag=False)
 
     # 5. Debt growth minus income growth: Debt/GDP(t) - Debt/GDP(t-5)
     bis_n = wide("BIS.TC.N.PCT_GDP")
@@ -2610,32 +7617,22 @@ def build_derived(df_base):
     debt_alt = wb_priv + imf_gov if not wb_priv.empty and not imf_gov.empty else pd.DataFrame()
     debt_mat = bis_n.combine_first(debt_alt) if not bis_n.empty else debt_alt
     if not debt_mat.empty:
-        d_chg = debt_mat - debt_mat.shift(5)
-        for y in d_chg.index:
-            for c, val in d_chg.loc[y].dropna().items():
-                rows.append({"country_code": c, "indicator_code": "DERIVED.DEBT_GROWTH_MINUS_INCOME_GROWTH",
-                             "year": int(y), "value": float(val), "source": "DERIVED", "is_projection": False})
+        debt_mat = debt_mat.reindex(range(int(debt_mat.index.min()), int(debt_mat.index.max()) + 1))
+        _emit(debt_mat - debt_mat.shift(5), "DERIVED.DEBT_GROWTH_MINUS_INCOME_GROWTH", proj_flag=False)
 
     # 6. Displaced % of population
     disp = wide("UNHCR.DISPLACED_TOTAL")
     pop = wide("SP.POP.TOTL")
-    if not disp.empty and not pop.empty:
-        disp_pct = (disp / pop * 100.0).dropna(how="all")
-        for y in disp_pct.index:
-            for c, val in disp_pct.loc[y].dropna().items():
-                rows.append({"country_code": c, "indicator_code": "UNHCR.DISPLACED_PCT_POP",
-                             "year": int(y), "value": float(val), "source": "DERIVED", "is_projection": False})
+    pop_pos = pop.where(pop > 0) if not pop.empty else pd.DataFrame()
+    if not disp.empty and not pop_pos.empty:
+        _emit(disp / pop_pos * 100.0, "UNHCR.DISPLACED_PCT_POP", proj_flag=False)
 
     # 7. PWT Weekly Hours
     pwt_avh = wide("PWT.AVH")
     if not pwt_avh.empty:
-        w_hrs = pwt_avh / 52.0
-        for y in w_hrs.index:
-            for c, val in w_hrs.loc[y].dropna().items():
-                rows.append({"country_code": c, "indicator_code": "DERIVED.PWT_HOURS_WEEKLY",
-                             "year": int(y), "value": float(val), "source": "DERIVED", "is_projection": False})
+        _emit(pwt_avh / 52.0, "DERIVED.PWT_HOURS_WEEKLY", proj_flag=False)
 
-    # 8. PISA Mean (prefer OWID 2003-2025 PISA.* combined with EdStats LO.PISA.*)
+    # 8. PISA Mean (prefer OWID PISA.* combined with EdStats LO.PISA.*)
     pisa_stack = []
     for o_code, e_code in [("PISA.MAT", "LO.PISA.MAT"), ("PISA.REA", "LO.PISA.REA"), ("PISA.SCI", "LO.PISA.SCI")]:
         om, em = wide(o_code), wide(e_code)
@@ -2643,97 +7640,130 @@ def build_derived(df_base):
         if not comb.empty:
             pisa_stack.append(comb)
     if pisa_stack:
-        pisa_mean = pd.concat(pisa_stack).groupby(level=0).mean()
-        for y in pisa_mean.index:
-            for c, val in pisa_mean.loc[y].dropna().items():
-                rows.append({"country_code": c, "indicator_code": "DERIVED.PISA_MEAN",
-                             "year": int(y), "value": float(val), "source": "DERIVED", "is_projection": False})
+        _emit(pd.concat(pisa_stack).groupby(level=0).mean(), "DERIVED.PISA_MEAN", proj_flag=False)
 
-    # 9. Absolute R&D Spend USD and Researchers
+    # 9. Absolute R&D Spend USD and Researchers (for kind="size")
     rd_gdp = wide("GB.XPD.RSDV.GD.ZS")
     gdp_cd = wide("NY.GDP.MKTP.CD")
+    imf_ngdpd = wide("IMF.NGDPD")
     if not rd_gdp.empty and not gdp_cd.empty:
-        rd_abs = rd_gdp / 100.0 * gdp_cd
-        for y in rd_abs.index:
-            for c, val in rd_abs.loc[y].dropna().items():
-                rows.append({"country_code": c, "indicator_code": "DERIVED.ABS.RD_SPEND_USD",
-                             "year": int(y), "value": float(val), "source": "DERIVED", "is_projection": False})
+        _emit(rd_gdp / 100.0 * gdp_cd, "DERIVED.ABS.RD_SPEND_USD", proj_flag=False)
 
     res_p6 = wide("SP.POP.SCIE.RD.P6")
-    if not res_p6.empty and not pop.empty:
-        res_abs = res_p6 * pop / 1e6
-        for y in res_abs.index:
-            for c, val in res_abs.loc[y].dropna().items():
-                rows.append({"country_code": c, "indicator_code": "DERIVED.ABS.RESEARCHERS",
-                             "year": int(y), "value": float(val), "source": "DERIVED", "is_projection": False})
+    if not res_p6.empty and not pop_pos.empty:
+        _emit(res_p6 * pop_pos / 1e6, "DERIVED.ABS.RESEARCHERS", proj_flag=False)
 
-    # 10. Per capita builders (includes F-2.5 NE.EXP.GNFS.CD)
-    for base_code in ["MS.MIL.XPND.CD", "MS.MIL.TOTL.P1", "IP.PAT.RESD", "BX.GSR.GNFS.CD", "NE.EXP.GNFS.CD", "ARWU.TOP100_COUNT"]:
-        b_mat = wide(base_code)
-        if not b_mat.empty and not pop.empty:
-            pc_mat = b_mat / pop
-            for y in pc_mat.index:
-                for c, val in pc_mat.loc[y].dropna().items():
-                    rows.append({"country_code": c, "indicator_code": f"DERIVED.PER_CAPITA.{base_code}",
-                                 "year": int(y), "value": float(val), "source": "DERIVED", "is_projection": False})
+    # 10. Per-capita normalizers (Rule 1)
+    if not pop_pos.empty:
+        for base_code in ["MS.MIL.XPND.CD", "IP.PAT.RESD", "BX.GSR.GNFS.CD", "NE.EXP.GNFS.CD", "ARWU.TOP100_COUNT"]:
+            b_mat = wide(base_code)
+            if not b_mat.empty:
+                _emit(b_mat / pop_pos, f"DERIVED.PER_CAPITA.{base_code}", proj_flag=False)
+
+        for src_code, out_code in [
+            ("UCDP.INTERNAL_CONFLICT_DEATHS", "DERIVED.PER_CAPITA.UCDP_CONFLICT_DEATHS"),
+            ("IC.BUS.NREG", "DERIVED.PER_CAPITA.IC_BUS_NREG"),
+            ("IP.TMK.RSCT", "DERIVED.PER_CAPITA.IP_TMK_RSCT"),
+        ]:
+            b_mat = wide(src_code)
+            if not b_mat.empty:
+                _emit(b_mat / pop_pos, out_code, proj_flag=False)
+
+        pop_wa = wide("SP.POP.1564.TO")
+        pop_wa_pos = (pop_wa.combine_first(pop) if not pop_wa.empty else pop).where(lambda x: x > 0)
+        for src_code, out_code in [
+            ("ILO.STRIKES_DAYS_NOT_WORKED", "DERIVED.PER_CAPITA.ILO_STRIKES_DAYS"),
+            ("ILO.STRIKES_COUNT", "DERIVED.PER_CAPITA.ILO_STRIKES_COUNT"),
+        ]:
+            b_mat = wide(src_code)
+            if not b_mat.empty:
+                _emit(b_mat / pop_wa_pos, out_code, proj_flag=False)
 
     # 11. Net exports % of GDP (FUEL, AGRI, FOOD, MMTL)
     merch_tx = wide("TX.VAL.MRCH.CD.WT")
     merch_tm = wide("TM.VAL.MRCH.CD.WT")
+    gdp_cd_pos = gdp_cd.where(gdp_cd > 0) if not gdp_cd.empty else pd.DataFrame()
     for category in ["FUEL", "AGRI", "FOOD", "MMTL"]:
         tx_share = wide(f"TX.VAL.{category}.ZS.UN")
         tm_share = wide(f"TM.VAL.{category}.ZS.UN")
-        if not tx_share.empty and not tm_share.empty and not merch_tx.empty and not merch_tm.empty and not gdp_cd.empty:
+        if not tx_share.empty and not tm_share.empty and not merch_tx.empty and not merch_tm.empty and not gdp_cd_pos.empty:
             net_exp = (tx_share / 100.0 * merch_tx) - (tm_share / 100.0 * merch_tm)
-            net_pct = net_exp / gdp_cd * 100.0
-            for y in net_pct.index:
-                for c, val in net_pct.loc[y].dropna().items():
-                    rows.append({"country_code": c, "indicator_code": f"DERIVED.NET_EXPORTS_{category}_PCT_GDP",
-                                 "year": int(y), "value": float(val), "source": "DERIVED", "is_projection": False})
+            _emit(net_exp / gdp_cd_pos * 100.0, f"DERIVED.NET_EXPORTS_{category}_PCT_GDP", proj_flag=False)
 
     # 12. Energy self-sufficiency = production / consumption (EIA)
     e_prod, e_cons = wide("EIA.ENERGY.PRODUCTION_QBTU"), wide("EIA.ENERGY.CONSUMPTION_QBTU")
     if not e_prod.empty and not e_cons.empty:
-        ss = e_prod / e_cons.replace(0, np.nan)
-        for y in ss.index:
-            for c, val in ss.loc[y].dropna().items():
-                rows.append({"country_code": c, "indicator_code": "EIA.ENERGY.SELF_SUFF",
-                             "year": int(y), "value": float(val), "source": "DERIVED", "is_projection": False})
+        _emit(e_prod / e_cons.where(e_cons > 0), "EIA.ENERGY.SELF_SUFF", proj_flag=False)
 
-    # 13. QEDS Gross External Debt % of GDP (F-6.3)
+    # 13. QEDS Gross External Debt % of GDP
     qeds = wide("WB.QEDS.EXT_DEBT_USD")
-    if not qeds.empty and not gdp_cd.empty:
-        qeds_pct = qeds / gdp_cd.replace(0, np.nan) * 100.0
-        for y in qeds_pct.index:
-            for c, val in qeds_pct.loc[y].dropna().items():
-                rows.append({"country_code": c, "indicator_code": "DERIVED.QEDS_EXT_DEBT_PCT_GDP",
-                             "year": int(y), "value": float(val), "source": "DERIVED", "is_projection": False})
+    if not qeds.empty and not gdp_cd_pos.empty:
+        _emit(qeds / gdp_cd_pos * 100.0, "DERIVED.QEDS_EXT_DEBT_PCT_GDP", proj_flag=False)
 
-    # 14. IMF MFS_IR Real Rate = Policy/Lending Rate - WEO Inflation (F-6.3)
-    mfs_pol = wide("IMF.MFS_IR_POLICY_RATE")
-    mfs_lend = wide("IMF.MFS_IR_LENDING_RATE")
-    mfs_base = mfs_pol.combine_first(mfs_lend) if not mfs_pol.empty else mfs_lend
+    # 14. GDP-normalized Reserve Currency Shares (ResQ: share / NGDPD in bn USD)
+    if not imf_ngdpd.empty and not gdp_cd.empty:
+        ratio = (imf_ngdpd / (gdp_cd / 1e9).where(gdp_cd > 0)).stack().dropna()
+        if not ratio.empty:
+            med_ratio = float(ratio.median())
+            print(f"  Unit parity check IMF.NGDPD / (NY.GDP.MKTP.CD / 1e9): median={med_ratio:.4f}")
+    gdp_bn = (imf_ngdpd.combine_first(gdp_cd / 1e9) if not imf_ngdpd.empty else (gdp_cd / 1e9)).where(lambda x: x > 0)
+    if not gdp_bn.empty:
+        for src_code, out_code in [
+            ("IMF.COFER_SHARE", "DERIVED.RES_COFER_PCT_GDP"),
+            ("BIS.FX_TURNOVER_SHARE", "DERIVED.RES_FX_PCT_GDP"),
+            ("BIS.INTL_DEBT_CCY_SHARE", "DERIVED.RES_DEBT_PCT_GDP"),
+        ]:
+            s_mat = wide(src_code)
+            if not s_mat.empty:
+                _emit(s_mat / gdp_bn, out_code, proj_flag=False)
+
+    # 15. Royalty Payments / Receipts % of GDP (culture/innovation)
+    gdp_usd = (gdp_cd.combine_first(imf_ngdpd * 1e9) if not gdp_cd.empty else (imf_ngdpd * 1e9)).where(lambda x: x > 0)
+    if not gdp_usd.empty:
+        for src_code, out_code in [
+            ("BM.GSR.ROYL.CD", "DERIVED.ROYL_PAY_PCT_GDP"),
+            ("BX.GSR.ROYL.CD", "DERIVED.ROYL_REC_PCT_GDP"),
+        ]:
+            r_mat = wide(src_code)
+            if not r_mat.empty:
+                _emit(r_mat / gdp_usd * 100.0, out_code, proj_flag=False)
+
+    # 16. Real Policy Rate & IMF MFS Real Rate
     weo_cpi = wide("IMF.PCPIPCH")
-    if not mfs_base.empty and not weo_cpi.empty:
-        real_r = mfs_base - weo_cpi
-        for y in real_r.index:
-            for c, val in real_r.loc[y].dropna().items():
-                rows.append({"country_code": c, "indicator_code": "DERIVED.MFS_REAL_RATE",
-                             "year": int(y), "value": float(val), "source": "DERIVED", "is_projection": False})
+    wdi_cpi = wide("FP.CPI.TOTL.ZG")
+    cpi_comb = weo_cpi.combine_first(wdi_cpi) if not weo_cpi.empty else wdi_cpi
+    cb_pol = wide("BIS.CBPOL.POLICY_RATE_END")
+    if not cb_pol.empty and not cpi_comb.empty:
+        _emit(cb_pol - cpi_comb, "DERIVED.REAL_POLICY_RATE", proj_flag=False)
+
+    mfs_pol = wide("IMF.MFS_IR_POLICY_RATE")
+    mfs_mm = wide("IMF.MFS_IR_MONEY_MARKET_RATE")
+    mfs_lend = wide("IMF.MFS_IR_LENDING_RATE")
+    mfs_base = mfs_pol.combine_first(mfs_mm) if not mfs_pol.empty else mfs_mm
+    if not mfs_lend.empty:
+        mfs_base = mfs_base.combine_first(mfs_lend) if not mfs_base.empty else mfs_lend
+    if not mfs_base.empty and not cpi_comb.empty:
+        _emit(mfs_base - cpi_comb, "DERIVED.MFS_REAL_RATE", proj_flag=False)
+
+    # 17. Smoothed 5-year EM-DAT Disaster Mortality per 100k population
+    emdat = wide("OWID.EMDAT_DISASTER_DEATHS")
+    if not emdat.empty and not pop_pos.empty:
+        emdat_pc = emdat / pop_pos * 100_000.0
+        if not emdat_pc.dropna(how="all").empty:
+            yr_lo, yr_hi = int(emdat_pc.dropna(how="all").index.min()), int(emdat_pc.dropna(how="all").index.max())
+            emdat_pc = emdat_pc.reindex(range(yr_lo, yr_hi + 1))
+            _emit(emdat_pc.rolling(5, min_periods=3).mean(), "DERIVED.EMDAT_DISASTER_MORT_5Y_PC", proj_flag=False)
 
     out = tidy(pd.DataFrame(rows))
     print(f"Derived series built: {len(out):,} rows, {out['indicator_code'].nunique()} series.")
     return out
-```
 
-``` python
-# 4. Master Assembly (F-5, F-7: df_probes removed; all new cached() frames appended)
 all_raw_frames = [
     df_wb_wdi, df_wb_other, df_wb_edstats, df_imf_weo, df_imf_cofer,
     df_eia, df_vdem, df_ndgain, df_owid, df_ilostat, df_bis, df_bis_fin, df_wid, df_who, df_oecd_lab,
     df_whr, df_unhcr, df_pip, df_oecd, df_arwu, df_pwt,
     df_hdr, df_unctad, df_wb_debt, df_imf_fin,
-    df_oecd_work, df_owid_pisa, df_uis, df_open_probes,
+    df_oecd_work, df_owid_pisa, df_uis, df_emdat, df_wb_bready, df_wipo_gii,
 ]
 
 frames_clean = [f for f in all_raw_frames if f is not None and not f.empty]
@@ -2743,46 +7773,214 @@ df_raw_master = df_raw_master.drop_duplicates(["country_code", "indicator_code",
 df_derived = build_derived(df_raw_master)
 
 derived_frames = [f for f in [df_raw_master, df_derived] if f is not None and not f.empty]
-df_master = pd.concat(derived_frames, ignore_index=True) if derived_frames else pd.DataFrame(columns=STD_COLS)
-df_master = df_master.drop_duplicates(["country_code", "indicator_code", "year"], keep="first").reset_index(drop=True)
-AVAILABLE_CODES = set(df_master["indicator_code"].unique())
+df_full = pd.concat(derived_frames, ignore_index=True) if derived_frames else pd.DataFrame(columns=STD_COLS)
+df_full = df_full.drop_duplicates(["country_code", "indicator_code", "year"], keep="first").reset_index(drop=True)
+AVAILABLE_CODES = set(df_full["indicator_code"].unique())
 
-print(f"Master table initial assembly: {len(df_master):,} observations across {df_master['country_code'].nunique()} countries and {df_master['indicator_code'].nunique()} series.")
+print(f"Master table initial assembly: {len(df_full):,} observations across {df_full['country_code'].nunique()} countries and {df_full['indicator_code'].nunique()} series.")
 ```
 
-    Building derived series...
-    Derived series built: 176,676 rows, 25 series.
-    Master table initial assembly: 1,648,254 observations across 250 countries and 245 series.
+    Building derived series (before filtering is_projection == True)...
+      Unit parity check IMF.NGDPD / (NY.GDP.MKTP.CD / 1e9): median=1000014558.4410
+    Derived series built: 226,121 rows, 36 series.
+    Master table initial assembly: 1,723,163 observations across 250 countries and 271 series.
 
-``` python
-# 5. Declarative Gauge Tree (M-1..M-4, M-9, F-3, F-4, F-6)
-Alt = namedtuple("Alt", ["code", "tier", "direction", "status", "reason"], defaults=[None, None])
 
-def alt(code, tier="exact", direction=1, status=None, reason=None):
-    return Alt(code=code, tier=tier, direction=direction, status=status, reason=reason)
 
-def gap(code, direction, reason):
-    """Declared GAP: no data expected. `reason` is one of GAP_REASONS."""
-    return alt(code, "exact", direction, status="GAP", reason=reason)
-
-def probed_alt(code, direction=1, default_reason="PROBED_FAILED"):
-    """Wire as live alt if data landed in df_master, else as coded GAP with probe reason."""
-    if "AVAILABLE_CODES" in globals() and code in AVAILABLE_CODES:
-        return alt(code, "exact", direction)
-    info = PROBE_NOTES.get(code, {}) if "PROBE_NOTES" in globals() else {}
-    return gap(code, direction, info.get("reason", default_reason))
-
-def probe_note(code, fallback_note):
-    info = PROBE_NOTES.get(code, {}) if "PROBE_NOTES" in globals() else {}
-    if info.get("url"):
-        return f"Probe {info['url']} -> {info.get('status', '')}: {info.get('detail', '')}".strip()
-    return fallback_note
-
-# Closed 9-code GAP_REASONS (FRD D25, F-3; PROBE_NEXT removed)
-GAP_REASONS = {
-    "PROPRIETARY", "NO_PUBLIC_ROUTE", "MANUAL_DOWNLOAD", "PROBED_FAILED",
-    "HEAVY", "OWNER_SKIP", "NO_CONSUMER", "DISCONTINUED", "LOW_COVERAGE",
+```python
+# 5a. [prep] S-1 Coverage Panel (df_cov) & S-2 Dynamic Outlier / Recency Screen (df_screen)
+LANDLOCKED = {
+    "AFG", "AND", "ARM", "AUT", "AZE", "BLR", "BTN", "BOL", "BWA", "BFA", "BDI", "CAF", "TCD", "CZE",
+    "ETH", "HUN", "KAZ", "KGZ", "LAO", "LSO", "LIE", "LUX", "MWI", "MLI", "MDA", "MNG", "NPL", "NER",
+    "MKD", "PRY", "RWA", "SMR", "SRB", "SVK", "SSD", "SWZ", "CHE", "TJK", "TKM", "UGA", "UZB", "VAT",
+    "ZMB", "ZWE",
 }
+INELIGIBLE = {
+    "IMF.COFER_SHARE": EURO_AREA,
+    "BIS.FX_TURNOVER_SHARE": EURO_AREA,
+    "BIS.INTL_DEBT_CCY_SHARE": EURO_AREA,
+    "DERIVED.RES_COFER_PCT_GDP": EURO_AREA,
+    "DERIVED.RES_FX_PCT_GDP": EURO_AREA,
+    "DERIVED.RES_DEBT_PCT_GDP": EURO_AREA,
+    "UNCTAD.LSCI": LANDLOCKED,
+}
+
+CARRIED_SERIES = {
+    "DERIVED.WORKING_AGE_GROWTH_FWD10", "DERIVED.WORKING_AGE_GROWTH_YOY",
+    "IMF.NGDPDPC", "NY.GDP.PCAP.CD",
+}
+DERIVED_INPUTS = {
+    "SP.POP.1564.TO", "PROJ.SP.POP.1564.TO", "SP.POP.DPND", "PROJ.SP.POP.DPND", "NY.GDP.MKTP.KD.ZG", "FP.CPI.TOTL.ZG",
+    "NE.GDI.FTOT.ZS", "UNHCR.DISPLACED_TOTAL", "SP.POP.TOTL", "PWT.AVH",
+    "LO.PISA.MAT", "LO.PISA.REA", "LO.PISA.SCI", "PISA.MAT", "PISA.REA", "PISA.SCI",
+    "GB.XPD.RSDV.GD.ZS", "NY.GDP.MKTP.CD", "IMF.NGDPD", "IMF.NGDPDPC", "NY.GDP.PCAP.CD",
+    "SP.POP.SCIE.RD.P6", "MS.MIL.XPND.CD", "IP.PAT.RESD", "IP.TMK.RSCT", "IC.BUS.NREG",
+    "BM.GSR.ROYL.CD", "BX.GSR.ROYL.CD", "BX.GSR.GNFS.CD", "NE.EXP.GNFS.CD", "ARWU.TOP100_COUNT",
+    "TX.VAL.MRCH.CD.WT", "TM.VAL.MRCH.CD.WT",
+    "TX.VAL.FUEL.ZS.UN", "TM.VAL.FUEL.ZS.UN", "TX.VAL.AGRI.ZS.UN", "TM.VAL.AGRI.ZS.UN",
+    "TX.VAL.FOOD.ZS.UN", "TM.VAL.FOOD.ZS.UN", "TX.VAL.MMTL.ZS.UN", "TM.VAL.MMTL.ZS.UN",
+    "BIS.TC.N.PCT_GDP", "FS.AST.PRVT.GD.ZS", "IMF.GGXWDG_NGDP",
+    "IMF.COFER_SHARE", "BIS.FX_TURNOVER_SHARE", "BIS.INTL_DEBT_CCY_SHARE",
+    "UCDP.INTERNAL_CONFLICT_DEATHS", "ILO.STRIKES_DAYS_NOT_WORKED", "ILO.STRIKES_COUNT",
+    "BIS.CBPOL.POLICY_RATE_END", "IMF.PCPIPCH",
+    "EIA.ENERGY.PRODUCTION_QBTU", "EIA.ENERGY.CONSUMPTION_QBTU",
+    "WB.QEDS.EXT_DEBT_USD", "IMF.MFS_IR_POLICY_RATE", "IMF.MFS_IR_MONEY_MARKET_RATE", "IMF.MFS_IR_LENDING_RATE",
+    "OWID.EMDAT_DISASTER_DEATHS",
+}
+CORE_AND_PROBE_CANDIDATES = {
+    # Core gauge series
+    "SP.DYN.LE00.IN", "SN.ITK.DEFC.ZS", "SN.ITK.MSFI.ZS", "SH.UHC.SRVS.CV.XD", "SH.DYN.MORT",
+    "VC.IHR.PSRC.P5", "UNHCR.DISPLACED_PCT_POP", "EN.ATM.PM25.MC.M3", "SH.H2O.SMDW.ZS", "SH.H2O.BASW.ZS",
+    "SH.STA.BASS.ZS", "SH.STA.SMSS.ZS",
+    "WHR.LIFE_LADDER", "WHR.CANTRIL_LADDER", "WHR.POSITIVE_AFFECT", "WHR.SOCIAL_SUPPORT", "SH.STA.SUIC.P5",
+    "DERIVED.PISA_MEAN", "HD.HCI.HLOS", "UIS.CR3", "BAR.SCHL.25UP", "HDR.MYS", "HDR.EYS", "HD.HCI.EYRS", "SE.TER.CUAT.BA.ZS",
+    "PWT.RGDPO_PER_WORKER", "SL.GDP.PCAP.EM.KD",
+    "ILO.HOURS_WEEKLY_MALE", "ILO.HOURS_WEEKLY_TOTAL", "DERIVED.PWT_HOURS_WEEKLY", "OECD.HOURS_WEEKLY",
+    "DERIVED.DEPENDENCY_RATIO_CHG_FWD10",
+    "NE.GDI.FTOT.ZS", "IMF.NID_NGDP", "NE.GDI.TOTL.ZS", "OECD.HH_SAVINGS_RATE", "IMF.NGSD_NGDP", "NY.GNS.ICTR.ZS", "NY.GDS.TOTL.ZS",
+    "DERIVED.CAPITAL_PRODUCTIVITY", "PWT.RKNA_GROWTH", "DERIVED.GDP_GROWTH_VOL10", "DERIVED.INFLATION_VOL10",
+    "TI.CPI", "CC.EST", "VDEM.v2exthftps", "VDEM.v2x_pubcorr", "VDEM.v2excrptps", "VDEM.v2x_execorr", "VDEM.v2clrspct", "GE.EST",
+    "RQ.EST", "VDEM.v2cltrnslw", "VDEM.v2x_jucon", "VDEM.v2xcl_prpty", "RL.EST",
+    "GB.XPD.RSDV.GD.ZS", "SP.POP.SCIE.RD.P6", "DERIVED.PER_CAPITA.IP.PAT.RESD",
+    "DERIVED.ROYL_PAY_PCT_GDP", "DERIVED.ROYL_REC_PCT_GDP", "DERIVED.PER_CAPITA.IC_BUS_NREG", "IC.BUS.NDNS.ZS",
+    "DERIVED.PER_CAPITA.IP_TMK_RSCT", "WIPO.NEW_MAJOR_WEBSITES", "WIPO.GII_SCORE",
+    "SL.TLF.CACT.MA.ZS", "OECD.EFFECTIVE_RETIREMENT_AGE", "GC.XPN.TRFT.ZS", "GC.XPN.TOTL.GD.ZS", "IMF.GGX_NGDP",
+    "ILO.COLLECTIVE_BARGAINING_COVERAGE", "OECD.EPL", "OECD.MIN_WAGE_RATIO",
+    "BIS.TC.G.PCT_GDP", "IMF.GGXWDG_NGDP", "GC.DOD.TOTL.GD.ZS",
+    "BIS.TC.P.PCT_GDP", "BIS.TC.N.PCT_GDP", "FS.AST.PRVT.GD.ZS",
+    "DERIVED.DEBT_GROWTH_MINUS_INCOME_GROWTH", "IMF.GGXCNL_NGDP", "GC.NLD.TOTL.GD.ZS", "IMF.BCA_NGDPD", "BN.CAB.XOKA.GD.ZS",
+    "GC.XPN.INTP.RV.ZS", "GC.XPN.INTP.ZS", "DT.DOD.DECT.GN.ZS", "DT.TDS.DECT.EX.ZS", "DERIVED.QEDS_EXT_DEBT_PCT_GDP", "IMF.GGXWDN_NGDP",
+    "BIS.CBPOL.POLICY_RATE_END", "BIS.CBPOL.POLICY_RATE_AVG", "DERIVED.REAL_POLICY_RATE", "IMF.PCPIPCH", "FP.CPI.TOTL.ZG",
+    "IMF.MFS_IR_POLICY_RATE", "IMF.MFS_IR_MONEY_MARKET_RATE", "IMF.MFS_IR_DEPOSIT_RATE", "IMF.MFS_IR_LENDING_RATE",
+    "IMF.MFS_IR_TBILL_RATE", "IMF.MFS_IR_BOND_YIELD", "IMF.MFS_BROAD_MONEY_YOY", "DERIVED.MFS_REAL_RATE",
+    "FR.INR.RINR", "FR.INR.LEND", "FM.LBL.BMNY.ZG",
+    "IMF.PPPGDP", "NY.GDP.MKTP.PP.KD", "IMF.PPPPC", "NY.GDP.PCAP.PP.KD",
+    "CM.MKT.LCAP.CD", "CM.MKT.TRAD.CD", "BIS.DEBT_SEC.OUTSTANDING", "BIS.LBS.CROSSBORDER_CLAIMS", "BIS.FX_TURNOVER_VALUE",
+    "CM.MKT.LCAP.GD.ZS", "CM.MKT.TRNR",
+    "IMF.COFER_SHARE", "BIS.FX_TURNOVER_SHARE", "BIS.INTL_DEBT_CCY_SHARE",
+    "DERIVED.RES_COFER_PCT_GDP", "DERIVED.RES_FX_PCT_GDP", "DERIVED.RES_DEBT_PCT_GDP",
+    "MS.MIL.XPND.CD", "FAS.NUCLEAR_STOCKPILE", "DERIVED.PER_CAPITA.MS.MIL.XPND.CD",
+    "IP.PAT.RESD", "DERIVED.ABS.RD_SPEND_USD", "DERIVED.ABS.RESEARCHERS", "BX.GSR.ROYL.CD",
+    "BX.GSR.GNFS.CD", "NE.EXP.GNFS.CD", "TX.VAL.MRCH.CD.WT", "DERIVED.PER_CAPITA.BX.GSR.GNFS.CD", "DERIVED.PER_CAPITA.NE.EXP.GNFS.CD",
+    "SE.SEC.ENRL", "SE.PRM.ENRL", "ARWU.TOP500_COUNT", "SE.TER.ENRR", "SE.SEC.CUAT.UP.ZS", "SE.XPD.TOTL.GD.ZS", "DERIVED.PER_CAPITA.ARWU.TOP100_COUNT",
+    "NE.GDI.FTOT.CD", "NE.GDI.TOTL.CD", "OWID.ELECTRICITY_GEN_TWH", "EIA.ELECTRICITY.GENERATION.BKWH",
+    "IS.AIR.PSGR", "IS.AIR.GOOD.MT.K1", "IS.RRS.TOTL.KM", "IS.RRS.GOOD.MT.K6",
+    "NY.GNS.ICTR.ZS", "LP.LPI.OVRL.XQ", "IS.SHP.GCNW.XQ", "UNCTAD.LSCI", "IT.NET.USER.ZS",
+    "SL.UEM.TOTL.ZS", "IMF.LUR", "OECD.UNEMP_LONGTERM_SHARE",
+    "AG.LND.TOTL.K2", "EIA.ENERGY.PRODUCTION_QBTU", "AG.PRD.CREL.MT", "ER.H2O.INTR.K3",
+    "NY.GDP.TOTL.RT.ZS", "EIA.ENERGY.SELF_SUFF", "EG.IMP.CONS.ZS",
+    "DERIVED.NET_EXPORTS_FUEL_PCT_GDP", "DERIVED.NET_EXPORTS_AGRI_PCT_GDP", "DERIVED.NET_EXPORTS_FOOD_PCT_GDP", "DERIVED.NET_EXPORTS_MMTL_PCT_GDP",
+    "VDEM.v2x_rule", "VDEM.v2x_corr",
+    "NDGAIN.VULNERABILITY", "NDGAIN.READINESS", "DERIVED.EMDAT_DISASTER_MORT_5Y_PC",
+    "VDEM.v2cagenmob", "VDEM.v2cademmob", "VDEM.v2x_clphy", "DERIVED.PER_CAPITA.UCDP_CONFLICT_DEATHS",
+    "DERIVED.PER_CAPITA.ILO_STRIKES_DAYS", "DERIVED.PER_CAPITA.ILO_STRIKES_COUNT",
+    "SI.POV.GINI", "PIP.GINI", "WID.TOP1_INCOME", "WID.TOP10_INCOME", "SI.DST.10TH.10", "PIP.DECILE10",
+    "WID.TOP1_WEALTH", "WID.TOP10_WEALTH", "VDEM.v2xeg_eqdr", "VDEM.v2cacamps", "VDEM.v2smpolsoc",
+}
+BREADY_CANDIDATES = {c for c in AVAILABLE_CODES if c.startswith("IC.BRE.")}
+CANDIDATE_CODES = CORE_AND_PROBE_CANDIDATES | BREADY_CANDIDATES | DERIVED_INPUTS | CARRIED_SERIES
+
+df_cand = df_full[df_full["indicator_code"].isin(CANDIDATE_CODES)].reset_index(drop=True)
+
+# --- S-1: Raw Coverage Panel df_cov (includes projections, no thresholds) ---
+cov_panel_rows = []
+for code, g in df_cand.groupby("indicator_code"):
+    excl = INELIGIBLE.get(code, set())
+    elig = [c for c in UNIVERSE if c not in excl]
+    elig_set = set(elig)
+    n_elig = len(elig)
+    elig_obs_total = float(OBS_WEIGHTS[elig].sum())
+    g_elig = g[g["country_code"].isin(elig_set)]
+    for yr, gy in g_elig.groupby("year"):
+        rep = set(gy["country_code"].unique())
+        n_rep = len(rep)
+        cov = n_rep / n_elig if n_elig else 0.0
+        cov_obs = float(OBS_WEIGHTS[list(rep)].sum()) / elig_obs_total if elig_obs_total > 0 else 0.0
+        cov_panel_rows.append({
+            "indicator_code": code,
+            "year": int(yr),
+            "n_eligible": n_elig,
+            "n_reporting": n_rep,
+            "cov": round(cov, 4),
+            "cov_obs": round(cov_obs, 4),
+            "is_projection": bool(gy["is_projection"].all()),
+        })
+
+df_cov = pd.DataFrame(cov_panel_rows).sort_values(["indicator_code", "year"]).reset_index(drop=True)
+print(f"S-1 df_cov built: {len(df_cov):,} indicator-years across {df_cov['indicator_code'].nunique()} series.")
+
+# --- S-2: Dynamic Outlier + Strict Single Recency Cutoff Screen (actuals only) ---
+screen_rows = []
+for code, g in df_cand.groupby("indicator_code"):
+    actuals = g[(~g["is_projection"]) & (g["year"] <= TARGET_END_YEAR)]
+    ev = actuals if not actuals.empty else g
+    excl = INELIGIBLE.get(code, set())
+    elig = [c for c in UNIVERSE if c not in excl]
+    elig_set = set(elig)
+    elig_w = float(OBS_WEIGHTS[elig].sum())
+    ev_elig = ev[ev["country_code"].isin(elig_set)]
+
+    all_rep = set(ev_elig["country_code"].unique())
+    recent_rep = set(ev_elig[ev_elig["year"] >= STALE_BEFORE]["country_code"].unique())
+    w_cov = 100.0 * float(OBS_WEIGHTS[list(all_rep)].sum()) / elig_w if elig_w > 0 else 0.0
+    w_rec = 100.0 * float(OBS_WEIGHTS[list(recent_rep)].sum()) / elig_w if elig_w > 0 else 0.0
+    cs = ev_elig.groupby("year")["country_code"].nunique()
+    rankable_recent = bool((cs[cs.index >= STALE_BEFORE] >= MIN_CROSS_SECTION).any())
+    latest_actual = int(ev_elig["year"].max()) if not ev_elig.empty else int(ev["year"].max())
+
+    screen_rows.append({
+        "indicator_code": code,
+        "n_eligible": len(elig),
+        "n_countries": len(all_rep),
+        "weighted_cov_%": round(w_cov, 2),
+        "weighted_recent_%": round(w_rec, 2),
+        "latest_actual_year": latest_actual,
+        "rankable_recent": rankable_recent,
+    })
+
+df_screen = pd.DataFrame(screen_rows)
+med_cov = float(df_screen["weighted_cov_%"].median())
+iqr_cov = float(df_screen["weighted_cov_%"].quantile(0.75) - df_screen["weighted_cov_%"].quantile(0.25))
+fence_cov = med_cov - 3.0 * iqr_cov
+
+med_rec = float(df_screen["weighted_recent_%"].median())
+iqr_rec = float(df_screen["weighted_recent_%"].quantile(0.75) - df_screen["weighted_recent_%"].quantile(0.25))
+fence_rec = med_rec - 3.0 * iqr_rec
+
+df_screen["flagged"] = (
+    (df_screen["weighted_cov_%"] < fence_cov)
+    | (df_screen["weighted_recent_%"] < fence_rec)
+    | (~df_screen["rankable_recent"])
+    | (df_screen["latest_actual_year"] < STALE_BEFORE)
+)
+df_screen["screen_reason"] = np.where(
+    ~df_screen["flagged"], "",
+    np.where(df_screen["latest_actual_year"] < STALE_BEFORE, "DISCONTINUED", "LOW_COVERAGE"),
+)
+_S2_PASS_SET = set(df_screen.loc[~df_screen["flagged"], "indicator_code"])
+
+def _s2_pass(code):
+    return code in _S2_PASS_SET
+
+print(f"S-2 Screen fences (STALE_BEFORE={STALE_BEFORE}): weighted_cov_% fence={fence_cov:.2f} | weighted_recent_% fence={fence_rec:.2f}")
+print(f"S-2 Passing: {len(_S2_PASS_SET)} / {len(df_screen)} series | Flagged: {int(df_screen['flagged'].sum())} ({df_screen.loc[df_screen['flagged'], 'screen_reason'].value_counts().to_dict()})")
+```
+
+    S-1 df_cov built: 13,263 indicator-years across 243 series.
+    S-2 Screen fences (STALE_BEFORE=2022): weighted_cov_% fence=70.86 | weighted_recent_% fence=33.66
+    S-2 Passing: 201 / 243 series | Flagged: 42 ({'LOW_COVERAGE': 30, 'DISCONTINUED': 12})
+
+
+
+```python
+# 5b. [prep] Pruned Live GAUGE_TREE (Zero gap() Calls), Exact Retention & S-3 Single-Series Resolution
+import copy
+from collections import namedtuple
+
+Alt = namedtuple("Alt", ["code", "tier", "direction"], defaults=["exact", 1])
+
+def alt(code, tier="exact", direction=1):
+    return Alt(code=code, tier=tier, direction=direction)
 
 def comp(name, weight, alts, basis, page, cites=(), kind=None, note=None):
     c = {"name": name, "weight": weight, "alts": alts, "basis": basis, "page": page, "cites": list(cites)}
@@ -2799,6 +7997,9 @@ def kinded(size_share, comps):
         c["weight"] = size_share / len(sz)
     for c in it:
         c["weight"] = (1.0 - size_share) / len(it)
+    if it:
+        for c in it:
+            c["quality_weight"] = 1.0 / len(it)
     return comps
 
 def norm(comps):
@@ -2807,16 +8008,18 @@ def norm(comps):
         c["weight"] = c["weight"] / t
     return comps
 
+def norm_group(target_share, comps):
+    t = sum(c["weight"] for c in comps)
+    if t > 0:
+        for c in comps:
+            c["weight"] = c["weight"] / t * target_share
+    return comps
+
 HOURS_WORKED_WEEKLY = lambda: [
     alt("ILO.HOURS_WEEKLY_MALE", "exact", +1),
     alt("ILO.HOURS_WEEKLY_TOTAL", "substitute_source", +1),
     alt("DERIVED.PWT_HOURS_WEEKLY", "proxy_concept", +1),
     alt("OECD.HOURS_WEEKLY", "proxy_concept", +1),
-]
-# M-2: WAGE stand-ins tagged proxy_concept
-GDP_PC_COST = lambda: [
-    alt("IMF.NGDPDPC", "proxy_concept", -1),
-    alt("NY.GDP.PCAP.CD", "proxy_concept", -1),
 ]
 PISA_MEAN = lambda: [
     alt("DERIVED.PISA_MEAN", "exact", +1),
@@ -2824,7 +8027,6 @@ PISA_MEAN = lambda: [
     alt("UIS.CR3", "proxy_concept", +1),
 ]
 
-# D15 Empire Score determinant weights (normalised)
 EMPIRE_RAW = {
     "economic_output": 0.15, "financial_center": 0.15, "reserve_currency": 0.12, "military": 0.12,
     "innovation_and_technology": 0.12, "trade": 0.10, "education": 0.10, "competitiveness": 0.08,
@@ -2832,6 +8034,143 @@ EMPIRE_RAW = {
 _E = sum(EMPIRE_RAW.values())
 def ew(k):
     return EMPIRE_RAW[k] / _E
+
+# --- Conditional S-2-gated probe components ---
+_bready_bureaucracy = [
+    comp(f"bready_{c.lower().replace('.', '_')}", 1.0, [alt(c, "exact", +1)], "appendix", 173, [12, 55])
+    for c in ("IC.BRE.BE.OS", "IC.BRE.P1.RF", "IC.BRE.P2.PS", "IC.BRE.P3.OE") if _s2_pass(c)
+]
+_bready_rol = [
+    comp(f"bready_{c.lower().replace('.', '_')}", 1.0, [alt(c, "exact", +1)], "appendix", 175, [19, 44])
+    for c in ("IC.BRE.DR.OS", "IC.BRE.DR.P3") if _s2_pass(c)
+]
+
+_innov_inputs = [
+    comp("inputs_rd_spend", 0.125, [alt("GB.XPD.RSDV.GD.ZS", "substitute_source", +1)], "appendix", 179, [24]),
+    comp("inputs_researchers", 0.125, [alt("SP.POP.SCIE.RD.P6", "exact", +1)], "appendix", 179, ["W17"]),
+]
+_innov_outputs = [
+    comp("outputs_patents", 0.125, [alt("DERIVED.PER_CAPITA.IP.PAT.RESD", "exact", +1)], "appendix", 179, [36, 40]),
+    comp("outputs_royalties", 0.125, [alt("DERIVED.ROYL_PAY_PCT_GDP", "exact", +1), alt("DERIVED.ROYL_REC_PCT_GDP", "proxy_concept", +1)], "appendix", 179, [52]),
+    comp("outputs_new_businesses", 0.0625, [alt("DERIVED.PER_CAPITA.IC_BUS_NREG", "substitute_source", +1)], "appendix", 179, [63]),
+    comp("outputs_pct_creating_businesses", 0.0625, [alt("IC.BUS.NDNS.ZS", "proxy_concept", +1)], "appendix", 179, [63]),
+    comp("outputs_trademarks", 0.0625, [alt("DERIVED.PER_CAPITA.IP_TMK_RSCT", "exact", +1)], "appendix", 179, ["W18"]),
+]
+if _s2_pass("WIPO.NEW_MAJOR_WEBSITES"):
+    _innov_outputs.append(comp("outputs_major_websites", 0.0625, [alt("WIPO.NEW_MAJOR_WEBSITES", "exact", +1)], "appendix", 179, [64]))
+
+_self_suff_comps = [
+    comp("hard_work_hours", 0.25, HOURS_WORKED_WEEKLY(), "appendix", 181, [28]),
+    comp("hard_work_lfpr", 1/12, [alt("SL.TLF.CACT.MA.ZS", "exact", +1)], "appendix", 181, [33]),
+    comp("gov_support_transfers", 0.125, [alt("GC.XPN.TRFT.ZS", "exact", -1)], "appendix", 181, ["W19"]),
+    comp("gov_support_outlays", 0.125, [alt("GC.XPN.TOTL.GD.ZS", "exact", -1), alt("IMF.GGX_NGDP", "substitute_source", -1)], "appendix", 181, ["W20"]),
+    comp("rigidity_hiring_firing", 1/12, [alt("OECD.EPL", "exact", -1)], "appendix", 181, ["EPL"]),
+]
+if _s2_pass("OECD.EFFECTIVE_RETIREMENT_AGE"):
+    _self_suff_comps.append(comp("hard_work_retire_age", 1/12, [alt("OECD.EFFECTIVE_RETIREMENT_AGE", "exact", +1)], "appendix", 181, ["RETIRE"]))
+if _s2_pass("ILO.COLLECTIVE_BARGAINING_COVERAGE"):
+    _self_suff_comps.append(comp("rigidity_collective_bargaining", 1/12, [alt("ILO.COLLECTIVE_BARGAINING_COVERAGE", "exact", -1)], "appendix", 181, ["ILO_CB"]))
+if _s2_pass("OECD.MIN_WAGE_RATIO"):
+    _self_suff_comps.append(comp("rigidity_min_wage", 1/12, [alt("OECD.MIN_WAGE_RATIO", "exact", -1)], "appendix", 181, ["ILO_MINW"]))
+
+_debt_comps = [
+    comp("gov_debt_gdp", 0.10, [alt("BIS.TC.G.PCT_GDP", "exact", -1), alt("IMF.GGXWDG_NGDP", "substitute_source", -1), alt("GC.DOD.TOTL.GD.ZS", "substitute_source", -1)], "appendix_concept", 133),
+    comp("private_debt_gdp", 0.10, [alt("BIS.TC.P.PCT_GDP", "exact", -1), alt("BIS.TC.N.PCT_GDP", "proxy_concept", -1), alt("FS.AST.PRVT.GD.ZS", "proxy_concept", -1)], "appendix_concept", 133),
+    comp("debt_growth_minus_income", 0.10, [alt("DERIVED.DEBT_GROWTH_MINUS_INCOME_GROWTH", "exact", -1)], "appendix_concept", 133),
+    comp("budget_balance", 0.10, [alt("IMF.GGXCNL_NGDP", "exact", +1), alt("GC.NLD.TOTL.GD.ZS", "substitute_source", +1)], "appendix_concept", 133),
+    comp("current_account", 0.10, [alt("IMF.BCA_NGDPD", "exact", +1), alt("BN.CAB.XOKA.GD.ZS", "substitute_source", +1)], "appendix_concept", 133),
+    comp("debt_service", 0.10, [alt("GC.XPN.INTP.RV.ZS", "exact", -1), alt("GC.XPN.INTP.ZS", "proxy_concept", -1)], "appendix_concept", 133),
+    comp("debt_rel_assets", 0.10, [alt("IMF.GGXWDN_NGDP", "proxy_concept", -1)], "appendix_concept", 133),
+]
+if any(_s2_pass(c) for c in ("DT.DOD.DECT.GN.ZS", "DT.TDS.DECT.EX.ZS", "DERIVED.QEDS_EXT_DEBT_PCT_GDP")):
+    _debt_comps.append(comp("foreign_ccy_debt", 0.10, [
+        alt("DT.DOD.DECT.GN.ZS", "proxy_concept", -1),
+        alt("DT.TDS.DECT.EX.ZS", "proxy_concept", -1),
+        alt("DERIVED.QEDS_EXT_DEBT_PCT_GDP", "substitute_source", -1),
+    ], "appendix_concept", 133))
+
+_monetary_comps = [
+    comp("policy_rate", 1.0, [alt("BIS.CBPOL.POLICY_RATE_END", "exact", -1), alt("BIS.CBPOL.POLICY_RATE_AVG", "substitute_source", -1)], "appendix_concept", 141),
+    comp("real_policy_rate", 1.0, [alt("DERIVED.REAL_POLICY_RATE", "exact", -1)], "appendix_concept", 141),
+    comp("inflation", 1.0, [alt("IMF.PCPIPCH", "exact", -1), alt("FP.CPI.TOTL.ZG", "substitute_source", -1)], "appendix_concept", 141),
+]
+for _m_name, _m_code, _m_dir in [
+    ("imf_policy_rate", "IMF.MFS_IR_POLICY_RATE", -1),
+    ("imf_money_market_rate", "IMF.MFS_IR_MONEY_MARKET_RATE", -1),
+    ("imf_deposit_rate", "IMF.MFS_IR_DEPOSIT_RATE", -1),
+    ("imf_lending_rate", "IMF.MFS_IR_LENDING_RATE", -1),
+    ("imf_tbill_rate", "IMF.MFS_IR_TBILL_RATE", -1),
+    ("imf_bond_yield", "IMF.MFS_IR_BOND_YIELD", -1),
+    ("imf_mfs_real_rate", "DERIVED.MFS_REAL_RATE", -1),
+    ("imf_broad_money_yoy", "IMF.MFS_BROAD_MONEY_YOY", +1),
+    ("wdi_real_interest_rate", "FR.INR.RINR", -1),
+    ("wdi_lending_rate", "FR.INR.LEND", -1),
+    ("wdi_money_growth", "FM.LBL.BMNY.ZG", +1),
+]:
+    if _s2_pass(_m_code):
+        _monetary_comps.append(comp(_m_name, 1.0, [alt(_m_code, "exact", _m_dir)], "appendix_concept", 141))
+
+_happiness_comps = [
+    comp("life_satisfaction", 1.0, [alt("WHR.LIFE_LADDER", "exact", +1), alt("WHR.CANTRIL_LADDER", "substitute_source", +1)], "appendix", 136, ["WHR_AFF", "W03"]),
+]
+if _s2_pass("WHR.POSITIVE_AFFECT"):
+    _happiness_comps.append(comp("share_reported_daily_enjoyment", 1.0, [alt("WHR.POSITIVE_AFFECT", "exact", +1)], "appendix_concept", 136, ["WHR_AFF"]))
+if _s2_pass("WHR.SOCIAL_SUPPORT"):
+    _happiness_comps.append(comp("good_social_support_network", 1.0, [alt("WHR.SOCIAL_SUPPORT", "exact", +1)], "appendix", 136, ["WHR_AFF"]))
+if _s2_pass("SH.STA.SUIC.P5"):
+    _happiness_comps.append(comp("suicide_rate", 0.45, [alt("SH.STA.SUIC.P5", "exact", -1)], "appendix", 136, [56]))
+
+_innov_tech_comps = [
+    comp("patents_count", 0, [alt("IP.PAT.RESD", "exact", +1)], "appendix", 132, [36, 40], kind="size"),
+    comp("rd_spend_usd", 0, [alt("DERIVED.ABS.RD_SPEND_USD", "exact", +1)], "appendix", 132, [24], kind="size"),
+    comp("researchers_total", 0, [alt("DERIVED.ABS.RESEARCHERS", "exact", +1)], "appendix_concept", 132, kind="size"),
+    comp("royalties_received", 0, [alt("BX.GSR.ROYL.CD", "proxy_concept", +1)], "appendix", 132, [52], kind="size"),
+    comp("rd_spend_gdp", 0, [alt("GB.XPD.RSDV.GD.ZS", "exact", +1)], "appendix", 132, [24], kind="intensity"),
+    comp("researchers_per_capita", 0, [alt("SP.POP.SCIE.RD.P6", "exact", +1)], "appendix_concept", 132, kind="intensity"),
+    comp("patents_per_capita", 0, [alt("DERIVED.PER_CAPITA.IP.PAT.RESD", "exact", +1)], "appendix", 135, [36, 40], kind="intensity"),
+]
+if _s2_pass("WIPO.GII_SCORE"):
+    _innov_tech_comps.append(comp("wipo_gii", 0, [alt("WIPO.GII_SCORE", "exact", +1)], "appendix_concept", 132, ["WIPO_GII"], kind="intensity"))
+
+_infra_comps = [
+    comp("gross_capital_formation_usd", 0, [alt("NE.GDI.FTOT.CD", "exact", +1), alt("NE.GDI.TOTL.CD", "proxy_concept", +1)], "appendix_concept", 132, kind="size"),
+    comp("electricity_gen", 0, [alt("OWID.ELECTRICITY_GEN_TWH", "exact", +1), alt("EIA.ELECTRICITY.GENERATION.BKWH", "substitute_source", +1)], "appendix_source", 183, [17], kind="size"),
+    comp("air_passengers", 0, [alt("IS.AIR.PSGR", "exact", +1)], "appendix_source", 183, [25], kind="size"),
+    comp("air_freight", 0, [alt("IS.AIR.GOOD.MT.K1", "exact", +1)], "appendix_source", 183, [25], kind="size"),
+    comp("investment_pct_gdp", 0, [alt("NE.GDI.FTOT.ZS", "exact", +1), alt("IMF.NID_NGDP", "proxy_concept", +1)], "appendix_concept", 132, kind="intensity"),
+    comp("savings_pct_gdp", 0, [alt("NY.GNS.ICTR.ZS", "exact", +1), alt("IMF.NGSD_NGDP", "substitute_source", +1)], "appendix_concept", 132, kind="intensity"),
+    comp("port_connectivity", 0, [alt("IS.SHP.GCNW.XQ", "proxy_concept", +1), alt("UNCTAD.LSCI", "substitute_source", +1)], "appendix_source", 184, [54], kind="intensity"),
+    comp("internet_users", 0, [alt("IT.NET.USER.ZS", "exact", +1)], "appendix_source", 184, [32], kind="intensity"),
+]
+if _s2_pass("IS.RRS.TOTL.KM"):
+    _infra_comps.append(comp("rail_lines", 0, [alt("IS.RRS.TOTL.KM", "exact", +1)], "appendix_source", 184, [47], kind="size"))
+if _s2_pass("IS.RRS.GOOD.MT.K6"):
+    _infra_comps.append(comp("rail_freight", 0, [alt("IS.RRS.GOOD.MT.K6", "exact", +1)], "appendix_source", 184, [47], kind="size"))
+if _s2_pass("LP.LPI.OVRL.XQ"):
+    _infra_comps.append(comp("logistics_perf", 0, [alt("LP.LPI.OVRL.XQ", "exact", +1)], "appendix_concept", 132, kind="intensity"))
+
+_geology_comps = [
+    comp("land_area", 0, [alt("AG.LND.TOTL.K2", "exact", +1)], "appendix_concept", 133, kind="size"),
+    comp("energy_production", 0, [alt("EIA.ENERGY.PRODUCTION_QBTU", "exact", +1)], "appendix", 133, [18], kind="size"),
+    comp("food_production", 0, [alt("AG.PRD.CREL.MT", "exact", +1)], "appendix_concept", 133, kind="size"),
+    comp("energy_self_suff", 0, [alt("EIA.ENERGY.SELF_SUFF", "exact", +1), alt("EG.IMP.CONS.ZS", "proxy_concept", -1)], "appendix_concept", 133, [18], kind="intensity"),
+    comp("net_exports_fuel", 0, [alt("DERIVED.NET_EXPORTS_FUEL_PCT_GDP", "exact", +1)], "appendix_concept", 133, kind="intensity"),
+    comp("net_exports_agri", 0, [alt("DERIVED.NET_EXPORTS_AGRI_PCT_GDP", "exact", +1)], "appendix_concept", 133, kind="intensity"),
+    comp("net_exports_food", 0, [alt("DERIVED.NET_EXPORTS_FOOD_PCT_GDP", "exact", +1)], "appendix_concept", 133, kind="intensity"),
+    comp("net_exports_metals", 0, [alt("DERIVED.NET_EXPORTS_MMTL_PCT_GDP", "exact", +1)], "appendix_concept", 133, kind="intensity"),
+]
+if _s2_pass("ER.H2O.INTR.K3"):
+    _geology_comps.append(comp("freshwater_resources", 0, [alt("ER.H2O.INTR.K3", "exact", +1)], "appendix", 133, [50], kind="size"))
+if _s2_pass("NY.GDP.TOTL.RT.ZS"):
+    _geology_comps.append(comp("natural_resource_rents", 0, [alt("NY.GDP.TOTL.RT.ZS", "exact", +1)], "appendix_concept", 133, kind="intensity"))
+
+_char_comps = [
+    comp("hours_worked", 1/6, HOURS_WORKED_WEEKLY(), "appendix", 133, [28]),
+    comp("male_lfpr", 1/6, [alt("SL.TLF.CACT.MA.ZS", "exact", +1)], "appendix", 133, [33]),
+    comp("gov_transfers", 1/6, [alt("GC.XPN.TRFT.ZS", "exact", -1)], "appendix", 133, ["W19"]),
+]
+if _s2_pass("OECD.EFFECTIVE_RETIREMENT_AGE"):
+    _char_comps.append(comp("effective_retirement_age", 1/6, [alt("OECD.EFFECTIVE_RETIREMENT_AGE", "exact", +1)], "appendix", 133, ["RETIRE"]))
 
 RAY_DALIO_GAUGE_TREES = {
     # ---------------------------------------------------------------- Health (p.136)
@@ -2846,33 +8185,23 @@ RAY_DALIO_GAUGE_TREES = {
         comp("safely_managed_drinking_water", 0.050, [alt("SH.H2O.SMDW.ZS", "exact", +1), alt("SH.H2O.BASW.ZS", "proxy_concept", +1)], "appendix", 136, [42]),
         comp("basic_sanitation", 0.050, [alt("SH.STA.BASS.ZS", "exact", +1), alt("SH.STA.SMSS.ZS", "proxy_concept", +1)], "appendix", 136, ["W02"]),
     ]},
-    # ---------------------------------------------------------------- Happiness (p.136)s
-    "happiness_index": {"weight": 1.0, "provenance": "appendix", "components": [
-        comp("share_reported_happy", 0.225, [gap("WVS.HAPPY", +1, "MANUAL_DOWNLOAD")], "appendix", 136, ["WVS"],
-             note="World Values Survey Wave 7 requires registration/download: https://www.worldvaluessurvey.org/WVSContents.jsp"),
-        comp("share_reported_daily_enjoyment", 0.225, [probed_alt("WHR.POSITIVE_AFFECT", +1)], "appendix_concept", 136, ["WHR_AFF"],
-             note=probe_note("WHR.POSITIVE_AFFECT", "Probed WHR Table 2.1 workbooks on files.worldhappiness.report / worldhappiness.report.")),
-        comp("life_satisfaction", 0.225, [alt("WHR.LIFE_LADDER", "exact", +1), alt("WHR.CANTRIL_LADDER", "substitute_source", +1)], "appendix", 136, ["WHR_AFF", "W03"]),
-        comp("good_social_support_network", 0.225, [probed_alt("WHR.SOCIAL_SUPPORT", +1)], "appendix", 136, ["WHR_AFF"],
-             note=probe_note("WHR.SOCIAL_SUPPORT", "Probed WHR Table 2.1 workbooks on files.worldhappiness.report / worldhappiness.report.")),
-        comp("suicide_rate", 0.100, [alt("SH.STA.SUIC.P5", "exact", -1)], "appendix", 136, [56]),
-    ]},
+    # ---------------------------------------------------------------- Happiness (p.136)
+    "happiness_index": {"weight": 1.0, "provenance": "appendix", "components": norm(_happiness_comps)},
 
     # ---------------------------------------------------------------- Productivity (pp.143, 155, 158, 169)
     "productivity_gauge": {"weight": 1.0, "provenance": "appendix", "children": {
         "what_you_pay_vs_what_you_get": {"weight": 0.70, "provenance": "appendix", "children": {
             "education_cost_quality_adj": {"weight": 0.25, "provenance": "heuristic", "components": [
-                comp("cost_proxy", 1/3, GDP_PC_COST(), "appendix_concept", 160, ["WAGE"],
-                     note="Stand-in for cost of an educated worker (wage data unavailable); p.160 names nominal GDP per capita as simple cost measure."),
-                comp("quality", 1/3, PISA_MEAN(), "appendix_concept", 162, [29],
-                     note="Appendix: 'internationally accepted measure of education quality'."),
-                comp("attainment", 1/3, [alt("BAR.SCHL.25UP", "exact", +1), alt("HDR.MYS", "substitute_source", +1),
-                                         alt("HDR.EYS", "proxy_concept", +1), alt("HD.HCI.EYRS", "proxy_concept", +1),
-                                         alt("SE.TER.CUAT.BA.ZS", "proxy_concept", +1)], "appendix", 162, [16]),
+                comp("quality", 0.50, PISA_MEAN(), "appendix_concept", 162, [29],
+                     note="Log-OLS residualized against ln(NGDPDPC)."),
+                comp("attainment", 0.50, [alt("BAR.SCHL.25UP", "exact", +1), alt("HDR.MYS", "substitute_source", +1),
+                                          alt("HDR.EYS", "proxy_concept", +1), alt("HD.HCI.EYRS", "proxy_concept", +1),
+                                          alt("SE.TER.CUAT.BA.ZS", "proxy_concept", +1)], "appendix", 162, [16],
+                     note="OLS residualized against ln(NGDPDPC)."),
             ]},
             "labor_productivity_cost_adj": {"weight": 0.25, "provenance": "heuristic", "components": [
-                comp("cost_proxy", 1/2, GDP_PC_COST(), "appendix_concept", 165, ["WAGE"]),
-                comp("output_per_worker", 1/2, [alt("PWT.RGDPO_PER_WORKER", "exact", +1), alt("SL.GDP.PCAP.EM.KD", "substitute_source", +1)], "appendix", 165, [48]),
+                comp("output_per_worker", 1.00, [alt("PWT.RGDPO_PER_WORKER", "exact", +1), alt("SL.GDP.PCAP.EM.KD", "substitute_source", +1)], "appendix", 165, [48],
+                     note="Log-OLS residualized against ln(NGDPDPC)."),
             ]},
             "working_hard": {"weight": 0.25, "provenance": "appendix", "components": [
                 comp("avg_hours", 2/3, HOURS_WORKED_WEEKLY(), "appendix", 158, [28]),
@@ -2894,93 +8223,38 @@ RAY_DALIO_GAUGE_TREES = {
                 comp("surveys_irregular_payments", 1/6, [alt("VDEM.v2excrptps", "exact", +1), alt("VDEM.v2x_execorr", "proxy_concept", -1)], "appendix_concept", 171, [46, "W12"]),
                 comp("surveys_favoritism", 1/6, [alt("VDEM.v2clrspct", "exact", +1), alt("GE.EST", "proxy_concept", +1)], "appendix_concept", 171, [51, "W13"]),
             ]},
-            "bureaucracy": {"weight": 1/6, "provenance": "appendix", "components": [
-                comp("starting_business", 1/3, [alt("IC.REG.DFRN.PC.DFRN", "exact", +1)], "appendix", 173, [55]),
-                comp("construction_permits", 1/3, [alt("IC.CNST.PRMT.DFRN.DB1619", "exact", +1), alt("IC.CNST.PRMT.DFRN.DB0615", "substitute_source", +1)], "appendix", 173, [12]),
-                comp("regulation_burden", 1/3, [alt("RQ.EST", "proxy_concept", +1)], "appendix_concept", 173, ["W14"],
-                     note="WEF burden-of-regulation survey is proprietary; WGI regulatory quality stands in."),
-            ]},
-            "rule_of_law": {"weight": 1/6, "provenance": "appendix", "components": [
-                comp("legal_frameworks_efficiency", 1/4, [alt("VDEM.v2cltrnslw", "exact", +1), alt("VDEM.v2x_jucon", "proxy_concept", +1)], "appendix", 175, [61, "W15"]),
-                comp("property_rights", 1/4, [alt("VDEM.v2xcl_prpty", "proxy_concept", +1), alt("RL.EST", "proxy_concept", +1)], "appendix_concept", 175, ["W16"]),
-                comp("protecting_investors", 1/4, [alt("PROT.MINOR.INV.DFRN.DB1519", "exact", +1), alt("PROT.MINOR.INV.DFRN.DB0614", "substitute_source", +1)], "appendix", 175, [44]),
-                comp("enforcing_contracts", 1/4, [alt("ENF.CONT.COEN.DB1719.DFRN", "exact", +1), alt("ENF.CONT.COEN.DB0415.DFRN", "substitute_source", +1)], "appendix", 175, [19]),
-            ]},
+            "bureaucracy": {"weight": 1/6, "provenance": "appendix", "components": norm([
+                comp("regulation_burden", 1.0, [alt("RQ.EST", "proxy_concept", +1)], "appendix_concept", 173, ["W14"]),
+                comp("govt_effectiveness", 1.0, [alt("GE.EST", "proxy_concept", +1)], "appendix_concept", 173, [12, 55, "W14"]),
+                *_bready_bureaucracy,
+            ])},
+            "rule_of_law": {"weight": 1/6, "provenance": "appendix", "components": norm([
+                comp("legal_frameworks_efficiency", 1.0, [alt("VDEM.v2cltrnslw", "exact", +1), alt("VDEM.v2x_jucon", "proxy_concept", +1)], "appendix", 175, [61, "W15"]),
+                comp("property_rights", 1.0, [alt("VDEM.v2xcl_prpty", "proxy_concept", +1), alt("RL.EST", "proxy_concept", +1)], "appendix_concept", 175, ["W16"]),
+                comp("rule_of_law_wgi", 1.0, [alt("RL.EST", "proxy_concept", +1)], "appendix_concept", 175, [19, 44, "W16"]),
+                *_bready_rol,
+            ])},
             "savoring_life_vs_achieving": {"weight": 1/6, "provenance": "appendix", "components": [
-                comp("observed_outcomes", 0.5, HOURS_WORKED_WEEKLY(), "appendix", 177, [28]),
-                comp("expressed_values_responsibilities", 0.5/7, [gap("WVS.CHILDREN_RESPONSIBILITY", +1, "MANUAL_DOWNLOAD")], "appendix", 177, ["WVS"],
-                     note="World Values Survey Wave 7 requires registration/download: https://www.worldvaluessurvey.org/WVSContents.jsp"),
-                comp("expressed_values_growth", 0.5/7, [gap("WVS.GROWTH_IMPORTANT", +1, "MANUAL_DOWNLOAD")], "appendix", 177, ["WVS"],
-                     note="World Values Survey Wave 7 requires registration/download: https://www.worldvaluessurvey.org/WVSContents.jsp"),
-                comp("expressed_values_good_time", 0.5/7, [gap("WVS.GOOD_TIME_IMPORTANT", -1, "MANUAL_DOWNLOAD")], "appendix", 177, ["WVS"],
-                     note="World Values Survey Wave 7 requires registration/download: https://www.worldvaluessurvey.org/WVSContents.jsp"),
-                comp("expressed_values_success", 0.5/7, [gap("WVS.SUCCESS_IMPORTANT", +1, "MANUAL_DOWNLOAD")], "appendix", 177, ["WVS"],
-                     note="World Values Survey Wave 7 requires registration/download: https://www.worldvaluessurvey.org/WVSContents.jsp"),
-                comp("expressed_values_growth_env", 0.5/7, [gap("WVS.GROWTH_OVER_ENVIRONMENT", +1, "MANUAL_DOWNLOAD")], "appendix", 177, ["WVS"],
-                     note="World Values Survey Wave 7 requires registration/download: https://www.worldvaluessurvey.org/WVSContents.jsp"),
-                comp("expressed_values_competition", 0.5/7, [gap("WVS.COMPETITION_NOT_HARMFUL", +1, "MANUAL_DOWNLOAD")], "appendix", 177, ["WVS"],
-                     note="World Values Survey Wave 7 requires registration/download: https://www.worldvaluessurvey.org/WVSContents.jsp"),
-                comp("expressed_values_hard_work", 0.5/7, [gap("WVS.HARD_WORK_LEADS_TO_SUCCESS", +1, "MANUAL_DOWNLOAD")], "appendix", 177, ["WVS"],
-                     note="World Values Survey Wave 7 requires registration/download: https://www.worldvaluessurvey.org/WVSContents.jsp"),
+                comp("observed_outcomes", 1.00, HOURS_WORKED_WEEKLY(), "appendix", 177, [28]),
             ]},
-            "innovation": {"weight": 1/6, "provenance": "appendix", "components": [
-                comp("inputs_rd_spend", 0.125, [alt("GB.XPD.RSDV.GD.ZS", "substitute_source", +1)], "appendix", 179, [24]),
-                comp("inputs_researchers", 0.125, [alt("SP.POP.SCIE.RD.P6", "exact", +1)], "appendix", 179, ["W17"]),
-                comp("inputs_fear_failure", 0.125, [gap("GEM.FEAR_OF_FAILURE", -1, "MANUAL_DOWNLOAD")], "appendix", 179, ["GEM"],
-                     note="Global Entrepreneurship Monitor APS data requires manual download: https://www.gemconsortium.org/data"),
-                comp("inputs_entrepreneurship", 0.125, [gap("GEM.ENTREPRENEURSHIP_PREVALENCE", +1, "MANUAL_DOWNLOAD")], "appendix", 179, ["GEM"],
-                     note="Global Entrepreneurship Monitor APS data requires manual download: https://www.gemconsortium.org/data"),
-                comp("outputs_patents", 0.125, [alt("IP.PAT.RESD", "exact", +1)], "appendix", 179, [36, 40]),
-                comp("outputs_royalties", 0.125, [alt("BM.GSR.ROYL.CD", "exact", +1), alt("BX.GSR.ROYL.CD", "proxy_concept", +1)], "appendix", 179, [52]),
-                comp("outputs_new_businesses", 0.0625, [alt("IC.BUS.NREG", "substitute_source", +1)], "appendix", 179, [63]),
-                comp("outputs_pct_creating_businesses", 0.0625, [alt("IC.BUS.NDNS.ZS", "proxy_concept", +1)], "appendix", 179, [63]),
-                comp("outputs_major_websites", 0.0625, [probed_alt("WIPO.NEW_MAJOR_WEBSITES", +1, "MANUAL_DOWNLOAD")], "appendix", 179, [64],
-                     note=probe_note("WIPO.NEW_MAJOR_WEBSITES", "WIPO GII sub-indicator 7.3.4 requires manual download: https://www.wipo.int/global_innovation_index/")),
-                comp("outputs_trademarks", 0.0625, [alt("IP.TMK.RSCT", "exact", +1)], "appendix", 179, ["W18"]),
-            ]},
-            "self_sufficiency": {"weight": 1/6, "provenance": "appendix", "components": [
-                comp("hard_work_hours", 0.25, HOURS_WORKED_WEEKLY(), "appendix", 181, [28]),
-                comp("hard_work_lfpr", 1/12, [alt("SL.TLF.CACT.MA.ZS", "exact", +1)], "appendix", 181, [33]),
-                comp("hard_work_retire_age", 1/12, [probed_alt("OECD.EFFECTIVE_RETIREMENT_AGE", +1)], "appendix", 181, ["RETIRE"],
-                     note=probe_note("OECD.EFFECTIVE_RETIREMENT_AGE", "Probed OECD SDMX DSD_PAG@DF_PAG (ELMEA).")),
-                comp("hard_work_vacation", 1/12, [gap("VACATION.DAYS", -1, "NO_PUBLIC_ROUTE")], "appendix", 181, ["VACATION"],
-                     note="No unified cross-country statutory/actual vacation days API; fragmented ILO/OECD national tables (https://ilostat.ilo.org/)."),
-                comp("gov_support_transfers", 0.125, [alt("GC.XPN.TRFT.ZS", "exact", -1)], "appendix", 181, ["W19"]),
-                comp("gov_support_outlays", 0.125, [alt("GC.XPN.TOTL.GD.ZS", "exact", -1), alt("IMF.GGX_NGDP", "substitute_source", -1)], "appendix", 181, ["W20"]),
-                comp("rigidity_collective_bargaining", 1/12, [alt("ILO.COLLECTIVE_BARGAINING_COVERAGE", "exact", -1)], "appendix", 181, ["ILO_CB"]),
-                comp("rigidity_hiring_firing", 1/12, [alt("OECD.EPL", "exact", -1)], "appendix", 181, ["EPL"]),
-                comp("rigidity_min_wage", 1/12, [alt("OECD.MIN_WAGE_RATIO", "exact", -1)], "appendix", 181, ["ILO_MINW"]),
-            ]},
+            "innovation": {"weight": 1/6, "provenance": "appendix", "components": norm_group(0.50, _innov_inputs) + norm_group(0.50, _innov_outputs)},
+            "self_sufficiency": {"weight": 1/6, "provenance": "appendix", "components": norm(_self_suff_comps)},
         }},
     }},
     # ---------------------------------------------------------------- Indebtedness (p.133)
     "indebtedness_gauge": {"weight": 1.0, "provenance": "heuristic", "children": {
-        "debt_levels_and_flow": {"weight": 0.5, "provenance": "heuristic", "components": [
-            comp("gov_debt_gdp", 0.10, [alt("BIS.TC.G.PCT_GDP", "exact", -1), alt("IMF.GGXWDG_NGDP", "substitute_source", -1), alt("GC.DOD.TOTL.GD.ZS", "substitute_source", -1)], "appendix_concept", 133),
-            comp("private_debt_gdp", 0.10, [alt("BIS.TC.P.PCT_GDP", "exact", -1), alt("BIS.TC.N.PCT_GDP", "proxy_concept", -1), alt("FS.AST.PRVT.GD.ZS", "proxy_concept", -1)], "appendix_concept", 133),
-            comp("debt_growth_minus_income", 0.10, [alt("DERIVED.DEBT_GROWTH_MINUS_INCOME_GROWTH", "exact", -1)], "appendix_concept", 133),
-            comp("budget_balance", 0.10, [alt("IMF.GGXCNL_NGDP", "exact", +1), alt("GC.NLD.TOTL.GD.ZS", "substitute_source", +1)], "appendix_concept", 133),
-            comp("current_account", 0.10, [alt("IMF.BCA_NGDPD", "exact", +1), alt("BN.CAB.XOKA.GD.ZS", "substitute_source", +1)], "appendix_concept", 133),
-            comp("debt_service", 0.10, [alt("GC.XPN.INTP.RV.ZS", "exact", -1), alt("GC.XPN.INTP.ZS", "proxy_concept", -1)], "appendix_concept", 133),
-            comp("foreign_ccy_debt", 0.10, [alt("DT.DOD.DECT.GN.ZS", "proxy_concept", -1), alt("DT.TDS.DECT.EX.ZS", "proxy_concept", -1), probed_alt("DERIVED.QEDS_EXT_DEBT_PCT_GDP", -1)], "appendix_concept", 133),
-            comp("debt_rel_assets", 0.10, [alt("IMF.GGXWDN_NGDP", "proxy_concept", -1)], "appendix_concept", 133),
-            comp("credit_rating", 0.10, [gap("RATING.SOVEREIGN", +1, "PROPRIETARY")], "appendix_concept", 133, ["RATING"],
-                 note="Vendor data (S&P Global / Moody's / Fitch sovereign credit ratings)."),
-            comp("foreign_held_debt", 0.10, [gap("DEBT.FOREIGN_HELD_SHARE", -1, "NO_PUBLIC_ROUTE")], "appendix_concept", 133, ["DEBT_FOR"],
-                 note="IMF Sovereign Debt Investor Base covers only static Excel releases (~48 countries); no unified global API."),
-        ]},
-        "monetary_policy": {"weight": 0.5, "provenance": "heuristic", "components": [
-            comp("policy_rate", 0.20, [alt("BIS.CBPOL.POLICY_RATE_END", "exact", -1), alt("BIS.CBPOL.POLICY_RATE_AVG", "substitute_source", -1), probed_alt("IMF.MFS_IR_POLICY_RATE", -1)], "appendix_concept", 141),
-            comp("real_interest_rate", 0.20, [alt("FR.INR.RINR", "exact", -1), probed_alt("DERIVED.MFS_REAL_RATE", -1)], "appendix_concept", 141),
-            comp("lending_rate", 0.20, [alt("FR.INR.LEND", "exact", -1), probed_alt("IMF.MFS_IR_LENDING_RATE", -1)], "appendix_concept", 141),
-            comp("money_growth", 0.20, [alt("FM.LBL.BMNY.ZG", "exact", +1)], "appendix_concept", 141),
-            comp("inflation", 0.20, [alt("IMF.PCPIPCH", "exact", +1), alt("FP.CPI.TOTL.ZG", "substitute_source", +1)], "appendix_concept", 141),
-        ]},
+        "debt_levels_and_flow": {"weight": 0.50, "provenance": "heuristic", "components": norm(_debt_comps)},
+        "monetary_policy": {"weight": 0.50, "provenance": "heuristic", "components": norm(_monetary_comps)},
     }},
-    # ---------------------------------------------------------------- Productivity/Output Growth (p.143)
+    # ---------------------------------------------------------------- Future Growth (p.143 & p.148)
     "future_growth": {"weight": 1.0, "provenance": "appendix", "children": {
-        "productivity_impact": {"weight": 0.65, "provenance": "appendix", "reference": "@productivity_gauge"},
-        "indebtedness_impact": {"weight": 0.35, "provenance": "appendix", "reference": "@indebtedness_gauge"},
+        "working_age_growth": {"weight": 0.25, "provenance": "appendix", "components": [
+            comp("working_age_pop_10y_fwd_growth", 1.0, [alt("DERIVED.WORKING_AGE_GROWTH_FWD10", "exact", +1)], "appendix", 148, ["W21"]),
+        ]},
+        "growth_per_worker": {"weight": 0.75, "provenance": "appendix", "children": {
+            "productivity_impact": {"weight": 0.65, "provenance": "appendix", "reference": "@productivity_gauge"},
+            "indebtedness_impact": {"weight": 0.35, "provenance": "appendix", "reference": "@indebtedness_gauge"},
+        }},
     }},
     # ---------------------------------------------------------------- Empire Score (p.135)
     "strength_determinants": {"weight": 1.0, "provenance": "heuristic", "children": {
@@ -2996,45 +8270,24 @@ RAY_DALIO_GAUGE_TREES = {
             comp("fx_turnover", 0, [alt("BIS.FX_TURNOVER_VALUE", "exact", +1)], "appendix", 132, [38], kind="size"),
             comp("market_cap_gdp", 0, [alt("CM.MKT.LCAP.GD.ZS", "exact", +1)], "appendix_concept", 132, kind="intensity"),
             comp("turnover_ratio", 0, [alt("CM.MKT.TRNR", "exact", +1)], "appendix_concept", 132, kind="intensity"),
-            comp("gfci_score", 0, [gap("GFCI.SCORE", +1, "NO_PUBLIC_ROUTE")], "appendix_concept", 132, ["GFCI"], kind="intensity",
-                 note="Z/Yen Global Financial Centres Index is published as PDF/web reports only (https://www.longfinance.net/)."),
         ])},
-        "reserve_currency": {"weight": ew("reserve_currency"), "provenance": "heuristic", "components": [
-            comp("cofer_share", 1/3, [alt("IMF.COFER_SHARE", "exact", +1)], "appendix_concept", 133, ["COFER"]),
-            comp("fx_share", 1/3, [alt("BIS.FX_TURNOVER_SHARE", "exact", +1)], "appendix_concept", 133, ["BIS_FX"]),
-            comp("intl_debt_ccy_share", 1/3, [alt("BIS.INTL_DEBT_CCY_SHARE", "exact", +1)], "appendix_concept", 133, ["BIS_FX"]),
-        ]},
+        "reserve_currency": {"weight": ew("reserve_currency"), "provenance": "heuristic", "size_share": 1.0, "components": kinded(1.0, [
+            comp("cofer_share", 0, [alt("IMF.COFER_SHARE", "exact", +1)], "appendix_concept", 133, ["COFER"], kind="size"),
+            comp("fx_share", 0, [alt("BIS.FX_TURNOVER_SHARE", "exact", +1)], "appendix_concept", 133, ["BIS_FX"], kind="size"),
+            comp("intl_debt_ccy_share", 0, [alt("BIS.INTL_DEBT_CCY_SHARE", "exact", +1)], "appendix_concept", 133, ["BIS_FX"], kind="size"),
+            comp("cofer_share_gdp", 0, [alt("DERIVED.RES_COFER_PCT_GDP", "exact", +1)], "appendix_concept", 135, ["COFER"], kind="intensity"),
+            comp("fx_share_gdp", 0, [alt("DERIVED.RES_FX_PCT_GDP", "exact", +1)], "appendix_concept", 135, ["BIS_FX"], kind="intensity"),
+            comp("intl_debt_ccy_share_gdp", 0, [alt("DERIVED.RES_DEBT_PCT_GDP", "exact", +1)], "appendix_concept", 135, ["BIS_FX"], kind="intensity"),
+        ])},
         "military": {"weight": ew("military"), "provenance": "heuristic", "size_share": 0.75, "components": kinded(0.75, [
             comp("mil_spend_usd", 0, [alt("MS.MIL.XPND.CD", "exact", +1)], "appendix_concept", 132, kind="size"),
-            comp("mil_personnel", 0, [alt("MS.MIL.TOTL.P1", "exact", +1)], "appendix_concept", 132, kind="size"),
             comp("nuclear_stockpile", 0, [alt("FAS.NUCLEAR_STOCKPILE", "exact", +1)], "appendix", 132, [35], kind="size"),
             comp("mil_spend_pc", 0, [alt("DERIVED.PER_CAPITA.MS.MIL.XPND.CD", "exact", +1)], "appendix_concept", 135, kind="intensity"),
-            comp("mil_personnel_pc", 0, [alt("DERIVED.PER_CAPITA.MS.MIL.TOTL.P1", "exact", +1)], "appendix_concept", 135, kind="intensity"),
-            # M-2: GFP.POWERINDEX -> OWNER_SKIP
-            comp("power_index", 0, [gap("GFP.POWERINDEX", +1, "OWNER_SKIP")], "appendix_concept", 132, kind="intensity",
-                 note="Global Firepower Index skipped per owner decision (https://www.globalfirepower.com/; static annual snapshot)."),
         ])},
-        "innovation_and_technology": {"weight": ew("innovation_and_technology"), "provenance": "heuristic", "size_share": 0.50, "components": kinded(0.50, [
-            comp("patents_count", 0, [alt("IP.PAT.RESD", "exact", +1)], "appendix", 132, [36, 40], kind="size"),
-            comp("rd_spend_usd", 0, [alt("DERIVED.ABS.RD_SPEND_USD", "exact", +1)], "appendix", 132, [24], kind="size"),
-            comp("researchers_total", 0, [alt("DERIVED.ABS.RESEARCHERS", "exact", +1)], "appendix_concept", 132, kind="size"),
-            comp("royalties_received", 0, [alt("BX.GSR.ROYL.CD", "proxy_concept", +1)], "appendix", 132, [52], kind="size"),
-            comp("vc_funding", 0, [gap("VC.TOTAL_FUNDING", +1, "PROPRIETARY")], "appendix_concept", 132, ["VC"], kind="size",
-                 note="Vendor data (Dow Jones VentureSource / PitchBook / Crunchbase)."),
-            comp("cset_ai", 0, [gap("CSET.AI_OUTPUT", +1, "OWNER_SKIP")], "appendix", 132, [4], kind="size",
-                 note="CSET Country Activity Tracker (https://cat.eto.tech/) skipped per owner decision."),
-            comp("rd_spend_gdp", 0, [alt("GB.XPD.RSDV.GD.ZS", "exact", +1)], "appendix", 132, [24], kind="intensity"),
-            comp("researchers_per_capita", 0, [alt("SP.POP.SCIE.RD.P6", "exact", +1)], "appendix_concept", 132, kind="intensity"),
-            comp("patents_per_capita", 0, [alt("DERIVED.PER_CAPITA.IP.PAT.RESD", "exact", +1)], "appendix", 135, [36, 40], kind="intensity"),
-            comp("wipo_gii", 0, [probed_alt("WIPO.GII_SCORE", +1)], "appendix_concept", 132, ["WIPO_GII"], kind="intensity",
-                 note=probe_note("WIPO.GII_SCORE", "Probed WIPO GII annual TIND workbooks (https://www.wipo.int/global_innovation_index/).")),
-            comp("bloomberg_innovation", 0, [gap("BLOOMBERG.INNOVATION_INDEX", +1, "PROPRIETARY")], "appendix", 132, [6], kind="intensity",
-                 note="Vendor data (Bloomberg Innovation Index; Bloomberg Terminal)."),
-        ])},
-        "trade": {"weight": ew("trade"), "provenance": "heuristic", "size_share": 0.75, "components": kinded(0.75, [
+        "innovation_and_technology": {"weight": ew("innovation_and_technology"), "provenance": "heuristic", "size_share": 0.50, "components": kinded(0.50, _innov_tech_comps)},
+        "trade": {"weight": ew("trade"), "provenance": "heuristic", "size_share": 1.0, "components": kinded(1.0, [
             comp("exports_usd", 0, [alt("BX.GSR.GNFS.CD", "exact", +1), alt("NE.EXP.GNFS.CD", "substitute_source", +1)], "appendix_concept", 132, kind="size"),
             comp("merch_exports_usd", 0, [alt("TX.VAL.MRCH.CD.WT", "exact", +1)], "appendix_concept", 132, kind="size"),
-            # M-2: add DERIVED.PER_CAPITA.NE.EXP.GNFS.CD as substitute_source
             comp("exports_pc", 0, [alt("DERIVED.PER_CAPITA.BX.GSR.GNFS.CD", "exact", +1),
                                     alt("DERIVED.PER_CAPITA.NE.EXP.GNFS.CD", "substitute_source", +1)], "appendix_concept", 135, kind="intensity"),
         ])},
@@ -3053,56 +8306,18 @@ RAY_DALIO_GAUGE_TREES = {
         "competitiveness": {"weight": ew("competitiveness"), "provenance": "appendix", "reference": "@productivity_gauge.what_you_pay_vs_what_you_get"},
     }},
     # ---------------------------------------------------------------- Infrastructure & Investment (p.132)
-    "infrastructure_and_investment": {"weight": 1.0, "provenance": "heuristic", "size_share": 0.50, "components": kinded(0.50, [
-        comp("gross_capital_formation_usd", 0, [alt("NE.GDI.FTOT.CD", "exact", +1), alt("NE.GDI.TOTL.CD", "proxy_concept", +1)], "appendix_concept", 132, kind="size"),
-        comp("electricity_gen", 0, [alt("OWID.ELECTRICITY_GEN_TWH", "exact", +1), alt("EIA.ELECTRICITY.GENERATION.BKWH", "substitute_source", +1)], "appendix_source", 183, [17], kind="size"),
-        comp("air_passengers", 0, [alt("IS.AIR.PSGR", "exact", +1)], "appendix_source", 183, [25], kind="size"),
-        comp("air_freight", 0, [alt("IS.AIR.GOOD.MT.K1", "exact", +1)], "appendix_source", 183, [25], kind="size"),
-        comp("rail_lines", 0, [alt("IS.RRS.TOTL.KM", "exact", +1)], "appendix_source", 184, [47], kind="size"),
-        comp("rail_freight", 0, [alt("IS.RRS.GOOD.MT.K6", "exact", +1)], "appendix_source", 184, [47], kind="size"),
-        comp("investment_pct_gdp", 0, [alt("NE.GDI.FTOT.ZS", "exact", +1), alt("IMF.NID_NGDP", "proxy_concept", +1)], "appendix_concept", 132, kind="intensity"),
-        comp("savings_pct_gdp", 0, [alt("NY.GNS.ICTR.ZS", "exact", +1), alt("IMF.NGSD_NGDP", "substitute_source", +1)], "appendix_concept", 132, kind="intensity"),
-        comp("logistics_perf", 0, [alt("LP.LPI.OVRL.XQ", "exact", +1)], "appendix_concept", 132, kind="intensity"),
-        comp("infra_quality", 0, [gap("INFRA.QUALITY_INDEX", +1, "PROPRIETARY")], "appendix_concept", 132, ["INFRA"], kind="intensity",
-             note="Vendor data (World Economic Forum Global Competitiveness Index infrastructure pillar)."),
-        comp("port_connectivity", 0, [alt("IS.SHP.GCNW.XQ", "proxy_concept", +1), alt("UNCTAD.LSCI", "substitute_source", +1)], "appendix_source", 184, [54], kind="intensity"),
-        comp("internet_users", 0, [alt("IT.NET.USER.ZS", "exact", +1)], "appendix_source", 184, [32], kind="intensity"),
-    ])},
+    "infrastructure_and_investment": {"weight": 1.0, "provenance": "heuristic", "size_share": 0.50, "components": kinded(0.50, _infra_comps)},
     # ---------------------------------------------------------------- Resource Allocation Efficiency (p.133)
-    "resource_allocation_efficiency": {"weight": 1.0, "provenance": "heuristic", "components": [
-        comp("unemployment_rate", 0.20, [alt("SL.UEM.TOTL.ZS", "exact", -1), alt("IMF.LUR", "substitute_source", -1)], "appendix_concept", 133),
-        comp("longterm_unemp_share", 0.20, [alt("OECD.UNEMP_LONGTERM_SHARE", "exact", -1)], "appendix_concept", 133),
-        comp("debt_growth_minus_income", 0.20, [alt("DERIVED.DEBT_GROWTH_MINUS_INCOME_GROWTH", "exact", -1)], "appendix_concept", 133),
-        comp("ease_getting_loans", 0.20, [alt("IC.CRED.ACC.LGL.RGHT.012.XD.DB1519.DFRN", "proxy_concept", +1)], "appendix_concept", 133),
-        comp("labor_rigidity_epl", 0.20, [alt("OECD.EPL", "exact", -1)], "appendix_concept", 133, ["EPL"]),
-    ]},
-    # ---------------------------------------------------------------- Geology (p.133)
-    "geology": {"weight": 1.0, "provenance": "heuristic", "size_share": 0.50, "components": kinded(0.50, [
-        comp("land_area", 0, [alt("AG.LND.TOTL.K2", "exact", +1)], "appendix_concept", 133, kind="size"),
-        comp("energy_production", 0, [alt("EIA.ENERGY.PRODUCTION_QBTU", "exact", +1)], "appendix", 133, [18], kind="size"),
-        comp("food_production", 0, [alt("AG.PRD.CREL.MT", "exact", +1)], "appendix_concept", 133, kind="size"),
-        comp("metals_production", 0, [gap("USGS.METALS_PRODUCTION", +1, "NO_PUBLIC_ROUTE")], "appendix", 133, [34], kind="size",
-             note="USGS Mineral Commodity Summaries published as per-commodity PDFs/CSVs without unified ISO3 totals (https://www.usgs.gov/centers/national-minerals-information-center)."),
-        comp("freshwater_resources", 0, [alt("ER.H2O.INTR.K3", "exact", +1)], "appendix", 133, [50], kind="size"),
-        comp("natural_resource_rents", 0, [alt("NY.GDP.TOTL.RT.ZS", "exact", +1)], "appendix_concept", 133, kind="intensity"),
-        comp("energy_self_suff", 0, [alt("EIA.ENERGY.SELF_SUFF", "exact", +1), alt("EG.IMP.CONS.ZS", "proxy_concept", -1)], "appendix_concept", 133, [18], kind="intensity"),
-        comp("net_exports_fuel", 0, [alt("DERIVED.NET_EXPORTS_FUEL_PCT_GDP", "exact", +1)], "appendix_concept", 133, kind="intensity"),
-        comp("net_exports_agri", 0, [alt("DERIVED.NET_EXPORTS_AGRI_PCT_GDP", "exact", +1)], "appendix_concept", 133, kind="intensity"),
-        comp("net_exports_food", 0, [alt("DERIVED.NET_EXPORTS_FOOD_PCT_GDP", "exact", +1)], "appendix_concept", 133, kind="intensity"),
-        comp("net_exports_metals", 0, [alt("DERIVED.NET_EXPORTS_MMTL_PCT_GDP", "exact", +1)], "appendix_concept", 133, kind="intensity"),
+    "resource_allocation_efficiency": {"weight": 1.0, "provenance": "heuristic", "components": norm([
+        comp("unemployment_rate", 0.25, [alt("SL.UEM.TOTL.ZS", "exact", -1), alt("IMF.LUR", "substitute_source", -1)], "appendix_concept", 133),
+        comp("longterm_unemp_share", 0.25, [alt("OECD.UNEMP_LONGTERM_SHARE", "exact", -1)], "appendix_concept", 133),
+        comp("debt_growth_minus_income", 0.25, [alt("DERIVED.DEBT_GROWTH_MINUS_INCOME_GROWTH", "exact", -1)], "appendix_concept", 133),
+        comp("labor_rigidity_epl", 0.25, [alt("OECD.EPL", "exact", -1)], "appendix_concept", 133, ["EPL"]),
     ])},
+    # ---------------------------------------------------------------- Geology (p.133)
+    "geology": {"weight": 1.0, "provenance": "heuristic", "size_share": 0.50, "components": kinded(0.50, _geology_comps)},
     # ---------------------------------------------------------------- Character / Civility / Determination (p.133)
-    "character_determination_civility": {"weight": 1.0, "provenance": "heuristic", "components": [
-        comp("hours_worked", 1/6, HOURS_WORKED_WEEKLY(), "appendix", 133, [28]),
-        comp("male_lfpr", 1/6, [alt("SL.TLF.CACT.MA.ZS", "exact", +1)], "appendix", 133, [33]),
-        comp("gov_transfers", 1/6, [alt("GC.XPN.TRFT.ZS", "exact", -1)], "appendix", 133),
-        comp("effective_retirement_age", 1/6, [probed_alt("OECD.EFFECTIVE_RETIREMENT_AGE", +1)], "appendix", 133, ["RETIRE"],
-             note=probe_note("OECD.EFFECTIVE_RETIREMENT_AGE", "Probed OECD SDMX DSD_PAG@DF_PAG (ELMEA).")),
-        comp("hard_work_success_survey", 1/6, [gap("WVS.HARD_WORK_LEADS_TO_SUCCESS", +1, "MANUAL_DOWNLOAD")], "appendix", 133, ["WVS"],
-             note="World Values Survey Wave 7 requires registration/download: https://www.worldvaluessurvey.org/WVSContents.jsp"),
-        comp("success_important_survey", 1/6, [gap("WVS.SUCCESS_IMPORTANT", +1, "MANUAL_DOWNLOAD")], "appendix", 133, ["WVS"],
-             note="World Values Survey Wave 7 requires registration/download: https://www.worldvaluessurvey.org/WVSContents.jsp"),
-    ]},
+    "character_determination_civility": {"weight": 1.0, "provenance": "heuristic", "components": norm(_char_comps)},
     # ---------------------------------------------------------------- Rule of Law / Governance (p.133)
     "governance_rule_of_law": {"weight": 1.0, "provenance": "heuristic", "components": [
         comp("rule_of_law_wgi", 0.25, [alt("RL.EST", "substitute_source", +1)], "appendix_concept", 133),
@@ -3114,23 +8329,15 @@ RAY_DALIO_GAUGE_TREES = {
     "acts_of_nature": {"weight": 1.0, "provenance": "heuristic", "components": [
         comp("climate_vulnerability", 1/3, [alt("NDGAIN.VULNERABILITY", "proxy_concept", -1)], "appendix", 133, [9]),
         comp("disaster_readiness", 1/3, [alt("NDGAIN.READINESS", "substitute_source", +1)], "appendix", 133, [9]),
-        comp("covid_excess_mortality", 1/3, [alt("COVID.EXCESS_MORTALITY_PSCORE", "substitute_source", -1)], "appendix", 133, ["COVID"]),
+        comp("disaster_mortality_5y", 1/3, [alt("DERIVED.EMDAT_DISASTER_MORT_5Y_PC", "exact", -1)], "appendix", 133, ["EMDAT"]),
     ]},
-    # ---------------------------------------------------------------- Internal Conflict (p.132-133; M-2 split into 4 x 1/24)
+    # ---------------------------------------------------------------- Internal Conflict (p.132-133)
     "internal_conflict": {"weight": 1.0, "provenance": "heuristic", "components": [
-        comp("protests_vdem", 1/6, [alt("VDEM.v2cagenmob", "proxy_concept", -1), alt("VDEM.v2cademmob", "proxy_concept", -1)], "appendix_concept", 133),
-        comp("physical_violence_vdem", 1/6, [alt("VDEM.v2x_clphy", "proxy_concept", +1)], "appendix_concept", 133),
-        comp("internal_conflict_deaths", 1/6, [alt("UCDP.INTERNAL_CONFLICT_DEATHS", "substitute_source", -1)], "appendix", 133, [31]),
-        comp("strikes_days_lost", 1/6, [alt("ILO.STRIKES_DAYS_NOT_WORKED", "exact", -1)], "appendix", 133, [13]),
-        comp("strikes_count", 1/6, [alt("ILO.STRIKES_COUNT", "exact", -1)], "appendix", 133, [60]),
-        comp("conflict_cline_center", 1/24, [gap("CLINE.CONFLICT_PER_CAPITA", -1, "MANUAL_DOWNLOAD")], "appendix", 133, [11],
-             note="Cline Center SPEED/Phoenix dataset requires registration/manual download (https://clinecenter.illinois.edu/data)."),
-        comp("conflict_gdelt_discontent", 1/24, [gap("GDELT.DISCONTENT_TERMS", -1, "HEAVY")], "appendix", 133, [14],
-             note="Google BigQuery gdelt-bq.gdeltv2 (>10 TB GKG/Events tables); multi-TB scan out of scope."),
-        comp("conflict_gdelt_govt_disapproval", 1/24, [gap("GDELT.GOVT_DISAPPROVAL", -1, "HEAVY")], "appendix", 133, [23],
-             note="Google BigQuery gdelt-bq.gdeltv2 (>10 TB GKG/Events tables); multi-TB scan out of scope."),
-        comp("conflict_gdelt_protests", 1/24, [gap("GDELT.PROTEST_INTENSITY", -1, "HEAVY")], "appendix", 133, [45],
-             note="Google BigQuery gdelt-bq.gdeltv2 (>10 TB GKG/Events tables); multi-TB scan out of scope."),
+        comp("protests_vdem", 0.20, [alt("VDEM.v2cagenmob", "proxy_concept", -1), alt("VDEM.v2cademmob", "proxy_concept", -1)], "appendix_concept", 133),
+        comp("physical_violence_vdem", 0.20, [alt("VDEM.v2x_clphy", "proxy_concept", +1)], "appendix_concept", 133),
+        comp("internal_conflict_deaths", 0.20, [alt("DERIVED.PER_CAPITA.UCDP_CONFLICT_DEATHS", "substitute_source", -1)], "appendix", 133, [31]),
+        comp("strikes_days_lost", 0.20, [alt("DERIVED.PER_CAPITA.ILO_STRIKES_DAYS", "exact", -1)], "appendix", 133, [13]),
+        comp("strikes_count", 0.20, [alt("DERIVED.PER_CAPITA.ILO_STRIKES_COUNT", "exact", -1)], "appendix", 133, [60]),
     ]},
     # ---------------------------------------------------------------- Gaps in Wealth, Opportunity & Values (p.133)
     "wealth_values_gap": {"weight": 1.0, "provenance": "heuristic", "components": [
@@ -3142,40 +8349,6 @@ RAY_DALIO_GAUGE_TREES = {
         comp("equal_distribution_resources", 1/7, [alt("VDEM.v2xeg_eqdr", "proxy_concept", +1)], "appendix_concept", 133),
         comp("polarization", 1/7, [alt("VDEM.v2cacamps", "proxy_concept", -1), alt("VDEM.v2smpolsoc", "proxy_concept", +1)], "appendix_concept", 133),
     ]},
-}
-
-APPENDIX_GAUGE_MAP = {
-    "Education": "strength_determinants/education",
-    "Innovation & Technology": "strength_determinants/innovation_and_technology",
-    "Cost Competitiveness": "strength_determinants/competitiveness",
-    "Infrastructure & Investment": "infrastructure_and_investment",
-    "Economic Output": "strength_determinants/economic_output",
-    "Productivity/Output Growth": "future_growth",
-    "Trade": "strength_determinants/trade",
-    "Military Strength": "strength_determinants/military",
-    "Financial Markets and Financial Center": "strength_determinants/financial_center",
-    "Reserve Status": "strength_determinants/reserve_currency",
-    "Indebtedness": "indebtedness_gauge",
-    "Internal Conflict": "internal_conflict",
-    "Rule of Law/Governance": "governance_rule_of_law",
-    "Gaps in Wealth, Opportunity & Values": "wealth_values_gap",
-    "Geology": "geology",
-    "Character/Civility/Determination": "character_determination_civility",
-    "Resource Allocation Efficiency": "resource_allocation_efficiency",
-    "Acts of Nature": "acts_of_nature",
-    "External Conflict": None,
-    "Health Index": "health_index",
-    "Happiness Index": "happiness_index",
-}
-EXCLUDED_COMPONENTS = {
-    "external_order_cycle (whole tree)": "External Conflict is pairwise; descoped (OWNER_SKIP)",
-    "economic_financial_cycle, internal_order_cycle, additional_measures wrappers": "not Appendix gauges; children promoted to top-level trees",
-    "governance_rule_of_law: WGI government effectiveness, regulatory quality": "no Appendix counterpart (K-3)",
-    "internal_conflict: WGI political stability (PV.EST)": "no Appendix counterpart (K-3)",
-    "geology: OWID oil, gas, coal production": "uncited sources (K-3); EIA total energy production covers 'energy production'",
-    "economic_output: nominal GDP and nominal GDP per capita": "Appendix specifies GDP 'adjusted for price differences'",
-    "financial_center: domestic credit to private sector": "not cited as a financial-center measure",
-    "capital_stock_growth: perpetual-inventory alternative": "no builder and not cited",
 }
 
 def iter_leaves(tree_dict, path=(), eff_weight=1.0):
@@ -3215,39 +8388,544 @@ def check_tree_weights(tree_dict):
         walk(root, k)
     return out
 
-KINDED_LEAVES = [p for p, n, _ in iter_leaf_nodes(RAY_DALIO_GAUGE_TREES) if "size_share" in n]
-print(f"Tree: {len(RAY_DALIO_GAUGE_TREES)} top-level gauges, "
-      f"{sum(len(c) for _, c, _ in iter_leaves(RAY_DALIO_GAUGE_TREES) if isinstance(c, list))} components, "
-      f"{len(KINDED_LEAVES)} with a size/intensity split.")
-print("Weight sums that are not 1.0:", check_tree_weights(RAY_DALIO_GAUGE_TREES) or "none")
+# Exact retention for live tree + derived inputs + carried series (incl. IMF.NGDPDPC, NY.GDP.PCAP.CD)
+TREE_CODES = {a.code for _, comps, _ in iter_leaves(RAY_DALIO_GAUGE_TREES) if isinstance(comps, list) for c in comps for a in c["alts"]}
+KEEP_CODES = TREE_CODES | DERIVED_INPUTS | CARRIED_SERIES
+df_master = df_full[df_full["indicator_code"].isin(KEEP_CODES)].reset_index(drop=True)
+df_master.attrs["retained"] = True
+print(f"Retention: kept {df_master['indicator_code'].nunique()} series ({len(df_master):,} rows).")
 
-df_kinds = pd.DataFrame([
-    {"gauge_path": p, "component": c["name"], "kind": c["kind"], "weight": round(c["weight"], 4), "primary_code": c["alts"][0].code}
-    for p, n, _ in iter_leaf_nodes(RAY_DALIO_GAUGE_TREES) if "size_share" in n for c in n["components"]
-])
-display(df_kinds)
+# --- S-3: Deterministic Single-Series Resolve Step ---
+_TIER_RANK = {"exact": 0, "substitute_source": 1, "proxy_concept": 2}
+_screen_map = df_screen.set_index("indicator_code").to_dict("index")
+_res_rows = []
+
+def _gauge_name(lp):
+    p = lp.split("/")
+    return p[1] if p[0] == "strength_determinants" else p[0]
+
+def _resolve_node(node, path_parts):
+    lp = "/".join(path_parts)
+    if "reference" in node:
+        return copy.deepcopy(node)
+    if "components" in node:
+        surviving = []
+        for c in node["components"]:
+            ordered = sorted(enumerate(c["alts"]), key=lambda t: (_TIER_RANK.get(t[1].tier, 99), t[0]))
+            chosen = None
+            rejected = []
+            had_data_reasons = []
+            for _, a in ordered:
+                info = _screen_map.get(a.code)
+                if info is None:
+                    rejected.append(f"{a.code}:NO_ROWS")
+                    continue
+                if info["flagged"]:
+                    rejected.append(f"{a.code}:{info['screen_reason']}")
+                    had_data_reasons.append(info["screen_reason"])
+                    continue
+                chosen = a
+                break
+
+            if chosen is not None:
+                c_new = copy.deepcopy(c)
+                c_new["nominal_weight"] = c["weight"]
+                c_new["alts"] = [chosen]
+                surviving.append(c_new)
+                _res_rows.append({
+                    "gauge": _gauge_name(lp), "leaf_path": lp, "component": c["name"],
+                    "kind": c.get("kind", ""), "nominal_weight": c["weight"],
+                    "resolved_code": chosen.code, "resolved_tier": chosen.tier,
+                    "state": "live", "reason": "", "rejected": "; ".join(rejected),
+                })
+            else:
+                st, rsn = ("dropped", had_data_reasons[0]) if had_data_reasons else ("dead", "NO_ROWS")
+                _res_rows.append({
+                    "gauge": _gauge_name(lp), "leaf_path": lp, "component": c["name"],
+                    "kind": c.get("kind", ""), "nominal_weight": c["weight"],
+                    "resolved_code": "", "resolved_tier": "",
+                    "state": st, "reason": rsn, "rejected": "; ".join(rejected),
+                })
+
+        if not surviving:
+            return None
+        tot_w = sum(c["weight"] for c in surviving)
+        if tot_w > 0:
+            for c in surviving:
+                c["weight"] = c["weight"] / tot_w
+        it_surv = [c for c in surviving if "quality_weight" in c]
+        tot_qw = sum(c["quality_weight"] for c in it_surv)
+        if tot_qw > 0:
+            for c in it_surv:
+                c["quality_weight"] = c["quality_weight"] / tot_qw
+        out_node = copy.deepcopy(node)
+        out_node["components"] = surviving
+        return out_node
+
+    if "children" in node:
+        res_children = {}
+        for ch_k, ch_v in node["children"].items():
+            rc = _resolve_node(ch_v, path_parts + (ch_k,))
+            if rc is not None:
+                res_children[ch_k] = rc
+        if not res_children:
+            return None
+        tot_cw = sum(ch.get("weight", 1.0) for ch in res_children.values())
+        for ch in res_children.values():
+            ch["weight"] = ch.get("weight", 1.0) / tot_cw
+        out_node = copy.deepcopy(node)
+        out_node["children"] = res_children
+        return out_node
+    return None
+
+trees_resolved = {}
+for t_name, t_node in RAY_DALIO_GAUGE_TREES.items():
+    rn = _resolve_node(t_node, (t_name,))
+    trees_resolved[t_name] = rn if rn is not None else {
+        "weight": t_node.get("weight", 1.0), "provenance": t_node.get("provenance", "heuristic"), "components": [],
+    }
+
+df_resolution = pd.DataFrame(_res_rows)
+print("Weight sums != 1.0:", check_tree_weights(RAY_DALIO_GAUGE_TREES) or "none")
+print("S-3 Resolution state counts:", df_resolution["state"].value_counts().to_dict())
 ```
 
-    Tree: 14 top-level gauges, 179 components, 8 with a size/intensity split.
-    Weight sums that are not 1.0: none
+    Retention: kept 214 series (1,512,539 rows).
+    Weight sums != 1.0: none
+    S-3 Resolution state counts: {'live': 140}
 
-``` csv
-,gauge_path,component,kind,weight,primary_code
-0,strength_determinants/economic_output,gdp_ppp,size,0.7500,IMF.PPPGDP
-1,strength_determinants/economic_output,gdp_pc_ppp,intensity,0.2500,IMF.PPPPC
-2,strength_determinants/financial_center,market_cap,size,0.1000,CM.MKT.LCAP.CD
-3,strength_determinants/financial_center,traded_value,size,0.1000,CM.MKT.TRAD.CD
-4,strength_determinants/financial_center,intl_debt_sec,size,0.1000,BIS.DEBT_SEC.OUTSTANDING
-...,...,...,...,...,...
-57,geology,energy_self_suff,intensity,0.0833,EIA.ENERGY.SELF_SUFF
-58,geology,net_exports_fuel,intensity,0.0833,DERIVED.NET_EXPORTS_FUEL_PCT_GDP
-59,geology,net_exports_agri,intensity,0.0833,DERIVED.NET_EXPORTS_AGRI_PCT_GDP
-60,geology,net_exports_food,intensity,0.0833,DERIVED.NET_EXPORTS_FOOD_PCT_GDP
-61,geology,net_exports_metals,intensity,0.0833,DERIVED.NET_EXPORTS_MMTL_PCT_GDP
+
+
+```python
+# 6. [prep] Temporal Prep (3y Bound), Unconditional KNN, Income Residualization & 0-100 Scoring Engine
+def _stack_all(m):
+    try:
+        return m.stack(future_stack=True)
+    except TypeError:
+        return m.stack(dropna=False)
+
+def _resid_mode(leaf_path, comp_name):
+    if leaf_path == "productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj":
+        return "log_ols" if comp_name == "quality" else "ols"
+    if leaf_path == "productivity_gauge/what_you_pay_vs_what_you_get/labor_productivity_cost_adj":
+        return "log_ols"
+    if (
+        leaf_path.startswith("productivity_gauge/what_you_pay_vs_what_you_get/working_hard")
+        or leaf_path.startswith("productivity_gauge/what_you_pay_vs_what_you_get/investing")
+        or leaf_path.startswith("productivity_gauge/culture/")
+    ):
+        return "ols"
+    return "none"
+
+def residualize_against_income(mat, x_ln_gdp_pc, use_log_y=False, min_cross_section=MIN_CROSS_SECTION):
+    """Cross-sectional OLS residualization vs ln(NGDPDPC) with 1%/99% winsorized slope fit."""
+    out = pd.DataFrame(np.nan, index=mat.index, columns=mat.columns)
+    min_n = max(2, int(min_cross_section))
+    for y in mat.index:
+        valid = mat.loc[y].notna() & x_ln_gdp_pc.loc[y].notna()
+        if int(valid.sum()) < min_n:
+            continue
+        x = x_ln_gdp_pc.loc[y, valid].astype(float)
+        yv = mat.loc[y, valid].astype(float)
+        if use_log_y:
+            yv = np.log(yv.clip(lower=1e-6))
+        x_lo, x_hi = np.nanpercentile(x, [1.0, 99.0])
+        y_lo, y_hi = np.nanpercentile(yv, [1.0, 99.0])
+        xw = np.clip(x, x_lo, x_hi)
+        yw = np.clip(yv, y_lo, y_hi)
+        var_x = float(np.var(xw))
+        if var_x <= 1e-12:
+            continue
+        beta = float(np.cov(xw, yw, ddof=0)[0, 1] / var_x)
+        alpha = float(np.mean(yw) - beta * np.mean(xw))
+        out.loc[y, valid] = yv - (alpha + beta * x)
+    return out
+
+def run_gauge_engine(df, trees, year_floor=YEAR_FLOOR, target_end_year=TARGET_END_YEAR,
+                     min_cross_section=MIN_CROSS_SECTION, universe=None, write_outputs=True):
+    countries = list(UNIVERSE if universe is None else universe)
+    non_proj = df[
+        (~df["is_projection"].astype(bool)) & (df["year"] >= year_floor) & (df["year"] <= target_end_year)
+    ] if (not df.empty and "is_projection" in df.columns) else df
+    years = list(range(year_floor, int(target_end_year) + 1))
+
+    resolved_codes = {
+        a.code
+        for _, comps, _ in iter_leaves(trees)
+        if isinstance(comps, list)
+        for c in comps
+        for a in c.get("alts", [])[:1]
+    }
+    code_specs = defaultdict(set)
+    for lp, comps, _ in iter_leaves(trees):
+        if isinstance(comps, list):
+            for c in comps:
+                rmode = _resid_mode(lp, c["name"])
+                for a in c.get("alts", [])[:1]:
+                    code_specs[a.code].add((a.direction, rmode))
+
+    # 1. Deduplicated raw wide matrices + unified income proxy
+    pivot_codes = resolved_codes | {"IMF.NGDPDPC", "NY.GDP.PCAP.CD"}
+    wide = {}
+    if not non_proj.empty and "indicator_code" in non_proj.columns:
+        sub_df = non_proj[non_proj["indicator_code"].isin(pivot_codes)]
+        for code, g in sub_df.groupby("indicator_code"):
+            w = g.pivot_table(index="year", columns="country_code", values="value", aggfunc="first")
+            w = w.reindex(index=years, columns=countries)
+            excl = INELIGIBLE.get(code, set()) if "INELIGIBLE" in globals() else set()
+            if excl:
+                drop_cols = [c for c in w.columns if c in excl]
+                if drop_cols:
+                    w[drop_cols] = np.nan
+            wide[code] = w
+
+    empty_mat = pd.DataFrame(np.nan, index=years, columns=countries)
+    inc_imf = wide.get("IMF.NGDPDPC", empty_mat)
+    inc_wdi = wide.get("NY.GDP.PCAP.CD", empty_mat)
+    wide["_INCOME_PROXY"] = inc_imf.combine_first(inc_wdi)
+
+    # 2. Bounded internal linear interpolation (<=3y) & carry-forward (<=3y); capture was_observed
+    was_observed = {}
+    for code, w in list(wide.items()):
+        w_b = w.interpolate(method="linear", axis=0, limit=3, limit_area="inside").ffill(limit=3)
+        excl = INELIGIBLE.get(code, set()) if "INELIGIBLE" in globals() else set()
+        if excl:
+            drop_cols = [c for c in w_b.columns if c in excl]
+            if drop_cols:
+                w_b[drop_cols] = np.nan
+        wide[code] = w_b
+        was_observed[code] = w_b.notna()
+
+    wide["_INCOME_PROXY"] = wide["_INCOME_PROXY"].combine_first(
+        wide.get("IMF.NGDPDPC", empty_mat).combine_first(wide.get("NY.GDP.PCAP.CD", empty_mat))
+    )
+    was_observed["_INCOME_PROXY"] = wide["_INCOME_PROXY"].notna()
+
+    # 3. Unconditional cross-sectional KNN imputation per year
+    min_n = max(2, int(min_cross_section))
+    knn_cols = sorted(resolved_codes) + ["_INCOME_PROXY"]
+    for y in years:
+        elig_cols = [c for c in knn_cols if c in wide and int(wide[c].loc[y].notna().sum()) >= min_n]
+        if not elig_cols:
+            continue
+        X_raw = pd.DataFrame({c: wide[c].loc[y] for c in elig_cols}, index=countries)
+        if int(X_raw.notna().any(axis=1).sum()) < min_n:
+            continue
+
+        Z = pd.DataFrame(np.nan, index=countries, columns=elig_cols)
+        meta_tf = {}
+        for c in elig_cols:
+            vals = X_raw[c].dropna()
+            orig_min, orig_max = float(vals.min()), float(vals.max())
+            sk = vals.skew()
+            is_skew = (orig_min >= 0.0) and pd.notna(sk) and (float(sk) > 2.0)
+            work = np.log1p(X_raw[c]) if is_skew else X_raw[c].copy()
+            mu = float(work.mean())
+            sd = float(work.std(ddof=0))
+            if pd.isna(sd) or sd <= 1e-12:
+                sd = 1.0
+            Z[c] = (work - mu) / sd
+            meta_tf[c] = (is_skew, mu, sd, orig_min, orig_max)
+
+        n_nb = min(5, max(1, len(countries) - 1))
+        Z_imp = KNNImputer(n_neighbors=n_nb, weights="distance").fit_transform(Z.values)
+        for j, c in enumerate(elig_cols):
+            is_skew, mu, sd, orig_min, orig_max = meta_tf[c]
+            v_hat = Z_imp[:, j] * sd + mu
+            if is_skew:
+                v_hat = np.expm1(v_hat)
+            v_hat = np.clip(v_hat, orig_min, orig_max)
+            na_mask = wide[c].loc[y].isna()
+            if na_mask.any():
+                wide[c].loc[y, na_mask] = v_hat[na_mask.values]
+
+    # 4. Mandatory post-KNN INELIGIBLE re-mask
+    for code, w in wide.items():
+        excl = INELIGIBLE.get(code, set()) if "INELIGIBLE" in globals() else set()
+        if excl:
+            drop_cols = [c for c in w.columns if c in excl]
+            if drop_cols:
+                w[drop_cols] = np.nan
+
+    # 5. Income residualization & 0-100 cross-sectional ranking
+    x_ln_gdp_pc = np.log(wide["_INCOME_PROXY"].clip(lower=1e-6))
+    ranked_mats = {}
+    rank_support_rows = []
+    for code in sorted(resolved_codes):
+        w = wide.get(code, empty_mat)
+        obs_cnts = was_observed.get(code, empty_mat.notna()).sum(axis=1)
+        post_cnts = w.count(axis=1)
+        for y in years:
+            n_post = int(post_cnts.get(y, 0))
+            rank_support_rows.append({
+                "indicator_code": code,
+                "year": y,
+                "n_observed": int(obs_cnts.get(y, 0)),
+                "n_ranked": n_post if n_post >= min_n else 0,
+            })
+
+        specs = code_specs.get(code, set())
+        prep_cache = {}
+        for _, rmode in specs:
+            if rmode not in prep_cache:
+                if rmode == "none":
+                    prep_cache[rmode] = w
+                elif rmode == "ols":
+                    prep_cache[rmode] = residualize_against_income(w, x_ln_gdp_pc, use_log_y=False, min_cross_section=min_n)
+                elif rmode == "log_ols":
+                    prep_cache[rmode] = residualize_against_income(w, x_ln_gdp_pc, use_log_y=True, min_cross_section=min_n)
+
+        for d, rmode in specs:
+            directed = prep_cache[rmode] * d
+            r_df = empty_mat.copy()
+            for y in years:
+                row = directed.loc[y].dropna()
+                n = len(row)
+                if n >= min_n:
+                    rk = row.rank(method="average", ascending=True)
+                    r_df.loc[y, rk.index] = (rk - 1.0) / (n - 1.0) * 100.0
+            ranked_mats[(code, d, rmode)] = r_df
+
+    df_rank_support = pd.DataFrame(rank_support_rows, columns=["indicator_code", "year", "n_observed", "n_ranked"])
+
+    # 6. Component scores, leaf aggregation, and provenance (weight_present vs imputed_share)
+    comp_score_records, leaf_scores, leaf_w_pres, leaf_imp_sh = [], {}, {}, {}
+    for leaf_path, comps, _ in iter_leaves(trees):
+        if not isinstance(comps, list):
+            continue
+        if not comps:
+            leaf_scores[leaf_path] = empty_mat.copy()
+            leaf_w_pres[leaf_path] = pd.DataFrame(0.0, index=years, columns=countries)
+            leaf_imp_sh[leaf_path] = pd.DataFrame(0.0, index=years, columns=countries)
+            continue
+
+        scores, weights, obs_masks, imp_masks = [], [], [], []
+        for c_item in comps:
+            a = c_item["alts"][0]
+            rmode = _resid_mode(leaf_path, c_item["name"])
+            c_score = ranked_mats.get((a.code, a.direction, rmode), empty_mat)
+            w_obs_m = was_observed.get(a.code, pd.DataFrame(False, index=years, columns=countries))
+            is_scored = c_score.notna()
+            is_obs = w_obs_m & is_scored
+            is_imp = (~w_obs_m) & is_scored
+
+            scores.append(c_score)
+            weights.append(c_item.get("weight", 1.0))
+            obs_masks.append(is_obs)
+            imp_masks.append(is_imp)
+
+            st = _stack_all(c_score).reset_index()
+            st.columns = ["year", "country_code", "score"]
+            st["code"] = a.code
+            st["observed"] = _stack_all(is_obs).values.astype(bool)
+            st["imputed"] = _stack_all(is_imp).values.astype(bool)
+            st["leaf_path"] = leaf_path
+            st["component_name"] = c_item["name"]
+            comp_score_records.append(st)
+
+        num = pd.DataFrame(0.0, index=years, columns=countries)
+        den, obs_den, imp_den = num.copy(), num.copy(), num.copy()
+        for wt, s, om, im in zip(weights, scores, obs_masks, imp_masks):
+            num += wt * s.fillna(0.0)
+            den += wt * s.notna().astype(float)
+            obs_den += wt * om.astype(float)
+            imp_den += wt * im.astype(float)
+        tot_w = sum(weights)
+        leaf_scores[leaf_path] = num / den.replace(0.0, np.nan)
+        leaf_w_pres[leaf_path] = obs_den / tot_w if tot_w > 0 else obs_den
+        leaf_imp_sh[leaf_path] = imp_den / tot_w if tot_w > 0 else imp_den
+
+    comp_cols = ["country_code", "year", "leaf_path", "component_name", "code", "score", "observed", "imputed"]
+    df_comp_scores = (pd.concat(comp_score_records, ignore_index=True)[comp_cols]
+                      if comp_score_records else pd.DataFrame(columns=comp_cols))
+
+    # 7. Bottom-up node scores & provenance; @references evaluated on demand
+    node_scores, node_w_pres, node_imp_sh, node_records = {}, {}, {}, []
+    done_trees, in_progress = set(), set()
+
+    def eval_tree(name):
+        if name in done_trees or name in in_progress:
+            return
+        in_progress.add(name)
+        walk_eval(trees[name], name)
+        in_progress.discard(name)
+        done_trees.add(name)
+
+    def walk_eval(node, path_str):
+        if "reference" in node:
+            ref_path = "/".join(node["reference"].lstrip("@").split("."))
+            top = ref_path.split("/")[0]
+            if top not in done_trees and top in trees:
+                eval_tree(top)
+            s = node_scores.get(ref_path, empty_mat.copy())
+            wp = node_w_pres.get(ref_path, pd.DataFrame(0.0, index=years, columns=countries))
+            imp = node_imp_sh.get(ref_path, pd.DataFrame(0.0, index=years, columns=countries))
+        elif "components" in node:
+            s = leaf_scores.get(path_str, empty_mat.copy())
+            wp = leaf_w_pres.get(path_str, pd.DataFrame(0.0, index=years, columns=countries))
+            imp = leaf_imp_sh.get(path_str, pd.DataFrame(0.0, index=years, columns=countries))
+        else:
+            ch_s, ch_w, ch_wp, ch_imp = [], [], [], []
+            for ch_name, ch_node in node.get("children", {}).items():
+                cs, cwp, cimp = walk_eval(ch_node, f"{path_str}/{ch_name}")
+                ch_s.append(cs); ch_w.append(ch_node.get("weight", 1.0)); ch_wp.append(cwp); ch_imp.append(cimp)
+            num = pd.DataFrame(0.0, index=years, columns=countries)
+            den, wpn, impn = num.copy(), num.copy(), num.copy()
+            for wt, cs, cwp, cimp in zip(ch_w, ch_s, ch_wp, ch_imp):
+                num += wt * cs.fillna(0.0)
+                den += wt * cs.notna().astype(float)
+                wpn += wt * cwp.fillna(0.0)
+                impn += wt * cimp.fillna(0.0)
+            tot_cw = sum(ch_w)
+            s = num / den.replace(0.0, np.nan)
+            wp = wpn / tot_cw if tot_cw > 0 else wpn
+            imp = impn / tot_cw if tot_cw > 0 else impn
+
+        node_scores[path_str], node_w_pres[path_str], node_imp_sh[path_str] = s, wp, imp
+        rec = _stack_all(s).reset_index()
+        rec.columns = ["year", "country_code", "score"]
+        rec["weight_present"] = _stack_all(wp).values
+        rec["imputed_share"] = _stack_all(imp).values
+        rec["node_path"] = path_str
+        node_records.append(rec)
+        return s, wp, imp
+
+    for tree_name in trees:
+        eval_tree(tree_name)
+
+    node_cols = ["country_code", "year", "node_path", "score", "weight_present", "imputed_share"]
+    df_node_scores = (pd.concat(node_records, ignore_index=True)[node_cols]
+                      if node_records else pd.DataFrame(columns=node_cols))
+
+    if write_outputs:
+        df_comp_scores.to_parquet(OUT_DIR / "component_scores.parquet", index=False)
+        df_node_scores.to_parquet(OUT_DIR / "node_scores.parquet", index=False)
+        df_rank_support.to_parquet(OUT_DIR / "rank_support.parquet", index=False)
+        print("Engine complete! Outputs written to data/dalitest/out/.")
+    return df_comp_scores, df_node_scores, df_rank_support
+
+df_comp_scores, df_node_scores, df_rank_support = run_gauge_engine(
+    df_master, trees_resolved, year_floor=YEAR_FLOOR, target_end_year=TARGET_END_YEAR, min_cross_section=MIN_CROSS_SECTION
+)
 ```
 
-``` python
-# 5b. Appendix Sources (64 A.7 + concept rows + W01-W20) & Master Retention (F-4, F-5)
+    Engine complete! Outputs written to data/dalitest/out/.
+
+
+
+```python
+# 6c. [prep] Quality-Only Views & Empire Score Quality-Only (7 Intensity-Enabled Determinants)
+def quality_only_scores(df_comp, trees):
+    out = []
+    for path, node, _ in iter_leaf_nodes(trees):
+        if "size_share" not in node:
+            continue
+        w = {
+            c["name"]: c.get("quality_weight", c["weight"])
+            for c in node["components"]
+            if c.get("kind") == "intensity"
+        }
+        w = {k: v for k, v in w.items() if v > 0}
+        if not w:
+            continue
+        tot_w = sum(w.values())
+        sub = df_comp[(df_comp["leaf_path"] == path) & df_comp["component_name"].isin(w) & df_comp["score"].notna()].copy()
+        if sub.empty:
+            continue
+        sub["w"] = sub["component_name"].map(w)
+        sub["ws"] = sub["score"] * sub["w"]
+        sub["w_obs"] = sub["w"] * sub["observed"].astype(float)
+        sub["w_imp"] = sub["w"] * sub["imputed"].astype(float)
+        g = sub.groupby(["country_code", "year"], as_index=False).agg(
+            ws=("ws", "sum"), w=("w", "sum"), w_obs=("w_obs", "sum"), w_imp=("w_imp", "sum")
+        )
+        g["score"] = g["ws"] / g["w"]
+        g["weight_present"] = g["w_obs"] / tot_w
+        g["imputed_share"] = g["w_imp"] / tot_w
+        g["gauge_path"] = path
+        out.append(g[["country_code", "year", "gauge_path", "score", "weight_present", "imputed_share"]])
+    cols = ["country_code", "year", "gauge_path", "score", "weight_present", "imputed_share"]
+    return pd.concat(out, ignore_index=True) if out else pd.DataFrame(columns=cols)
+
+def empire_quality_scores(df_qual):
+    """Renormalised EMPIRE_RAW weights across all 7 intensity-enabled determinants (including ResQ; competitiveness excluded)."""
+    q_dets = [
+        "economic_output", "financial_center", "reserve_currency",
+        "military", "innovation_and_technology", "trade", "education",
+    ]
+    q_weights = {f"strength_determinants/{k}": EMPIRE_RAW[k] for k in q_dets}
+    tot_qw = sum(q_weights.values())
+    sub = df_qual[df_qual["gauge_path"].isin(q_weights) & df_qual["score"].notna()].copy()
+    if sub.empty:
+        return pd.DataFrame(columns=["country_code", "year", "score", "weight_present", "imputed_share"])
+    sub["w"] = sub["gauge_path"].map(q_weights)
+    sub["ws"] = sub["score"] * sub["w"]
+    sub["w_obs"] = sub["w"] * sub["weight_present"]
+    sub["w_imp"] = sub["w"] * sub["imputed_share"]
+    g = sub.groupby(["country_code", "year"], as_index=False).agg(
+        ws=("ws", "sum"), w=("w", "sum"), w_obs=("w_obs", "sum"), w_imp=("w_imp", "sum")
+    )
+    g["score"] = g["ws"] / g["w"]
+    g["weight_present"] = g["w_obs"] / tot_qw
+    g["imputed_share"] = g["w_imp"] / tot_qw
+    return g[["country_code", "year", "score", "weight_present", "imputed_share"]]
+
+df_quality_scores = quality_only_scores(df_comp_scores, trees_resolved)
+df_empire_quality = empire_quality_scores(df_quality_scores)
+print("Empire Score Quality-only computed over 7 intensity-enabled determinants (ResQ included; EURO_AREA aggregated over non-NaN determinants).")
+
+_resolved_kinded = [p for p, n, _ in iter_leaf_nodes(trees_resolved) if "size_share" in n]
+_tot = df_node_scores[df_node_scores["node_path"].isin(_resolved_kinded)].rename(columns={"node_path": "gauge_path", "score": "total"})
+df_views = _tot.merge(
+    df_quality_scores.rename(columns={"score": "quality_only", "weight_present": "wp_quality", "imputed_share": "imp_quality"}),
+    on=["country_code", "year", "gauge_path"], how="left",
+)
+_v = df_views[(df_views["year"] == TARGET_END_YEAR) & df_views["country_code"].isin(DALIO_24)].copy()
+_v = _v.assign(gauge=_v["gauge_path"].str.split("/").str[-1])
+print(f"Total vs Quality-only at {TARGET_END_YEAR} (Dalio-24), 0-100 percent ranks:")
+display(_v.pivot_table(index="country_code", columns="gauge", values=["total", "quality_only"]).round(0))
+```
+
+    Empire Score Quality-only computed over 7 intensity-enabled determinants (ResQ included; EURO_AREA aggregated over non-NaN determinants).
+    Total vs Quality-only at 2025 (Dalio-24), 0-100 percent ranks:
+
+
+
+```csv
+gauge.country_code,quality_only.economic_output,quality_only.education,quality_only.financial_center,quality_only.geology,quality_only.infrastructure_and_investment,quality_only.innovation_and_technology,quality_only.military,quality_only.reserve_currency,quality_only.trade,total.economic_output,total.education,total.financial_center,total.geology,total.infrastructure_and_investment,total.innovation_and_technology,total.military,total.reserve_currency,total.trade
+ARG,55.0,62.0,43.0,69.0,47.0,61.0,43.0,72.0,38.0,80.0,75.0,48.0,81.0,66.0,73.0,58.0,73.0,82.0
+AUS,86.0,91.0,95.0,86.0,76.0,92.0,93.0,98.0,75.0,90.0,88.0,95.0,91.0,84.0,92.0,76.0,98.0,91.0
+BRA,46.0,59.0,89.0,86.0,50.0,70.0,57.0,76.0,33.0,84.0,77.0,84.0,92.0,72.0,81.0,67.0,79.0,91.0
+CAN,85.0,90.0,97.0,84.0,73.0,90.0,88.0,96.0,79.0,92.0,88.0,97.0,91.0,84.0,93.0,75.0,98.0,94.0
+CHE,97.0,90.0,95.0,56.0,90.0,95.0,88.0,98.0,98.0,89.0,80.0,95.0,57.0,89.0,94.0,72.0,98.0,94.0
+CHN,51.0,67.0,96.0,47.0,93.0,92.0,74.0,92.0,42.0,88.0,84.0,97.0,73.0,96.0,95.0,93.0,98.0,100.0
+DEU,87.0,90.0,91.0,54.0,75.0,96.0,95.0,NaN,84.0,95.0,91.0,94.0,69.0,86.0,97.0,79.0,NaN,99.0
+ESP,80.0,66.0,92.0,60.0,75.0,81.0,87.0,NaN,73.0,91.0,77.0,93.0,71.0,84.0,87.0,75.0,NaN,93.0
+FRA,84.0,85.0,89.0,63.0,69.0,93.0,90.0,NaN,76.0,94.0,88.0,92.0,76.0,82.0,95.0,96.0,NaN,97.0
+GBR,84.0,91.0,93.0,58.0,65.0,93.0,93.0,98.0,79.0,93.0,92.0,96.0,70.0,80.0,96.0,97.0,99.0,97.0
+IDN,36.0,33.0,88.0,83.0,75.0,61.0,32.0,75.0,27.0,82.0,56.0,77.0,90.0,84.0,73.0,60.0,76.0,88.0
+IND,28.0,41.0,98.0,46.0,79.0,73.0,37.0,75.0,16.0,81.0,61.0,90.0,72.0,88.0,83.0,83.0,79.0,95.0
+ITA,82.0,63.0,87.0,46.0,70.0,87.0,87.0,NaN,73.0,92.0,76.0,90.0,63.0,81.0,91.0,76.0,NaN,96.0
+JPN,79.0,85.0,97.0,39.0,85.0,96.0,81.0,97.0,63.0,94.0,89.0,98.0,62.0,91.0,97.0,74.0,99.0,98.0
+KOR,84.0,92.0,98.0,40.0,93.0,99.0,89.0,76.0,77.0,92.0,89.0,96.0,56.0,95.0,99.0,76.0,77.0,97.0
+MEX,49.0,48.0,76.0,62.0,57.0,46.0,51.0,78.0,57.0,84.0,70.0,76.0,78.0,75.0,66.0,64.0,79.0,95.0
+NLD,93.0,88.0,92.0,73.0,78.0,93.0,96.0,NaN,96.0,90.0,84.0,94.0,64.0,84.0,94.0,77.0,NaN,98.0
+RUS,74.0,70.0,79.0,67.0,67.0,81.0,94.0,73.0,43.0,93.0,81.0,83.0,83.0,81.0,87.0,98.0,75.0,92.0
+SAU,88.0,68.0,91.0,62.0,89.0,75.0,98.0,74.0,67.0,92.0,78.0,86.0,65.0,91.0,81.0,79.0,75.0,90.0
+SGP,100.0,79.0,91.0,41.0,85.0,96.0,99.0,81.0,100.0,90.0,68.0,92.0,35.0,87.0,94.0,77.0,80.0,96.0
+TUR,70.0,55.0,74.0,49.0,85.0,84.0,79.0,76.0,53.0,90.0,66.0,80.0,68.0,91.0,88.0,73.0,78.0,89.0
+USA,95.0,91.0,98.0,70.0,68.0,96.0,98.0,99.0,67.0,98.0,95.0,99.0,85.0,84.0,98.0,99.0,100.0,100.0
+ZAF,34.0,54.0,94.0,78.0,46.0,53.0,31.0,80.0,36.0,74.0,72.0,85.0,81.0,64.0,67.0,55.0,78.0,84.0
+```
+
+
+
+
+```python
+# 7a. [prep] Appendix Audit Ledger, Pruned Gap Provenance & Diagnostic QA Reports
+from IPython.display import display
+from scipy.stats import spearmanr
+
 APPENDIX_SOURCES = [
     (1, 'Access to essential health services', 'Social Progress Imperative', 183),
     (2, 'Aerospace and defense sector returns', 'Thomson Reuters', 183),
@@ -3332,7 +9010,8 @@ APPENDIX_SOURCES = [
     ("COFER", "Currency share of official reserves", "IMF COFER", 133),
     ("WHR_AFF", "Social support & positive affect surveys", "World Happiness Report", 136),
     ("COVID", "COVID outcomes (acts of nature)", "OWID", 133),
-    # Appendix C weight-table rows (W01-W20)
+    ("EMDAT", "Natural disaster mortality (EM-DAT 5y avg)", "EM-DAT / OWID", 133),
+    ("GFP", "Global Firepower Index", "Global Firepower", 132),
     ("W01", "Life expectancy at birth", "World Bank", 136),
     ("W02", "Basic sanitation access", "World Bank", 136),
     ("W03", "Reported life satisfaction (1-10)", "World Happiness Report", 136),
@@ -3353,296 +9032,97 @@ APPENDIX_SOURCES = [
     ("W18", "New trademark creation", "WDI", 179),
     ("W19", "Transfer payments to households", "WDI", 181),
     ("W20", "Government outlays", "WDI", 181),
+    ("W21", "Working-age population growth, 10y fwd", "World Bank", 148),
 ]
+
 SOURCE_REASON = {21: "OWNER_SKIP", 22: "OWNER_SKIP"}
 
-CARRIED_SERIES = {"DERIVED.WORKING_AGE_GROWTH_FWD10", "DERIVED.WORKING_AGE_GROWTH_YOY"}
-DERIVED_INPUTS = {
-    "SP.POP.1564.TO", "PROJ.SP.POP.1564.TO", "SP.POP.DPND", "PROJ.SP.POP.DPND", "NY.GDP.MKTP.KD.ZG", "FP.CPI.TOTL.ZG",
-    "NE.GDI.FTOT.ZS", "UNHCR.DISPLACED_TOTAL", "SP.POP.TOTL", "PWT.AVH",
-    "LO.PISA.MAT", "LO.PISA.REA", "LO.PISA.SCI", "PISA.MAT", "PISA.REA", "PISA.SCI",
-    "GB.XPD.RSDV.GD.ZS", "NY.GDP.MKTP.CD", "SP.POP.SCIE.RD.P6", "MS.MIL.XPND.CD", "MS.MIL.TOTL.P1", "IP.PAT.RESD",
-    "BX.GSR.GNFS.CD", "NE.EXP.GNFS.CD", "ARWU.TOP100_COUNT", "TX.VAL.MRCH.CD.WT", "TM.VAL.MRCH.CD.WT",
-    "TX.VAL.FUEL.ZS.UN", "TM.VAL.FUEL.ZS.UN", "TX.VAL.AGRI.ZS.UN", "TM.VAL.AGRI.ZS.UN",
-    "TX.VAL.FOOD.ZS.UN", "TM.VAL.FOOD.ZS.UN", "TX.VAL.MMTL.ZS.UN", "TM.VAL.MMTL.ZS.UN",
-    "BIS.TC.N.PCT_GDP", "FS.AST.PRVT.GD.ZS", "IMF.GGXWDG_NGDP",
-    "EIA.ENERGY.PRODUCTION_QBTU", "EIA.ENERGY.CONSUMPTION_QBTU",
-    "WB.QEDS.EXT_DEBT_USD", "IMF.MFS_IR_POLICY_RATE", "IMF.MFS_IR_LENDING_RATE",
-}
-TREE_CODES = {a.code for _, comps, _ in iter_leaves(RAY_DALIO_GAUGE_TREES) if isinstance(comps, list) for c in comps for a in c["alts"]}
-KEEP_CODES = TREE_CODES | DERIVED_INPUTS | CARRIED_SERIES
-
-if not df_master.attrs.get("retained"):
-    df_full = df_master
-df_master = df_full[df_full["indicator_code"].isin(KEEP_CODES)].reset_index(drop=True)
-df_master.attrs["retained"] = True
-_trimmed = df_full[~df_full["indicator_code"].isin(KEEP_CODES)].groupby("indicator_code")["country_code"].nunique()
-print(f"Retention: kept {df_master['indicator_code'].nunique()} series ({len(df_master):,} rows); trimmed {len(_trimmed)} with no consumer.")
-_expected_derived = {c for c in TREE_CODES if c.startswith("DERIVED.") or c == "EIA.ENERGY.SELF_SUFF"} | CARRIED_SERIES
-_missing_der = sorted(_expected_derived - set(df_master["indicator_code"]))
-print("Derived series expected by tree/checks but not built:", _missing_der or "none")
-```
-
-    Retention: kept 217 series (1,489,999 rows); trimmed 28 with no consumer.
-    Derived series expected by tree/checks but not built: none
-
-``` python
-# 5c. Coverage Panel (S-1), Dynamic Screen (S-2), Single-Series Resolve (S-3), & Derived Ledger (F-4)
-import copy
-
-LANDLOCKED = {
-    "AFG", "AND", "ARM", "AUT", "AZE", "BLR", "BTN", "BOL", "BWA", "BFA", "BDI", "CAF", "TCD", "CZE",
-    "ETH", "HUN", "KAZ", "KGZ", "LAO", "LSO", "LIE", "LUX", "MWI", "MLI", "MDA", "MNG", "NPL", "NER",
-    "MKD", "PRY", "RWA", "SMR", "SRB", "SVK", "SSD", "SWZ", "CHE", "TJK", "TKM", "UGA", "UZB", "VAT",
-    "ZMB", "ZWE",
-}
-INELIGIBLE = {
-    "IMF.COFER_SHARE": EURO_AREA,
-    "BIS.FX_TURNOVER_SHARE": EURO_AREA,
-    "BIS.INTL_DEBT_CCY_SHARE": EURO_AREA,
-    "UNCTAD.LSCI": LANDLOCKED,
+# Provenance preserved for static gaps and discontinued items pruned from live GAUGE_TREE (FRD §9)
+PRUNED_GAP_PROVENANCE = {
+    4: ("gap", "OWNER_SKIP"),
+    6: ("gap", "PROPRIETARY"),
+    11: ("gap", "MANUAL_DOWNLOAD"),
+    12: ("dropped", "DISCONTINUED"),
+    14: ("gap", "HEAVY"),
+    19: ("dropped", "DISCONTINUED"),
+    23: ("gap", "HEAVY"),
+    34: ("gap", "NO_PUBLIC_ROUTE"),
+    44: ("dropped", "DISCONTINUED"),
+    45: ("gap", "HEAVY"),
+    47: ("dropped", "DISCONTINUED"),
+    50: ("dropped", "DISCONTINUED"),
+    55: ("dropped", "DISCONTINUED"),
+    56: ("dropped", "DISCONTINUED"),
+    64: ("gap", "MANUAL_DOWNLOAD"),
+    "WVS": ("gap", "MANUAL_DOWNLOAD"),
+    "GEM": ("gap", "MANUAL_DOWNLOAD"),
+    "GFCI": ("gap", "NO_PUBLIC_ROUTE"),
+    "VACATION": ("gap", "NO_PUBLIC_ROUTE"),
+    "WAGE": ("dropped", "NO_PUBLIC_ROUTE"),
+    "RATING": ("gap", "PROPRIETARY"),
+    "DEBT_FOR": ("gap", "NO_PUBLIC_ROUTE"),
+    "VC": ("gap", "PROPRIETARY"),
+    "INFRA": ("gap", "PROPRIETARY"),
+    "WIPO_GII": ("gap", "PROBED_FAILED"),
+    "ILO_CB": ("dropped", "DISCONTINUED"),
+    "ILO_MINW": ("dropped", "LOW_COVERAGE"),
+    "COVID": ("dropped", "DISCONTINUED"),
+    "GFP": ("gap", "OWNER_SKIP"),
+    "RETIRE": ("dropped", "LOW_COVERAGE"),
 }
 
-# --- S-1: Raw Coverage Panel df_cov (includes projections, no thresholds) ---
-cov_panel_rows = []
-for code, g in df_master.groupby("indicator_code"):
-    excl = INELIGIBLE.get(code, set())
-    elig = [c for c in UNIVERSE if c not in excl]
-    elig_set = set(elig)
-    n_elig = len(elig)
-    elig_obs_total = float(OBS_WEIGHTS[elig].sum())
-    g_elig = g[g["country_code"].isin(elig_set)]
-    for yr, gy in g_elig.groupby("year"):
-        rep = set(gy["country_code"].unique())
-        n_rep = len(rep)
-        cov = n_rep / n_elig if n_elig else 0.0
-        cov_obs = float(OBS_WEIGHTS[list(rep)].sum()) / elig_obs_total if elig_obs_total > 0 else 0.0
-        cov_panel_rows.append({
-            "indicator_code": code,
-            "year": int(yr),
-            "n_eligible": n_elig,
-            "n_reporting": n_rep,
-            "cov": round(cov, 4),
-            "cov_obs": round(cov_obs, 4),
-            "is_projection": bool(gy["is_projection"].all()),
-        })
-
-df_cov = pd.DataFrame(cov_panel_rows).sort_values(["indicator_code", "year"]).reset_index(drop=True)
-print(f"S-1 df_cov built: {len(df_cov):,} indicator-years across {df_cov['indicator_code'].nunique()} series.")
-
-# Example: aggregate df_cov across 2015-2024 for health_index components
-_health_codes = [a.code for c in RAY_DALIO_GAUGE_TREES["health_index"]["components"] for a in c["alts"]]
-_ex = df_cov[(df_cov["indicator_code"].isin(_health_codes)) & (df_cov["year"].between(2015, 2024))]
-display(_ex.groupby("indicator_code", as_index=False).agg(
-    years=("year", "count"), mean_cov=("cov", "mean"), mean_cov_obs=("cov_obs", "mean")
-).round(3))
-
-# --- S-2: Dynamic Outlier + Rankable-Recency Screen (actuals only, non-interpolated) ---
-screen_rows = []
-for code, g in df_master.groupby("indicator_code"):
-    actuals = g[~g["is_projection"]]
-    ev = actuals if not actuals.empty else g
-    excl = INELIGIBLE.get(code, set())
-    elig = [c for c in UNIVERSE if c not in excl]
-    elig_set = set(elig)
-    elig_w = float(OBS_WEIGHTS[elig].sum())
-    ev_elig = ev[ev["country_code"].isin(elig_set)]
-
-    all_rep = set(ev_elig["country_code"].unique())
-    recent_rep = set(ev_elig[ev_elig["year"] >= STALE_BEFORE]["country_code"].unique())
-    w_cov = 100.0 * float(OBS_WEIGHTS[list(all_rep)].sum()) / elig_w if elig_w > 0 else 0.0
-    w_rec = 100.0 * float(OBS_WEIGHTS[list(recent_rep)].sum()) / elig_w if elig_w > 0 else 0.0
-    cs = ev_elig.groupby("year")["country_code"].nunique()
-    rankable_recent = bool((cs[cs.index >= STALE_BEFORE] >= MIN_CROSS_SECTION).any())
-    latest_actual = int(ev_elig["year"].max()) if not ev_elig.empty else int(ev["year"].max())
-
-    screen_rows.append({
-        "indicator_code": code,
-        "n_eligible": len(elig),
-        "n_countries": len(all_rep),
-        "weighted_cov_%": round(w_cov, 2),
-        "weighted_recent_%": round(w_rec, 2),
-        "latest_actual_year": latest_actual,
-        "rankable_recent": rankable_recent,
-    })
-
-df_screen = pd.DataFrame(screen_rows)
-med_cov = float(df_screen["weighted_cov_%"].median())
-iqr_cov = float(df_screen["weighted_cov_%"].quantile(0.75) - df_screen["weighted_cov_%"].quantile(0.25))
-fence_cov = med_cov - 3.0 * iqr_cov
-
-med_rec = float(df_screen["weighted_recent_%"].median())
-iqr_rec = float(df_screen["weighted_recent_%"].quantile(0.75) - df_screen["weighted_recent_%"].quantile(0.25))
-fence_rec = med_rec - 3.0 * iqr_rec
-
-df_screen["flagged"] = (
-    (df_screen["weighted_cov_%"] < fence_cov)
-    | (df_screen["weighted_recent_%"] < fence_rec)
-    | (~df_screen["rankable_recent"])
-)
-df_screen["screen_reason"] = np.where(
-    ~df_screen["flagged"], "",
-    np.where(df_screen["latest_actual_year"] < STALE_BEFORE, "DISCONTINUED", "LOW_COVERAGE"),
-)
-print(f"S-2 Screen fences: weighted_cov_% median={med_cov:.1f}, IQR={iqr_cov:.1f}, fence={fence_cov:.2f} | "
-      f"weighted_recent_% median={med_rec:.1f}, IQR={iqr_rec:.1f}, fence={fence_rec:.2f}")
-print(f"S-2 Flagged: {int(df_screen['flagged'].sum())} / {len(df_screen)} series "
-      f"({df_screen.loc[df_screen['flagged'], 'screen_reason'].value_counts().to_dict()})")
-display(df_screen[df_screen["flagged"]].sort_values(["screen_reason", "weighted_recent_%"]))
-
-# Appendix E comparison (informational)
-APPENDIX_E_EXPECTED_DROPS = {
-    "IC.CNST.PRMT.DFRN.DB1619", "IC.CNST.PRMT.DFRN.DB0615", "PROT.MINOR.INV.DFRN.DB1519", "PROT.MINOR.INV.DFRN.DB0614",
-    "ENF.CONT.COEN.DB1719.DFRN", "ENF.CONT.COEN.DB0415.DFRN", "IC.REG.DFRN.PC.DFRN", "IC.CRED.ACC.LGL.RGHT.012.XD.DB1519.DFRN",
-    "BAR.SCHL.25UP", "HD.HCI.OVRL", "HD.HCI.EYRS", "HD.HCI.HLOS", "LO.PISA.MAT", "LO.PISA.REA", "LO.PISA.SCI",
-    "DERIVED.PISA_MEAN", "LP.LPI.OVRL.XQ", "IS.SHP.GCNW.XQ", "IS.RRS.TOTL.KM", "IS.RRS.GOOD.MT.K6",
-    "MS.MIL.TOTL.P1", "DERIVED.PER_CAPITA.MS.MIL.TOTL.P1", "NY.GDP.TOTL.RT.ZS", "ILO.COLLECTIVE_BARGAINING_COVERAGE",
-    "DT.DOD.DECT.GN.ZS", "DT.TDS.DECT.EX.ZS", "FR.INR.LEND", "FR.INR.RINR",
-    "ILO.HOURS_WEEKLY_MALE", "ILO.HOURS_WEEKLY_TOTAL", "ILO.STRIKES_DAYS_NOT_WORKED", "ILO.STRIKES_COUNT",
-    "OECD.HH_SAVINGS_RATE", "OECD.MIN_WAGE_RATIO",
+APPENDIX_GAUGE_MAP = {
+    "Education": "strength_determinants/education",
+    "Innovation & Technology": "strength_determinants/innovation_and_technology",
+    "Cost Competitiveness": "strength_determinants/competitiveness",
+    "Infrastructure & Investment": "infrastructure_and_investment",
+    "Economic Output": "strength_determinants/economic_output",
+    "Productivity/Output Growth": "future_growth",
+    "Trade": "strength_determinants/trade",
+    "Military Strength": "strength_determinants/military",
+    "Financial Markets and Financial Center": "strength_determinants/financial_center",
+    "Reserve Status": "strength_determinants/reserve_currency",
+    "Indebtedness": "indebtedness_gauge",
+    "Internal Conflict": "internal_conflict",
+    "Rule of Law/Governance": "governance_rule_of_law",
+    "Gaps in Wealth, Opportunity & Values": "wealth_values_gap",
+    "Geology": "geology",
+    "Character/Civility/Determination": "character_determination_civility",
+    "Resource Allocation Efficiency": "resource_allocation_efficiency",
+    "Acts of Nature": "acts_of_nature",
+    "External Conflict": None,
+    "Health Index": "health_index",
+    "Happiness Index": "happiness_index",
 }
-_flagged_set = set(df_screen.loc[df_screen["flagged"], "indicator_code"])
-_exp_present = APPENDIX_E_EXPECTED_DROPS & set(df_screen["indicator_code"])
-print("Appendix E diff (expected-but-kept):", sorted(_exp_present - _flagged_set) or "none")
-print("Appendix E diff (flagged-but-not-expected):", sorted(_flagged_set - _exp_present) or "none")
-for _w in ("BIS.CBPOL.POLICY_RATE_END", "BIS.CBPOL.POLICY_RATE_AVG", "BIS.LBS.CROSSBORDER_CLAIMS", "BIS.FX_TURNOVER_VALUE"):
-    _r = df_screen[df_screen["indicator_code"] == _w]
-    if not _r.empty:
-        _rr = _r.iloc[0]
-        print(f"  Watch {_w}: flagged={_rr['flagged']} ({_rr['screen_reason'] or 'KEEP'}), "
-              f"rankable_recent={_rr['rankable_recent']}, w_cov={_rr['weighted_cov_%']}, w_rec={_rr['weighted_recent_%']}")
 
-# --- S-3: Deterministic Single-Series Resolve Step ---
-_TIER_RANK = {"exact": 0, "substitute_source": 1, "proxy_concept": 2}
-_screen_map = df_screen.set_index("indicator_code").to_dict("index")
-_res_rows = []
+EXCLUDED_COMPONENTS = {
+    "external_order_cycle (whole tree)": "External Conflict is pairwise; descoped (OWNER_SKIP)",
+    "economic_financial_cycle, internal_order_cycle, additional_measures wrappers": "not Appendix gauges; children promoted to top-level trees",
+    "governance_rule_of_law: WGI government effectiveness, regulatory quality": "no Appendix counterpart (moved GE.EST to productivity_gauge/culture/bureaucracy)",
+    "internal_conflict: WGI political stability (PV.EST)": "no Appendix counterpart",
+    "geology: OWID oil, gas, coal production": "uncited sources; EIA total energy production covers 'energy production'",
+    "economic_output: nominal GDP and nominal GDP per capita": "Appendix specifies GDP 'adjusted for price differences'",
+    "financial_center: domestic credit to private sector": "not cited as a financial-center measure",
+    "capital_stock_growth: perpetual-inventory alternative": "no builder and not cited",
+    "education_cost_quality_adj & labor_productivity_cost_adj: linear cost_proxy": "replaced by log-OLS residualization against ln(NGDPDPC)",
+}
 
-def _gauge_name(lp):
-    p = lp.split("/")
-    return p[1] if p[0] == "strength_determinants" else p[0]
+# --- Agreement check: HDR.MYS / HDR.EYS vs BAR.SCHL.25UP ---
+if not df_hdr.empty and not df_wb_edstats.empty:
+    _bl = df_wb_edstats[df_wb_edstats["indicator_code"] == "BAR.SCHL.25UP"]
+    for _hdr_code in ("HDR.MYS", "HDR.EYS"):
+        _hd = df_hdr[df_hdr["indicator_code"] == _hdr_code]
+        ag_strs = []
+        for _y in (2000, 2005, 2010):
+            _m = _bl[_bl["year"] == _y][["country_code", "value"]].merge(
+                _hd[_hd["year"] == _y][["country_code", "value"]], on="country_code", suffixes=("_bl", "_hdr")
+            ).dropna()
+            if len(_m) >= 10:
+                _rho = spearmanr(_m["value_bl"], _m["value_hdr"])[0]
+                ag_strs.append(f"{_y}: rho={_rho:.3f} (n={len(_m)})")
+        print(f"Agreement {_hdr_code} vs BAR.SCHL.25UP -> " + (", ".join(ag_strs) or "insufficient overlap"))
 
-def _resolve_node(node, path_parts):
-    lp = "/".join(path_parts)
-    if "reference" in node:
-        return copy.deepcopy(node)
-    if "components" in node:
-        surviving = []
-        for c in node["components"]:
-            ordered = sorted(enumerate(c["alts"]), key=lambda t: (_TIER_RANK.get(t[1].tier, 99), t[0]))
-            chosen = None
-            rejected = []
-            had_data_reasons = []
-            for _, a in ordered:
-                if a.status == "GAP":
-                    rejected.append(f"{a.code}:GAP({a.reason})")
-                    continue
-                info = _screen_map.get(a.code)
-                if info is None:
-                    rejected.append(f"{a.code}:NO_ROWS")
-                    continue
-                if info["flagged"]:
-                    rejected.append(f"{a.code}:{info['screen_reason']}")
-                    had_data_reasons.append(info["screen_reason"])
-                    continue
-                chosen = a
-                break
-
-            if chosen is not None:
-                c_new = copy.deepcopy(c)
-                c_new["nominal_weight"] = c["weight"]
-                c_new["alts"] = [chosen]
-                surviving.append(c_new)
-                _res_rows.append({
-                    "gauge": _gauge_name(lp), "leaf_path": lp, "component": c["name"],
-                    "kind": c.get("kind", ""), "nominal_weight": c["weight"],
-                    "resolved_code": chosen.code, "resolved_tier": chosen.tier,
-                    "state": "live", "reason": "", "rejected": "; ".join(rejected),
-                })
-            else:
-                if had_data_reasons:
-                    st, rsn = "dropped", had_data_reasons[0]
-                elif all(a.status == "GAP" for a in c["alts"]):
-                    st, rsn = "gap", c["alts"][0].reason
-                else:
-                    st, rsn = "dead", "NO_ROWS"
-                _res_rows.append({
-                    "gauge": _gauge_name(lp), "leaf_path": lp, "component": c["name"],
-                    "kind": c.get("kind", ""), "nominal_weight": c["weight"],
-                    "resolved_code": "", "resolved_tier": "",
-                    "state": st, "reason": rsn, "rejected": "; ".join(rejected),
-                })
-
-        if not surviving:
-            return None
-        tot_w = sum(c["weight"] for c in surviving)
-        for c in surviving:
-            c["weight"] = c["weight"] / tot_w
-        out_node = copy.deepcopy(node)
-        out_node["components"] = surviving
-        return out_node
-
-    if "children" in node:
-        res_children = {}
-        for ch_k, ch_v in node["children"].items():
-            rc = _resolve_node(ch_v, path_parts + (ch_k,))
-            if rc is not None:
-                res_children[ch_k] = rc
-        if not res_children:
-            return None
-        tot_cw = sum(ch.get("weight", 1.0) for ch in res_children.values())
-        for ch in res_children.values():
-            ch["weight"] = ch.get("weight", 1.0) / tot_cw
-        out_node = copy.deepcopy(node)
-        out_node["children"] = res_children
-        return out_node
-    return None
-
-trees_resolved = {}
-for t_name, t_node in RAY_DALIO_GAUGE_TREES.items():
-    rn = _resolve_node(t_node, (t_name,))
-    if rn is not None:
-        trees_resolved[t_name] = rn
-    else:
-        print(f"NOTICE (M-7): top-level tree '{t_name}' has zero surviving components after S-3 resolution.")
-        trees_resolved[t_name] = {"weight": t_node.get("weight", 1.0), "provenance": t_node.get("provenance", "heuristic"), "components": []}
-
-df_resolution = pd.DataFrame(_res_rows)
-print("S-3 Resolution state counts:", df_resolution["state"].value_counts().to_dict())
-
-# Per-gauge share of nominal weight dropped/unavailable
-_nom_leaf_w = {lp: lw for lp, _, lw in iter_leaves(RAY_DALIO_GAUGE_TREES)}
-df_res_eff = df_resolution.copy()
-df_res_eff["nom_eff_w"] = df_res_eff["leaf_path"].map(_nom_leaf_w) * df_res_eff["nominal_weight"]
-_g_tot = df_res_eff.groupby("gauge")["nom_eff_w"].sum()
-_g_drop = df_res_eff[df_res_eff["state"] != "live"].groupby("gauge")["nom_eff_w"].sum()
-_g_s2 = df_res_eff[df_res_eff["state"] == "dropped"].groupby("gauge")["nom_eff_w"].sum()
-df_drop_summary = pd.DataFrame({
-    "screen_dropped_share": (_g_s2 / _g_tot).fillna(0.0).round(3),
-    "total_unavailable_share": (_g_drop / _g_tot).fillna(0.0).round(3),
-})
-display(df_drop_summary)
-
-# Post-drop effective size_share for the 8 tagged gauges
-_eff_sz = []
-for lp, node, _ in iter_leaf_nodes(trees_resolved):
-    if "size_share" in node:
-        sz_w = sum(c["weight"] for c in node["components"] if c.get("kind") == "size")
-        _eff_sz.append({"gauge_path": lp, "nominal_size_share": node["size_share"], "post_drop_size_share": round(sz_w, 3),
-                        "surviving_comps": len(node["components"])})
-display(pd.DataFrame(_eff_sz))
-
-# M-7: Check APPENDIX_GAUGE_MAP targets
-for g_label, g_path in APPENDIX_GAUGE_MAP.items():
-    if g_path is None:
-        continue
-    parts = g_path.split("/")
-    cur = trees_resolved.get(parts[0])
-    for p in parts[1:]:
-        cur = (cur or {}).get("children", {}).get(p)
-    if cur is None or (isinstance(cur.get("components"), list) and len(cur["components"]) == 0):
-        print(f"NOTICE (M-7): Mapped gauge '{g_label}' ({g_path}) has zero surviving components after resolution.")
-
-# --- F-4: Derived Ledger computed from df_resolution (S-3) + df_master ---
+# --- Audit Ledger (checks live consumers first, then PRUNED_GAP_PROVENANCE, then NO_CONSUMER) ---
 _TIER_STATUS = {"exact": "live", "substitute_source": "substitute", "proxy_concept": "proxy"}
 _TIER_ORDER = {"exact": 0, "substitute_source": 1, "proxy_concept": 2}
 _res_lookup = df_resolution.set_index(["leaf_path", "component"]).to_dict("index")
@@ -3653,17 +9133,15 @@ _consumers = defaultdict(list)
 for _lp, _comps, _ in iter_leaves(RAY_DALIO_GAUGE_TREES):
     if isinstance(_comps, list):
         for _c in _comps:
-            for _i in _c["cites"]:
-                _consumers[_i].append((_lp, _c))
+            for _i in _c["alts"]:
+                for _cite in _c["cites"]:
+                    _consumers[_cite].append((_lp, _c))
 
 def build_ledger():
     rows = []
     for sid, indicator, source, page in APPENDIX_SOURCES:
         cons = _consumers.get(sid, [])
-        if not cons:
-            status, reason = "skipped", SOURCE_REASON.get(sid, "NO_CONSUMER")
-            used_codes = []
-        else:
+        if cons:
             res_items = [_res_lookup[(lp, c["name"])] for lp, c in cons if (lp, c["name"]) in _res_lookup]
             live_items = [r for r in res_items if r["state"] == "live"]
             if live_items:
@@ -3678,13 +9156,18 @@ def build_ledger():
                 elif dead_items:
                     status, reason = "dead", "NO_ROWS"
                 else:
-                    gap_items = [r for r in res_items if r["state"] == "gap"]
-                    status, reason = "gap", (gap_items[0]["reason"] if gap_items else "NO_PUBLIC_ROUTE")
+                    status, reason = "gap", "NO_PUBLIC_ROUTE"
                 used_codes = sorted({a.code for _, c in cons for a in c["alts"] if a.code in _cov_stats.index})
+        elif sid in PRUNED_GAP_PROVENANCE:
+            status, reason = PRUNED_GAP_PROVENANCE[sid]
+            used_codes = []
+        else:
+            status, reason = "skipped", SOURCE_REASON.get(sid, "NO_CONSUMER")
+            used_codes = []
 
         rows.append({
             "id": sid, "indicator": indicator, "source": source, "page": page,
-            "components": len(cons),
+            "components": len({(lp, c["name"]) for lp, c in cons}),
             "codes_with_data": ", ".join(used_codes),
             "n_countries": max((int(_cov_stats.loc[c, "n"]) for c in used_codes if c in _cov_stats.index), default=0),
             "latest_year": max((int(_cov_stats.loc[c, "last"]) for c in used_codes if c in _cov_stats.index), default=np.nan),
@@ -3696,388 +9179,6 @@ df_ledger = build_ledger()
 print("Ledger status counts:", df_ledger["status"].value_counts().to_dict())
 print("Ledger reasons:", df_ledger.loc[df_ledger["reason"] != "", "reason"].value_counts().to_dict())
 display(df_ledger)
-```
-
-    S-1 df_cov built: 12,486 indicator-years across 217 series.
-
-``` csv
-,indicator_code,years,mean_cov,mean_cov_obs
-0,EN.ATM.PM25.MC.M3,9,0.800,0.944
-1,SH.DYN.MORT,10,0.784,0.916
-2,SH.H2O.BASW.ZS,10,0.827,0.976
-3,SH.H2O.SMDW.ZS,10,0.599,0.857
-4,SH.STA.BASS.ZS,10,0.814,0.975
-5,SH.STA.SMSS.ZS,10,0.576,0.923
-6,SH.UHC.SRVS.CV.XD,9,0.780,0.915
-7,SN.ITK.DEFC.ZS,10,0.666,0.884
-8,SN.ITK.MSFI.ZS,10,0.512,0.842
-9,SP.DYN.LE00.IN,10,0.864,0.977
-10,UNHCR.DISPLACED_PCT_POP,10,0.774,0.941
-11,VC.IHR.PSRC.P5,9,0.482,0.908
-```
-
-    S-2 Screen fences: weighted_cov_% median=94.8, IQR=5.4, fence=78.40 | weighted_recent_% median=93.6, IQR=29.4, fence=5.52
-    S-2 Flagged: 36 / 217 series ({'DISCONTINUED': 25, 'LOW_COVERAGE': 11})
-
-``` csv
-,indicator_code,n_eligible,n_countries,weighted_cov_%,weighted_recent_%,latest_actual_year,rankable_recent,flagged,screen_reason
-4,BAR.SCHL.25UP,250,144,93.01,0.00,2010,False,True,DISCONTINUED
-24,COVID.EXCESS_MORTALITY_PSCORE,250,125,93.08,0.00,2022,False,True,DISCONTINUED
-40,DERIVED.PER_CAPITA.MS.MIL.TOTL.P1,250,174,91.46,0.00,2020,False,True,DISCONTINUED
-56,ENF.CONT.COEN.DB0415.DFRN,250,189,95.19,0.00,2014,False,True,DISCONTINUED
-57,ENF.CONT.COEN.DB1719.DFRN,250,191,95.20,0.00,2019,False,True,DISCONTINUED
-58,ER.H2O.INTR.K3,250,183,91.96,0.00,2022,False,True,DISCONTINUED
-73,HD.HCI.EYRS,250,174,93.03,0.00,2020,False,True,DISCONTINUED
-74,HD.HCI.HLOS,250,174,93.03,0.00,2020,False,True,DISCONTINUED
-79,IC.CNST.PRMT.DFRN.DB0615,250,189,95.19,0.00,2014,False,True,DISCONTINUED
-80,IC.CNST.PRMT.DFRN.DB1619,250,191,95.20,0.00,2019,False,True,DISCONTINUED
-81,IC.CRED.ACC.LGL.RGHT.012.XD.DB1519.DFRN,250,191,95.20,0.00,2019,False,True,DISCONTINUED
-82,IC.REG.DFRN.PC.DFRN,250,191,95.20,0.00,2019,False,True,DISCONTINUED
-83,ILO.COLLECTIVE_BARGAINING_COVERAGE,250,99,89.31,0.00,2020,False,True,DISCONTINUED
-107,IS.RRS.GOOD.MT.K6,250,113,89.50,0.00,2021,False,True,DISCONTINUED
-108,IS.RRS.TOTL.KM,250,116,84.89,0.00,2021,False,True,DISCONTINUED
-109,IS.SHP.GCNW.XQ,250,169,90.09,0.00,2021,False,True,DISCONTINUED
-111,LO.PISA.MAT,250,84,91.11,0.00,2018,False,True,DISCONTINUED
-112,LO.PISA.REA,250,84,91.11,0.00,2018,False,True,DISCONTINUED
-113,LO.PISA.SCI,250,84,91.11,0.00,2018,False,True,DISCONTINUED
-114,LP.LPI.OVRL.XQ,250,169,92.97,0.00,2022,False,True,DISCONTINUED
-115,MS.MIL.TOTL.P1,250,174,91.46,0.00,2020,False,True,DISCONTINUED
-129,NY.GDP.TOTL.RT.ZS,250,213,97.62,0.00,2021,False,True,DISCONTINUED
-146,PROT.MINOR.INV.DFRN.DB0614,250,190,95.19,0.00,2013,False,True,DISCONTINUED
-147,PROT.MINOR.INV.DFRN.DB1519,250,191,95.20,0.00,2019,False,True,DISCONTINUED
-163,SH.STA.SUIC.P5,250,185,91.96,0.00,2021,False,True,DISCONTINUED
-48,DT.DOD.DECT.GN.ZS,250,122,8.16,8.15,2025,True,True,LOW_COVERAGE
-49,DT.TDS.DECT.EX.ZS,250,122,8.16,8.15,2025,True,True,LOW_COVERAGE
-95,IMF.MFS_IR_LENDING_RATE,250,133,53.61,16.84,2026,True,True,LOW_COVERAGE
-62,FR.INR.LEND,250,148,68.39,19.20,2025,True,True,LOW_COVERAGE
-63,FR.INR.RINR,250,148,68.39,19.20,2025,True,True,LOW_COVERAGE
-96,IMF.MFS_IR_POLICY_RATE,250,82,46.69,43.77,2026,True,True,LOW_COVERAGE
-66,GC.DOD.TOTL.GD.ZS,250,109,69.75,44.66,2024,True,True,LOW_COVERAGE
-60,FM.LBL.BMNY.ZG,250,166,62.50,46.01,2025,True,True,LOW_COVERAGE
-32,DERIVED.MFS_REAL_RATE,250,137,55.28,47.18,2026,True,True,LOW_COVERAGE
-136,OECD.MIN_WAGE_RATIO,250,33,67.07,67.07,2025,True,True,LOW_COVERAGE
-134,OECD.HH_SAVINGS_RATE,250,35,76.38,76.36,2025,True,True,LOW_COVERAGE
-```
-
-    Appendix E diff (expected-but-kept): ['DERIVED.PISA_MEAN', 'ILO.HOURS_WEEKLY_MALE', 'ILO.HOURS_WEEKLY_TOTAL', 'ILO.STRIKES_COUNT', 'ILO.STRIKES_DAYS_NOT_WORKED']
-    Appendix E diff (flagged-but-not-expected): ['COVID.EXCESS_MORTALITY_PSCORE', 'DERIVED.MFS_REAL_RATE', 'ER.H2O.INTR.K3', 'FM.LBL.BMNY.ZG', 'GC.DOD.TOTL.GD.ZS', 'IMF.MFS_IR_LENDING_RATE', 'IMF.MFS_IR_POLICY_RATE', 'SH.STA.SUIC.P5']
-      Watch BIS.CBPOL.POLICY_RATE_END: flagged=False (KEEP), rankable_recent=True, w_cov=80.39, w_rec=57.87
-      Watch BIS.CBPOL.POLICY_RATE_AVG: flagged=False (KEEP), rankable_recent=True, w_cov=80.39, w_rec=57.87
-      Watch BIS.LBS.CROSSBORDER_CLAIMS: flagged=False (KEEP), rankable_recent=True, w_cov=95.43, w_rec=95.42
-      Watch BIS.FX_TURNOVER_VALUE: flagged=False (KEEP), rankable_recent=True, w_cov=93.37, w_rec=88.32
-    S-3 Resolution state counts: {'live': 129, 'gap': 30, 'dropped': 19, 'dead': 1}
-
-``` csv
-gauge,screen_dropped_share,total_unavailable_share
-acts_of_nature,0.333,0.333
-character_determination_civility,0.000,0.333
-economic_output,0.000,0.000
-education,0.000,0.167
-financial_center,0.000,0.167
-geology,0.183,0.283
-governance_rule_of_law,0.000,0.000
-happiness_index,0.100,0.775
-health_index,0.000,0.000
-indebtedness_gauge,0.300,0.400
-infrastructure_and_investment,0.250,0.333
-innovation_and_technology,0.000,0.367
-internal_conflict,0.000,0.167
-military,0.333,0.417
-productivity_gauge,0.067,0.111
-reserve_currency,0.000,0.000
-resource_allocation_efficiency,0.200,0.200
-trade,0.000,0.000
-wealth_values_gap,0.000,0.000
-```
-
-``` csv
-,gauge_path,nominal_size_share,post_drop_size_share,surviving_comps
-0,strength_determinants/economic_output,0.75,0.750,2
-1,strength_determinants/financial_center,0.50,0.600,7
-2,strength_determinants/military,0.75,0.857,3
-3,strength_determinants/innovation_and_technology,0.50,0.526,7
-4,strength_determinants/trade,0.75,0.750,3
-5,strength_determinants/education,0.50,0.400,8
-6,infrastructure_and_investment,0.50,0.500,8
-7,geology,0.50,0.419,8
-```
-
-    Ledger status counts: {'live': 53, 'gap': 17, 'skipped': 10, 'dropped': 10, 'substitute': 9, 'proxy': 4}
-    Ledger reasons: {'DISCONTINUED': 9, 'NO_CONSUMER': 8, 'PROPRIETARY': 4, 'MANUAL_DOWNLOAD': 4, 'NO_PUBLIC_ROUTE': 4, 'OWNER_SKIP': 3, 'HEAVY': 3, 'PROBED_FAILED': 1, 'LOW_COVERAGE': 1}
-
-``` csv
-,id,indicator,source,page,components,codes_with_data,n_countries,latest_year,status,reason
-0,1,Access to essential health services,Social Progress Imperative,183,1,SH.UHC.SRVS.CV.XD,195,2023.0,substitute,
-1,2,Aerospace and defense sector returns,Thomson Reuters,183,0,,0,NaN,skipped,NO_CONSUMER
-2,3,"Agriculture, forestry, fishing value added",WDI,183,0,,0,NaN,skipped,NO_CONSUMER
-3,4,"AI: new companies, patents, citations",CSET,183,1,,0,NaN,gap,OWNER_SKIP
-4,5,Banking claims by currency and source country,BIS,183,1,BIS.LBS.CROSSBORDER_CLAIMS,48,2025.0,live,
-...,...,...,...,...,...,...,...,...,...,...
-98,W16,WEF: property rights,V-Dem,175,1,VDEM.v2xcl_prpty,176,2025.0,proxy,
-99,W17,Researchers,WDI,179,1,SP.POP.SCIE.RD.P6,145,2024.0,live,
-100,W18,New trademark creation,WDI,179,1,IP.TMK.RSCT,161,2024.0,live,
-101,W19,Transfer payments to households,WDI,181,1,GC.XPN.TRFT.ZS,154,2024.0,live,
-102,W20,Government outlays,WDI,181,1,GC.XPN.TOTL.GD.ZS,161,2024.0,live,
-```
-
-``` python
-# 6. Simplified Non-Stitching Scoring Engine (S-4: internal linear interpolation only, zero extrapolation)
-def _stack_all(m):
-    try:
-        return m.stack(future_stack=True)
-    except TypeError:
-        return m.stack(dropna=False)
-
-def run_gauge_engine(df, trees, year_floor=1950, min_cross_section=30, universe=None, write_outputs=True):
-    countries = list(UNIVERSE if universe is None else universe)
-    non_proj = df[~df["is_projection"].astype(bool)] if (not df.empty and "is_projection" in df.columns) else df
-    if not non_proj.empty:
-        last_actual_year = int(non_proj["year"].max())
-        years = list(range(year_floor, last_actual_year + 1))
-    else:
-        years = [2024]
-
-    resolved_codes = {
-        a.code
-        for _, comps, _ in iter_leaves(trees)
-        if isinstance(comps, list)
-        for c in comps
-        for a in c.get("alts", [])[:1]
-    }
-    code_dirs = defaultdict(set)
-    for _, comps, _ in iter_leaves(trees):
-        if isinstance(comps, list):
-            for c in comps:
-                for a in c.get("alts", [])[:1]:
-                    code_dirs[a.code].add(a.direction)
-
-    # 1. Pivot resolved indicators into consecutive years x countries & apply internal linear interpolation
-    wide = {}
-    if not non_proj.empty and "indicator_code" in non_proj.columns:
-        sub_df = non_proj[non_proj["indicator_code"].isin(resolved_codes)]
-        for code, g in sub_df.groupby("indicator_code"):
-            w = g.pivot_table(index="year", columns="country_code", values="value", aggfunc="first")
-            w = w.reindex(index=years, columns=countries)
-            excl = INELIGIBLE.get(code, set()) if "INELIGIBLE" in globals() else set()
-            if excl:
-                drop_cols = [c for c in w.columns if c in excl]
-                if drop_cols:
-                    w[drop_cols] = np.nan
-            # D19a: internal linear interpolation only; zero extrapolation outside [first, last] actual
-            wide[code] = w.interpolate(method="linear", axis=0, limit_area="inside")
-
-    empty_mat = pd.DataFrame(np.nan, index=years, columns=countries)
-
-    # 2. Rank within each year (post-interpolation) iff n >= min_cross_section
-    ranked_mats = {}
-    rank_support_rows = []
-    min_n = max(2, int(min_cross_section))
-    for code, w in wide.items():
-        counts = w.count(axis=1)
-        for y in years:
-            rank_support_rows.append({"indicator_code": code, "year": y, "n_ranked": int(counts.get(y, 0))})
-        for d in code_dirs.get(code, ()):
-            directed = w * d
-            r_df = empty_mat.copy()
-            for y in years:
-                n = int(counts.get(y, 0))
-                if n >= min_n:
-                    row = directed.loc[y].dropna()
-                    rk = row.rank(method="average", ascending=True)
-                    r_df.loc[y, rk.index] = (rk - 1.0) / (n - 1.0) * 100.0
-            ranked_mats[(code, d)] = r_df
-    df_rank_support = pd.DataFrame(rank_support_rows, columns=["indicator_code", "year", "n_ranked"])
-
-    # 3. Single-series component scores and leaf aggregation
-    comp_score_records, leaf_scores, leaf_w_pres = [], {}, {}
-    for leaf_path, comps, _ in iter_leaves(trees):
-        if not isinstance(comps, list):
-            continue
-        if not comps:
-            leaf_scores[leaf_path] = empty_mat.copy()
-            leaf_w_pres[leaf_path] = pd.DataFrame(0.0, index=years, columns=countries)
-            continue
-        scores, weights = [], []
-        for comp in comps:
-            a = comp["alts"][0]
-            c_score = ranked_mats.get((a.code, a.direction), empty_mat)
-            scores.append(c_score)
-            weights.append(comp.get("weight", 1.0))
-
-            st = _stack_all(c_score).reset_index()
-            st.columns = ["year", "country_code", "score"]
-            st["code"] = a.code
-            st["observed"] = st["score"].notna()
-            st["leaf_path"] = leaf_path
-            st["component_name"] = comp["name"]
-            comp_score_records.append(st)
-
-        num = pd.DataFrame(0.0, index=years, columns=countries)
-        den = num.copy()
-        for wt, s in zip(weights, scores):
-            num += wt * s.fillna(0.0)
-            den += wt * s.notna().astype(float)
-        tot_w = sum(weights)
-        leaf_scores[leaf_path] = num / den.replace(0.0, np.nan)
-        leaf_w_pres[leaf_path] = den / tot_w if tot_w > 0 else den
-
-    comp_cols = ["country_code", "year", "leaf_path", "component_name", "code", "score", "observed"]
-    df_comp_scores = (pd.concat(comp_score_records, ignore_index=True)[comp_cols]
-                      if comp_score_records else pd.DataFrame(columns=comp_cols))
-
-    # 4. Bottom-up node scores; @references evaluated on demand
-    node_scores, node_w_pres, node_records = {}, {}, []
-    done_trees, in_progress = set(), set()
-
-    def eval_tree(name):
-        if name in done_trees or name in in_progress:
-            return
-        in_progress.add(name)
-        walk_eval(trees[name], name)
-        in_progress.discard(name)
-        done_trees.add(name)
-
-    def walk_eval(node, path_str):
-        if "reference" in node:
-            ref_path = "/".join(node["reference"].lstrip("@").split("."))
-            top = ref_path.split("/")[0]
-            if top not in done_trees and top in trees:
-                eval_tree(top)
-            s = node_scores.get(ref_path, empty_mat.copy())
-            wp = node_w_pres.get(ref_path, pd.DataFrame(0.0, index=years, columns=countries))
-        elif "components" in node:
-            s = leaf_scores.get(path_str, empty_mat.copy())
-            wp = leaf_w_pres.get(path_str, pd.DataFrame(0.0, index=years, columns=countries))
-        else:
-            ch_s, ch_w, ch_wp = [], [], []
-            for ch_name, ch_node in node.get("children", {}).items():
-                cs, cwp = walk_eval(ch_node, f"{path_str}/{ch_name}")
-                ch_s.append(cs); ch_w.append(ch_node.get("weight", 1.0)); ch_wp.append(cwp)
-            num = pd.DataFrame(0.0, index=years, columns=countries)
-            den, wpn = num.copy(), num.copy()
-            for wt, cs, cwp in zip(ch_w, ch_s, ch_wp):
-                num += wt * cs.fillna(0.0)
-                den += wt * cs.notna().astype(float)
-                wpn += wt * cwp.fillna(0.0)
-            tot_cw = sum(ch_w)
-            s = num / den.replace(0.0, np.nan)
-            wp = wpn / tot_cw if tot_cw > 0 else wpn
-
-        node_scores[path_str], node_w_pres[path_str] = s, wp
-        rec = _stack_all(s).reset_index()
-        rec.columns = ["year", "country_code", "score"]
-        rec["weight_present"] = _stack_all(wp).values
-        rec["node_path"] = path_str
-        node_records.append(rec)
-        return s, wp
-
-    for tree_name in trees:
-        eval_tree(tree_name)
-
-    node_cols = ["country_code", "year", "node_path", "score", "weight_present"]
-    df_node_scores = (pd.concat(node_records, ignore_index=True)[node_cols]
-                      if node_records else pd.DataFrame(columns=node_cols))
-
-    if write_outputs:
-        df_comp_scores.to_parquet(OUT_DIR / "component_scores.parquet", index=False)
-        df_node_scores.to_parquet(OUT_DIR / "node_scores.parquet", index=False)
-        df_rank_support.to_parquet(OUT_DIR / "rank_support.parquet", index=False)
-        print("Engine complete! Outputs written to data/dalitest/out/.")
-    return df_comp_scores, df_node_scores, df_rank_support
-
-df_comp_scores, df_node_scores, df_rank_support = run_gauge_engine(
-    df_master, trees_resolved, year_floor=YEAR_FLOOR, min_cross_section=MIN_CROSS_SECTION
-)
-```
-
-    Engine complete! Outputs written to data/dalitest/out/.
-
-``` python
-# 6c. Quality-Only Views & Empire Score Quality-Only (M-4)
-def quality_only_scores(df_comp, trees):
-    out = []
-    for path, node, _ in iter_leaf_nodes(trees):
-        if "size_share" not in node:
-            continue
-        w = {c["name"]: c["weight"] for c in node["components"] if c.get("kind") == "intensity"}
-        if not w:
-            continue
-        sub = df_comp[(df_comp["leaf_path"] == path) & df_comp["component_name"].isin(w) & df_comp["score"].notna()].copy()
-        if sub.empty:
-            continue
-        sub["w"] = sub["component_name"].map(w)
-        sub["ws"] = sub["score"] * sub["w"]
-        g = sub.groupby(["country_code", "year"], as_index=False).agg(ws=("ws", "sum"), w=("w", "sum"))
-        g["score"] = g["ws"] / g["w"]
-        g["weight_present"] = g["w"] / sum(w.values())
-        g["gauge_path"] = path
-        out.append(g[["country_code", "year", "gauge_path", "score", "weight_present"]])
-    return pd.concat(out, ignore_index=True) if out else pd.DataFrame(columns=["country_code", "year", "gauge_path", "score", "weight_present"])
-
-def empire_quality_scores(df_qual):
-    """M-4: Renormalised D15 weights across the 6 intensity-tagged determinants (competitiveness & reserve_currency excluded)."""
-    q_dets = ["economic_output", "financial_center", "military", "innovation_and_technology", "trade", "education"]
-    q_weights = {f"strength_determinants/{k}": EMPIRE_RAW[k] for k in q_dets}
-    tot_qw = sum(q_weights.values())
-    sub = df_qual[df_qual["gauge_path"].isin(q_weights) & df_qual["score"].notna()].copy()
-    if sub.empty:
-        return pd.DataFrame(columns=["country_code", "year", "score", "weight_present"])
-    sub["w"] = sub["gauge_path"].map(q_weights)
-    sub["ws"] = sub["score"] * sub["w"]
-    g = sub.groupby(["country_code", "year"], as_index=False).agg(ws=("ws", "sum"), w=("w", "sum"))
-    g["score"] = g["ws"] / g["w"]
-    g["weight_present"] = g["w"] / tot_qw
-    return g[["country_code", "year", "score", "weight_present"]]
-
-df_quality_scores = quality_only_scores(df_comp_scores, trees_resolved)
-df_empire_quality = empire_quality_scores(df_quality_scores)
-print("Empire Score Quality-only computed over 6 intensity-tagged determinants (competitiveness and reserve_currency excluded: no Quality-only view).")
-
-_resolved_kinded = [p for p, n, _ in iter_leaf_nodes(trees_resolved) if "size_share" in n]
-_tot = df_node_scores[df_node_scores["node_path"].isin(_resolved_kinded)].rename(columns={"node_path": "gauge_path", "score": "total"})
-df_views = _tot.merge(
-    df_quality_scores.rename(columns={"score": "quality_only", "weight_present": "wp_quality"}),
-    on=["country_code", "year", "gauge_path"], how="left",
-)
-_v = df_views[(df_views["year"] == ASOF_YEAR) & df_views["country_code"].isin(DALIO_24)].copy()
-_v = _v.assign(gauge=_v["gauge_path"].str.split("/").str[-1])
-print(f"Total vs Quality-only at {ASOF_YEAR} (Dalio-24), 0-100 percent ranks:")
-display(_v.pivot_table(index="country_code", columns="gauge", values=["total", "quality_only"]).round(0))
-```
-
-    Empire Score Quality-only computed over 6 intensity-tagged determinants (competitiveness and reserve_currency excluded: no Quality-only view).
-    Total vs Quality-only at 2023 (Dalio-24), 0-100 percent ranks:
-
-``` csv
-gauge.country_code,quality_only.economic_output,quality_only.education,quality_only.financial_center,quality_only.geology,quality_only.infrastructure_and_investment,quality_only.innovation_and_technology,quality_only.military,quality_only.trade,total.economic_output,total.education,total.financial_center,total.geology,total.infrastructure_and_investment,total.innovation_and_technology,total.military,total.trade
-ARG,64.0,59.0,NaN,66.0,49.0,42.0,54.0,38.0,80.0,71.0,40.0,77.0,64.0,55.0,59.0,65.0
-AUS,88.0,88.0,84.0,84.0,71.0,80.0,95.0,80.0,90.0,88.0,83.0,89.0,80.0,85.0,74.0,87.0
-BRA,55.0,42.0,79.0,84.0,44.0,61.0,53.0,38.0,86.0,65.0,71.0,90.0,68.0,74.0,66.0,76.0
-CAN,86.0,90.0,89.0,80.0,68.0,79.0,84.0,81.0,91.0,89.0,90.0,87.0,81.0,85.0,72.0,91.0
-CHE,96.0,88.0,87.0,55.0,86.0,88.0,84.0,97.0,85.0,81.0,85.0,52.0,84.0,86.0,66.0,93.0
-CHN,60.0,63.0,85.0,42.0,93.0,78.0,64.0,45.0,90.0,81.0,88.0,66.0,96.0,89.0,94.0,86.0
-DEU,90.0,85.0,74.0,50.0,71.0,90.0,87.0,86.0,95.0,90.0,84.0,64.0,83.0,94.0,74.0,96.0
-ESP,79.0,61.0,72.0,56.0,69.0,65.0,80.0,72.0,89.0,74.0,76.0,66.0,79.0,76.0,70.0,87.0
-FRA,85.0,75.0,NaN,55.0,64.0,84.0,88.0,78.0,93.0,83.0,93.0,69.0,79.0,89.0,96.0,93.0
-GBR,85.0,92.0,NaN,55.0,58.0,88.0,93.0,79.0,93.0,93.0,96.0,65.0,76.0,92.0,97.0,92.0
-IDN,45.0,27.0,64.0,81.0,75.0,32.0,33.0,29.0,84.0,44.0,57.0,88.0,82.0,60.0,62.0,72.0
-IND,33.0,33.0,85.0,45.0,74.0,67.0,40.0,19.0,82.0,63.0,75.0,67.0,85.0,81.0,90.0,75.0
-ITA,84.0,59.0,NaN,40.0,66.0,71.0,81.0,75.0,92.0,74.0,73.0,55.0,76.0,81.0,72.0,91.0
-JPN,81.0,85.0,91.0,35.0,80.0,91.0,73.0,65.0,94.0,89.0,93.0,53.0,88.0,95.0,71.0,89.0
-KOR,84.0,90.0,91.0,33.0,92.0,99.0,90.0,77.0,91.0,88.0,83.0,48.0,93.0,97.0,74.0,91.0
-MEX,59.0,38.0,57.0,56.0,58.0,28.0,51.0,57.0,85.0,61.0,59.0,71.0,74.0,51.0,65.0,85.0
-NLD,94.0,82.0,NaN,70.0,73.0,85.0,91.0,96.0,88.0,82.0,84.0,63.0,80.0,87.0,71.0,97.0
-RUS,74.0,75.0,62.0,87.0,72.0,67.0,86.0,48.0,92.0,82.0,68.0,96.0,83.0,77.0,97.0,80.0
-SAU,91.0,56.0,74.0,64.0,89.0,52.0,98.0,70.0,91.0,69.0,66.0,71.0,88.0,62.0,76.0,83.0
-SGP,99.0,77.0,86.0,39.0,81.0,95.0,99.0,99.0,86.0,69.0,85.0,38.0,83.0,91.0,72.0,96.0
-TUR,70.0,55.0,72.0,42.0,82.0,69.0,66.0,54.0,88.0,71.0,66.0,60.0,88.0,77.0,68.0,78.0
-USA,95.0,93.0,92.0,68.0,64.0,96.0,99.0,68.0,98.0,96.0,96.0,81.0,82.0,98.0,100.0,92.0
-ZAF,45.0,55.0,83.0,73.0,38.0,34.0,36.0,41.0,74.0,70.0,67.0,79.0,55.0,53.0,53.0,70.0
-```
-
-``` python
-# 7a. QA Reports (S-5, M-8: displayed, not saved)
-from IPython.display import display
 
 def show(title, df, n=60):
     print(f"=== {title} ({len(df)} rows) ===")
@@ -4096,10 +9197,10 @@ def _gauge(leaf_path):
     p = leaf_path.split("/")
     return p[1] if p[0] == "strength_determinants" else p[0]
 
-# 1. Series health (from df_cov + S-2 screen)
-_src_map = df_master.groupby("indicator_code")["source"].first().to_dict()
-_proj_map = df_master.groupby("indicator_code")["is_projection"].any().to_dict()
-_deg_map = df_master.groupby("indicator_code")["value"].nunique().lt(5).to_dict()
+# 1. Series health (df_cov + S-2)
+_src_map = df_full.groupby("indicator_code")["source"].first().to_dict()
+_proj_map = df_full.groupby("indicator_code")["is_projection"].any().to_dict()
+_deg_map = df_full.groupby("indicator_code")["value"].nunique().lt(5).to_dict()
 
 df_health = df_screen.copy()
 df_health["gauge"] = df_health["indicator_code"].map(lambda c: _gauge(code_leaf_map[c][0]) if code_leaf_map.get(c) else "unassigned")
@@ -4130,7 +9231,7 @@ df_registry["status"] = df_registry["code"].map(classify_series)
 df_registry["leaves"] = df_registry["code"].map(lambda c: "; ".join(sorted(set(code_leaf_map.get(c, [])))))
 print("2. Registry status counts:", df_registry["status"].value_counts().to_dict())
 
-# 3. Candidate coverage & dead candidates
+# 3. Dead candidates
 cov_rows = []
 for _lp, _comps, _ in iter_leaves(RAY_DALIO_GAUGE_TREES):
     if isinstance(_comps, list):
@@ -4142,12 +9243,12 @@ for _lp, _comps, _ in iter_leaves(RAY_DALIO_GAUGE_TREES):
                     "leaf": _lp, "component": _c["name"], "alt_index": i, "code": a.code, "tier": a.tier,
                     "countries": len(rep),
                     "weighted_cov_%": round(OBS_WEIGHTS[list(rep)].sum() * 100, 1) if rep else 0.0,
-                    "gap": a.status == "GAP", "reason": a.reason or "", "dead": (not rep) and a.status != "GAP",
+                    "dead": not rep,
                 })
 df_alt_cov = pd.DataFrame(cov_rows)
-show("3. Dead candidates (in tree, not GAP, 0 rows)", df_alt_cov[df_alt_cov["dead"]], None)
+show("3. Dead candidates (in live tree, 0 rows)", df_alt_cov[df_alt_cov["dead"]], None)
 
-# 4. Effective-weights tree export (M-8)
+# 4. Effective-weights tree export
 _res_map = df_resolution.set_index(["leaf_path", "component"]).to_dict("index")
 eff_rows = []
 for _lp, _node, _lw in iter_leaf_nodes(RAY_DALIO_GAUGE_TREES):
@@ -4162,23 +9263,10 @@ for _lp, _node, _lw in iter_leaf_nodes(RAY_DALIO_GAUGE_TREES):
             "resolved_code": rinfo.get("resolved_code", ""),
             "resolved_tier": rinfo.get("resolved_tier", "") or "none",
             "state": rinfo.get("state", "dead"),
-            "drop_reason": rinfo.get("reason", ""),
-            "alts": " > ".join(f"{a.code}[{a.tier[:3]},{a.direction:+d}" + (f",{a.reason}" if a.status == "GAP" else "") + "]" for a in _c["alts"]),
+            "alts": " > ".join(f"{a.code}[{a.tier[:3]},{a.direction:+d}]" for a in _c["alts"]),
         })
 df_eff = pd.DataFrame(eff_rows)
-show("4. Tree export / effective weights (M-8)", df_eff, 25)
-
-def _share(col):
-    t = df_eff.pivot_table(index="gauge", columns=col, values="effective_weight", aggfunc="sum", fill_value=0.0)
-    return t.div(t.sum(axis=1), axis=0).round(3)
-
-_dropped_share = (df_eff.assign(_is_drop=df_eff["state"] != "live")
-                  .groupby("gauge")
-                  .apply(lambda g: g.loc[g["_is_drop"], "effective_weight"].sum() / g["effective_weight"].sum())
-                  .rename("unavailable_share").round(3).to_frame())
-eff_summary = pd.concat({"by_state": _share("state"), "by_tier": _share("resolved_tier"), "by_basis": _share("basis"), "summary": _dropped_share}, axis=1)
-print("Share of each gauge's nominal weight (competitiveness is a @reference and not expanded here):")
-display(eff_summary)
+show("4. Tree export / effective weights", df_eff, 25)
 
 # 5. Direction map (ambiguous signs)
 dir_rows = []
@@ -4186,12 +9274,12 @@ for _lp, _comps, _ in iter_leaves(RAY_DALIO_GAUGE_TREES):
     if isinstance(_comps, list):
         for _c in _comps:
             for a in _c["alts"]:
-                amb = any(k in a.code for k in ["CPI", "INFLATION", "CBPOL", "TRFT", "TOTL.GD.ZS", "EPL", "COLLECTIVE"]) or ("cost" in _c["name"] and "GDP" in a.code)
+                amb = any(k in a.code for k in ["CPI", "PCPIPCH", "INFLATION", "CBPOL", "REAL_POLICY", "TRFT", "TOTL.GD.ZS", "EPL", "COLLECTIVE"])
                 dir_rows.append({"code": a.code, "leaf_path": _lp, "direction": a.direction, "ambiguous": amb, "tier": a.tier})
 df_dir = pd.DataFrame(dir_rows).drop_duplicates(["code", "leaf_path"])
 show("5. Direction map: ambiguous signs", df_dir[df_dir["ambiguous"]], None)
 
-# 6. Agreement between alternatives (S-5: direction-signed value * direction)
+# 6. Agreement between alternatives (direction-signed)
 agree = []
 for _lp, _comps, _ in iter_leaves(RAY_DALIO_GAUGE_TREES):
     if isinstance(_comps, list):
@@ -4218,132 +9306,148 @@ show("6. Agreement between alternatives (direction-signed)", df_agreement, None)
 show("7. Resolution table (S-3)", df_resolution, None)
 ```
 
-    === 1. Series health (df_cov + S-2) (217 rows) ===
+    Agreement HDR.MYS vs BAR.SCHL.25UP -> 2000: rho=0.954 (n=143), 2005: rho=0.961 (n=143), 2010: rho=0.969 (n=143)
+    Agreement HDR.EYS vs BAR.SCHL.25UP -> 2000: rho=0.819 (n=142), 2005: rho=0.830 (n=143), 2010: rho=0.821 (n=143)
+    Ledger status counts: {'live': 59, 'gap': 16, 'skipped': 10, 'substitute': 9, 'proxy': 6, 'dropped': 6}
+    Ledger reasons: {'NO_CONSUMER': 8, 'NO_PUBLIC_ROUTE': 5, 'OWNER_SKIP': 4, 'PROPRIETARY': 4, 'DISCONTINUED': 4, 'MANUAL_DOWNLOAD': 3, 'HEAVY': 3, 'LOW_COVERAGE': 1}
 
-``` csv
+
+
+```csv
+,id,indicator,source,page,components,codes_with_data,n_countries,latest_year,status,reason
+0,1,Access to essential health services,Social Progress Imperative,183,1,SH.UHC.SRVS.CV.XD,195,2023.0,substitute,
+1,2,Aerospace and defense sector returns,Thomson Reuters,183,0,,0,NaN,skipped,NO_CONSUMER
+2,3,"Agriculture, forestry, fishing value added",WDI,183,0,,0,NaN,skipped,NO_CONSUMER
+3,4,"AI: new companies, patents, citations",CSET,183,0,,0,NaN,gap,OWNER_SKIP
+4,5,Banking claims by currency and source country,BIS,183,1,BIS.LBS.CROSSBORDER_CLAIMS,48,2025.0,live,
+...,...,...,...,...,...,...,...,...,...,...
+101,W17,Researchers,WDI,179,1,SP.POP.SCIE.RD.P6,145,2024.0,live,
+102,W18,New trademark creation,WDI,179,1,DERIVED.PER_CAPITA.IP_TMK_RSCT,161,2024.0,live,
+103,W19,Transfer payments to households,WDI,181,2,GC.XPN.TRFT.ZS,154,2024.0,live,
+104,W20,Government outlays,WDI,181,1,GC.XPN.TOTL.GD.ZS,161,2024.0,live,
+105,W21,"Working-age population growth, 10y fwd",World Bank,148,1,DERIVED.WORKING_AGE_GROWTH_FWD10,216,2025.0,live,
+```
+
+
+
+    === 1. Series health (df_cov + S-2) (243 rows) ===
+
+
+
+```csv
 ,gauge,indicator_code,source,n_eligible,n_countries,eligible_cov_%,weighted_cov_%,weighted_recent_%,latest_actual_year,rankable_recent,flagged,screen_reason,degenerate,has_projection
-24,acts_of_nature,COVID.EXCESS_MORTALITY_PSCORE,OWID,250,125,50.0,93.08,0.00,2022,False,True,DISCONTINUED,False,False
-117,acts_of_nature,NDGAIN.READINESS,ND-GAIN,250,192,76.8,91.54,91.54,2024,True,False,,False,False
-118,acts_of_nature,NDGAIN.VULNERABILITY,ND-GAIN,250,190,76.0,91.54,91.54,2024,True,False,,False,False
-126,economic_output,NY.GDP.MKTP.PP.KD,WB-WDI,250,199,79.6,97.45,97.41,2025,True,False,,False,False
-128,economic_output,NY.GDP.PCAP.PP.KD,WB-WDI,250,199,79.6,97.45,97.41,2025,True,False,,False,False
+29,acts_of_nature,DERIVED.EMDAT_DISASTER_MORT_5Y_PC,DERIVED,250,203,81.2,94.61,94.61,2025,True,False,,False,False
+141,acts_of_nature,NDGAIN.READINESS,ND-GAIN,250,192,76.8,91.54,91.54,2024,True,False,,False,False
+142,acts_of_nature,NDGAIN.VULNERABILITY,ND-GAIN,250,190,76.0,91.54,91.54,2024,True,False,,False,False
+150,economic_output,NY.GDP.MKTP.PP.KD,WB-WDI,250,199,79.6,97.45,97.45,2025,True,False,,False,False
+152,economic_output,NY.GDP.PCAP.PP.KD,WB-WDI,250,199,79.6,97.45,97.45,2025,True,False,,False,False
 ...,...,...,...,...,...,...,...,...,...,...,...,...,...,...
-209,wealth_values_gap,VDEM.v2xeg_eqdr,VDEM,250,176,70.4,94.63,94.63,2025,True,False,,False,False
-139,wealth_values_gap,PIP.DECILE10,WB-PIP,250,172,68.8,89.38,48.09,2025,True,False,,False,False
-140,wealth_values_gap,PIP.GINI,WB-PIP,250,172,68.8,89.38,48.09,2025,True,False,,False,False
-165,wealth_values_gap,SI.DST.10TH.10,WB-WDI,250,171,68.4,87.68,48.09,2025,True,False,,False,False
-166,wealth_values_gap,SI.POV.GINI,WB-WDI,250,171,68.4,87.68,48.09,2025,True,False,,False,False
+233,wealth_values_gap,VDEM.v2xeg_eqdr,VDEM,250,176,70.4,94.63,94.63,2025,True,False,,False,False
+164,wealth_values_gap,PIP.DECILE10,WB-PIP,250,172,68.8,89.38,63.00,2025,True,False,,False,False
+165,wealth_values_gap,PIP.GINI,WB-PIP,250,172,68.8,89.38,63.00,2025,True,False,,False,False
+189,wealth_values_gap,SI.DST.10TH.10,WB-WDI,250,171,68.4,87.68,63.00,2025,True,False,,False,False
+190,wealth_values_gap,SI.POV.GINI,WB-WDI,250,171,68.4,87.68,63.00,2025,True,False,,False,False
 ```
 
-    2. Registry status counts: {'wired': 145, 'stand_in': 43, 'derived_input': 27, 'carried': 2}
-    === 3. Dead candidates (in tree, not GAP, 0 rows) (1 rows) ===
 
-``` csv
-,leaf,component,alt_index,code,tier,countries,weighted_cov_%,gap,reason,dead
-170,strength_determinants/education,prm_enrolment,0,SE.PRM.ENRL,exact,0,0.0,False,,True
+
+    2. Registry status counts: {'wired': 132, 'stand_in': 41, 'derived_input': 38, 'carried': 3}
+    === 3. Dead candidates (in live tree, 0 rows) (0 rows) ===
+
+
+
+```csv
+,leaf,component,alt_index,code,tier,countries,weighted_cov_%,dead
 ```
 
-    === 4. Tree export / effective weights (M-8) (179 rows) ===
 
-``` csv
-,gauge,leaf_path,component,kind,basis,page,cites,nominal_weight,effective_weight,effective_provenance,resolved_code,resolved_tier,state,drop_reason,alts
-0,health_index,health_index,life_expectancy,,appendix,136,[W01],0.300000,0.300000,appendix,SP.DYN.LE00.IN,exact,live,,"SP.DYN.LE00.IN[exa,+1]"
-1,health_index,health_index,food_insecurity,,appendix,136,[43],0.150000,0.150000,appendix,SN.ITK.DEFC.ZS,exact,live,,"SN.ITK.DEFC.ZS[exa,-1] > SN.ITK.MSFI.ZS[pro,-1]"
-2,health_index,health_index,essential_health_services,,appendix,136,[1],0.150000,0.150000,appendix,SH.UHC.SRVS.CV.XD,substitute_source,live,,"SH.UHC.SRVS.CV.XD[sub,+1]"
-3,health_index,health_index,child_mortality,,appendix,136,[8],0.100000,0.100000,appendix,SH.DYN.MORT,substitute_source,live,,"SH.DYN.MORT[sub,-1]"
-4,health_index,health_index,homicide,,appendix,136,[27],0.075000,0.075000,appendix,VC.IHR.PSRC.P5,substitute_source,live,,"VC.IHR.PSRC.P5[sub,-1]"
-5,health_index,health_index,displaced_population,,appendix,136,[41],0.075000,0.075000,appendix,UNHCR.DISPLACED_PCT_POP,substitute_source,live,,"UNHCR.DISPLACED_PCT_POP[sub,-1]"
-6,health_index,health_index,air_pollution,,appendix,136,[39],0.050000,0.050000,appendix,EN.ATM.PM25.MC.M3,substitute_source,live,,"EN.ATM.PM25.MC.M3[sub,-1]"
-7,health_index,health_index,safely_managed_drinking_water,,appendix,136,[42],0.050000,0.050000,appendix,SH.H2O.SMDW.ZS,exact,live,,"SH.H2O.SMDW.ZS[exa,+1] > SH.H2O.BASW.ZS[pro,+1]"
-8,health_index,health_index,basic_sanitation,,appendix,136,[W02],0.050000,0.050000,appendix,SH.STA.BASS.ZS,exact,live,,"SH.STA.BASS.ZS[exa,+1] > SH.STA.SMSS.ZS[pro,+1]"
-9,happiness_index,happiness_index,share_reported_happy,,appendix,136,[WVS],0.225000,0.225000,appendix,,none,gap,MANUAL_DOWNLOAD,"WVS.HAPPY[exa,+1,MANUAL_DOWNLOAD]"
-10,happiness_index,happiness_index,share_reported_daily_enjoyment,,appendix_concept,136,[WHR_AFF],0.225000,0.225000,heuristic,,none,gap,PROBED_FAILED,"WHR.POSITIVE_AFFECT[exa,+1,PROBED_FAILED]"
-11,happiness_index,happiness_index,life_satisfaction,,appendix,136,"[WHR_AFF, W03]",0.225000,0.225000,appendix,WHR.LIFE_LADDER,exact,live,,"WHR.LIFE_LADDER[exa,+1] > WHR.CANTRIL_LADDER[s..."
-12,happiness_index,happiness_index,good_social_support_network,,appendix,136,[WHR_AFF],0.225000,0.225000,appendix,,none,gap,PROBED_FAILED,"WHR.SOCIAL_SUPPORT[exa,+1,PROBED_FAILED]"
-13,happiness_index,happiness_index,suicide_rate,,appendix,136,[56],0.100000,0.100000,appendix,,none,dropped,DISCONTINUED,"SH.STA.SUIC.P5[exa,-1]"
-14,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_ge...,cost_proxy,,appendix_concept,160,[WAGE],0.333333,0.058333,heuristic,IMF.NGDPDPC,proxy_concept,live,,"IMF.NGDPDPC[pro,-1] > NY.GDP.PCAP.CD[pro,-1]"
-15,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_ge...,quality,,appendix_concept,162,[29],0.333333,0.058333,heuristic,DERIVED.PISA_MEAN,exact,live,,"DERIVED.PISA_MEAN[exa,+1] > HD.HCI.HLOS[pro,+1..."
-16,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_ge...,attainment,,appendix,162,[16],0.333333,0.058333,heuristic,HDR.MYS,substitute_source,live,,"BAR.SCHL.25UP[exa,+1] > HDR.MYS[sub,+1] > HDR...."
-17,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_ge...,cost_proxy,,appendix_concept,165,[WAGE],0.500000,0.087500,heuristic,IMF.NGDPDPC,proxy_concept,live,,"IMF.NGDPDPC[pro,-1] > NY.GDP.PCAP.CD[pro,-1]"
-18,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_ge...,output_per_worker,,appendix,165,[48],0.500000,0.087500,heuristic,PWT.RGDPO_PER_WORKER,exact,live,,"PWT.RGDPO_PER_WORKER[exa,+1] > SL.GDP.PCAP.EM...."
-19,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_ge...,avg_hours,,appendix,158,[28],0.666667,0.116667,appendix,ILO.HOURS_WEEKLY_MALE,exact,live,,"ILO.HOURS_WEEKLY_MALE[exa,+1] > ILO.HOURS_WEEK..."
-20,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_ge...,dependency_ratio_10y_fwd_change,,appendix,158,[W04],0.333333,0.058333,appendix,DERIVED.DEPENDENCY_RATIO_CHG_FWD10,exact,live,,"DERIVED.DEPENDENCY_RATIO_CHG_FWD10[exa,-1]"
-21,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_ge...,investment_pct_gdp,,appendix,158,[W05],0.176136,0.030824,appendix,NE.GDI.FTOT.ZS,exact,live,,"NE.GDI.FTOT.ZS[exa,+1] > IMF.NID_NGDP[pro,+1] ..."
-22,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_ge...,household_savings_rate,,appendix,158,[OECD_SAV],0.176136,0.030824,appendix,IMF.NGSD_NGDP,proxy_concept,live,,"OECD.HH_SAVINGS_RATE[exa,+1] > IMF.NGSD_NGDP[p..."
-23,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_ge...,capital_productivity,,appendix,158,[W08],0.176136,0.030824,appendix,DERIVED.CAPITAL_PRODUCTIVITY,exact,live,,"DERIVED.CAPITAL_PRODUCTIVITY[exa,+1]"
-24,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_ge...,capital_stock_growth,,appendix,158,[W09],0.176136,0.030824,appendix,PWT.RKNA_GROWTH,exact,live,,"PWT.RKNA_GROWTH[exa,+1]"
+
+    === 4. Tree export / effective weights (140 rows) ===
+
+
+
+```csv
+,gauge,leaf_path,component,kind,basis,page,cites,nominal_weight,effective_weight,effective_provenance,resolved_code,resolved_tier,state,alts
+0,health_index,health_index,life_expectancy,,appendix,136,[W01],0.300000,0.300000,appendix,SP.DYN.LE00.IN,exact,live,"SP.DYN.LE00.IN[exa,+1]"
+1,health_index,health_index,food_insecurity,,appendix,136,[43],0.150000,0.150000,appendix,SN.ITK.DEFC.ZS,exact,live,"SN.ITK.DEFC.ZS[exa,-1] > SN.ITK.MSFI.ZS[pro,-1]"
+2,health_index,health_index,essential_health_services,,appendix,136,[1],0.150000,0.150000,appendix,SH.UHC.SRVS.CV.XD,substitute_source,live,"SH.UHC.SRVS.CV.XD[sub,+1]"
+3,health_index,health_index,child_mortality,,appendix,136,[8],0.100000,0.100000,appendix,SH.DYN.MORT,substitute_source,live,"SH.DYN.MORT[sub,-1]"
+4,health_index,health_index,homicide,,appendix,136,[27],0.075000,0.075000,appendix,VC.IHR.PSRC.P5,substitute_source,live,"VC.IHR.PSRC.P5[sub,-1]"
+5,health_index,health_index,displaced_population,,appendix,136,[41],0.075000,0.075000,appendix,UNHCR.DISPLACED_PCT_POP,substitute_source,live,"UNHCR.DISPLACED_PCT_POP[sub,-1]"
+6,health_index,health_index,air_pollution,,appendix,136,[39],0.050000,0.050000,appendix,EN.ATM.PM25.MC.M3,substitute_source,live,"EN.ATM.PM25.MC.M3[sub,-1]"
+7,health_index,health_index,safely_managed_drinking_water,,appendix,136,[42],0.050000,0.050000,appendix,SH.H2O.SMDW.ZS,exact,live,"SH.H2O.SMDW.ZS[exa,+1] > SH.H2O.BASW.ZS[pro,+1]"
+8,health_index,health_index,basic_sanitation,,appendix,136,[W02],0.050000,0.050000,appendix,SH.STA.BASS.ZS,exact,live,"SH.STA.BASS.ZS[exa,+1] > SH.STA.SMSS.ZS[pro,+1]"
+9,happiness_index,happiness_index,life_satisfaction,,appendix,136,"[WHR_AFF, W03]",1.000000,1.000000,appendix,WHR.LIFE_LADDER,exact,live,"WHR.LIFE_LADDER[exa,+1] > WHR.CANTRIL_LADDER[s..."
+10,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_ge...,quality,,appendix_concept,162,[29],0.500000,0.087500,heuristic,DERIVED.PISA_MEAN,exact,live,"DERIVED.PISA_MEAN[exa,+1] > HD.HCI.HLOS[pro,+1..."
+11,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_ge...,attainment,,appendix,162,[16],0.500000,0.087500,heuristic,HDR.MYS,substitute_source,live,"BAR.SCHL.25UP[exa,+1] > HDR.MYS[sub,+1] > HDR...."
+12,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_ge...,output_per_worker,,appendix,165,[48],1.000000,0.175000,heuristic,PWT.RGDPO_PER_WORKER,exact,live,"PWT.RGDPO_PER_WORKER[exa,+1] > SL.GDP.PCAP.EM...."
+13,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_ge...,avg_hours,,appendix,158,[28],0.666667,0.116667,appendix,ILO.HOURS_WEEKLY_MALE,exact,live,"ILO.HOURS_WEEKLY_MALE[exa,+1] > ILO.HOURS_WEEK..."
+14,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_ge...,dependency_ratio_10y_fwd_change,,appendix,158,[W04],0.333333,0.058333,appendix,DERIVED.DEPENDENCY_RATIO_CHG_FWD10,exact,live,"DERIVED.DEPENDENCY_RATIO_CHG_FWD10[exa,-1]"
+15,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_ge...,investment_pct_gdp,,appendix,158,[W05],0.176136,0.030824,appendix,NE.GDI.FTOT.ZS,exact,live,"NE.GDI.FTOT.ZS[exa,+1] > IMF.NID_NGDP[pro,+1] ..."
+16,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_ge...,household_savings_rate,,appendix,158,[OECD_SAV],0.176136,0.030824,appendix,OECD.HH_SAVINGS_RATE,exact,live,"OECD.HH_SAVINGS_RATE[exa,+1] > IMF.NGSD_NGDP[p..."
+17,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_ge...,capital_productivity,,appendix,158,[W08],0.176136,0.030824,appendix,DERIVED.CAPITAL_PRODUCTIVITY,exact,live,"DERIVED.CAPITAL_PRODUCTIVITY[exa,+1]"
+18,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_ge...,capital_stock_growth,,appendix,158,[W09],0.176136,0.030824,appendix,PWT.RKNA_GROWTH,exact,live,"PWT.RKNA_GROWTH[exa,+1]"
+19,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_ge...,income_volatility,,appendix,158,"[49, W06]",0.147727,0.025852,appendix,DERIVED.GDP_GROWTH_VOL10,exact,live,"DERIVED.GDP_GROWTH_VOL10[exa,-1]"
+20,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_ge...,inflation_volatility,,appendix,158,[W07],0.147727,0.025852,appendix,DERIVED.INFLATION_VOL10,exact,live,"DERIVED.INFLATION_VOL10[exa,-1]"
+21,productivity_gauge,productivity_gauge/culture/corruption,transparency_index,,appendix,171,[W10],0.500000,0.025000,appendix,TI.CPI,exact,live,"TI.CPI[exa,+1] > CC.EST[pro,+1]"
+22,productivity_gauge,productivity_gauge/culture/corruption,surveys_diversion_funds,,appendix_concept,171,"[46, W11]",0.166667,0.008333,heuristic,VDEM.v2exthftps,exact,live,"VDEM.v2exthftps[exa,+1] > VDEM.v2x_pubcorr[pro..."
+23,productivity_gauge,productivity_gauge/culture/corruption,surveys_irregular_payments,,appendix_concept,171,"[46, W12]",0.166667,0.008333,heuristic,VDEM.v2excrptps,exact,live,"VDEM.v2excrptps[exa,+1] > VDEM.v2x_execorr[pro..."
+24,productivity_gauge,productivity_gauge/culture/corruption,surveys_favoritism,,appendix_concept,171,"[51, W13]",0.166667,0.008333,heuristic,VDEM.v2clrspct,exact,live,"VDEM.v2clrspct[exa,+1] > GE.EST[pro,+1]"
 ```
 
-    Share of each gauge's nominal weight (competitiveness is a @reference and not expanded here):
 
-``` csv
-gauge,by_state.dead,by_state.dropped,by_state.gap,by_state.live,by_tier.exact,by_tier.none,by_tier.proxy_concept,by_tier.substitute_source,by_basis.appendix,by_basis.appendix_concept,by_basis.appendix_source,summary.unavailable_share
-acts_of_nature,0.000,0.333,0.000,0.667,0.000,0.333,0.333,0.333,1.000,0.000,0.000,0.333
-character_determination_civility,0.000,0.000,0.333,0.667,0.667,0.333,0.000,0.000,1.000,0.000,0.000,0.333
-economic_output,0.000,0.000,0.000,1.000,1.000,0.000,0.000,0.000,0.000,1.000,0.000,0.000
-education,0.167,0.000,0.000,0.833,0.750,0.167,0.000,0.083,0.417,0.583,0.000,0.167
-financial_center,0.000,0.000,0.167,0.833,0.833,0.167,0.000,0.000,0.200,0.800,0.000,0.167
-geology,0.000,0.183,0.100,0.717,0.717,0.283,0.000,0.000,0.300,0.700,0.000,0.283
-governance_rule_of_law,0.000,0.000,0.000,1.000,0.000,0.000,0.250,0.750,0.000,1.000,0.000,0.000
-happiness_index,0.000,0.100,0.675,0.225,0.225,0.775,0.000,0.000,0.775,0.225,0.000,0.775
-health_index,0.000,0.000,0.000,1.000,0.550,0.000,0.000,0.450,1.000,0.000,0.000,0.000
-indebtedness_gauge,0.000,0.300,0.100,0.600,0.550,0.400,0.050,0.000,0.000,1.000,0.000,0.400
-infrastructure_and_investment,0.000,0.250,0.083,0.667,0.583,0.333,0.000,0.083,0.000,0.417,0.583,0.333
-innovation_and_technology,0.000,0.000,0.367,0.633,0.550,0.367,0.083,0.000,0.633,0.367,0.000,0.367
-internal_conflict,0.000,0.000,0.167,0.833,0.333,0.167,0.333,0.167,0.667,0.333,0.000,0.167
-military,0.000,0.333,0.083,0.583,0.583,0.417,0.000,0.000,0.250,0.750,0.000,0.417
-productivity_gauge,0.000,0.067,0.045,0.889,0.612,0.111,0.209,0.068,0.742,0.258,0.000,0.111
-reserve_currency,0.000,0.000,0.000,1.000,1.000,0.000,0.000,0.000,0.000,1.000,0.000,0.000
-resource_allocation_efficiency,0.000,0.200,0.000,0.800,0.800,0.200,0.000,0.000,0.000,1.000,0.000,0.200
-trade,0.000,0.000,0.000,1.000,1.000,0.000,0.000,0.000,0.000,1.000,0.000,0.000
-wealth_values_gap,0.000,0.000,0.000,1.000,0.714,0.000,0.286,0.000,0.714,0.286,0.000,0.000
-```
 
-    === 5. Direction map: ambiguous signs (19 rows) ===
+    === 5. Direction map: ambiguous signs (15 rows) ===
 
-``` csv
+
+
+```csv
 ,code,leaf_path,direction,ambiguous,tier
-18,IMF.NGDPDPC,productivity_gauge/what_you_pay_vs_what_you_ge...,-1,True,proxy_concept
-19,NY.GDP.PCAP.CD,productivity_gauge/what_you_pay_vs_what_you_ge...,-1,True,proxy_concept
-28,IMF.NGDPDPC,productivity_gauge/what_you_pay_vs_what_you_ge...,-1,True,proxy_concept
-29,NY.GDP.PCAP.CD,productivity_gauge/what_you_pay_vs_what_you_ge...,-1,True,proxy_concept
-47,DERIVED.INFLATION_VOL10,productivity_gauge/what_you_pay_vs_what_you_ge...,-1,True,exact
-48,TI.CPI,productivity_gauge/culture/corruption,1,True,exact
-97,GC.XPN.TRFT.ZS,productivity_gauge/culture/self_sufficiency,-1,True,exact
-98,GC.XPN.TOTL.GD.ZS,productivity_gauge/culture/self_sufficiency,-1,True,exact
-100,ILO.COLLECTIVE_BARGAINING_COVERAGE,productivity_gauge/culture/self_sufficiency,-1,True,exact
-101,OECD.EPL,productivity_gauge/culture/self_sufficiency,-1,True,exact
-105,GC.DOD.TOTL.GD.ZS,indebtedness_gauge/debt_levels_and_flow,-1,True,substitute_source
-111,GC.NLD.TOTL.GD.ZS,indebtedness_gauge/debt_levels_and_flow,1,True,substitute_source
-122,BIS.CBPOL.POLICY_RATE_END,indebtedness_gauge/monetary_policy,-1,True,exact
-123,BIS.CBPOL.POLICY_RATE_AVG,indebtedness_gauge/monetary_policy,-1,True,substitute_source
-130,IMF.PCPIPCH,indebtedness_gauge/monetary_policy,1,True,exact
-131,FP.CPI.TOTL.ZG,indebtedness_gauge/monetary_policy,1,True,substitute_source
-181,SE.XPD.TOTL.GD.ZS,strength_determinants/education,1,True,exact
-205,OECD.EPL,resource_allocation_efficiency,-1,True,exact
-223,GC.XPN.TRFT.ZS,character_determination_civility,-1,True,exact
+39,DERIVED.INFLATION_VOL10,productivity_gauge/what_you_pay_vs_what_you_ge...,-1,True,exact
+40,TI.CPI,productivity_gauge/culture/corruption,1,True,exact
+73,GC.XPN.TRFT.ZS,productivity_gauge/culture/self_sufficiency,-1,True,exact
+74,GC.XPN.TOTL.GD.ZS,productivity_gauge/culture/self_sufficiency,-1,True,exact
+76,OECD.EPL,productivity_gauge/culture/self_sufficiency,-1,True,exact
+80,GC.DOD.TOTL.GD.ZS,indebtedness_gauge/debt_levels_and_flow,-1,True,substitute_source
+86,GC.NLD.TOTL.GD.ZS,indebtedness_gauge/debt_levels_and_flow,1,True,substitute_source
+95,BIS.CBPOL.POLICY_RATE_END,indebtedness_gauge/monetary_policy,-1,True,exact
+96,BIS.CBPOL.POLICY_RATE_AVG,indebtedness_gauge/monetary_policy,-1,True,substitute_source
+97,DERIVED.REAL_POLICY_RATE,indebtedness_gauge/monetary_policy,-1,True,exact
+98,IMF.PCPIPCH,indebtedness_gauge/monetary_policy,-1,True,exact
+99,FP.CPI.TOTL.ZG,indebtedness_gauge/monetary_policy,-1,True,substitute_source
+146,SE.XPD.TOTL.GD.ZS,strength_determinants/education,1,True,exact
+166,OECD.EPL,resource_allocation_efficiency,-1,True,exact
+182,GC.XPN.TRFT.ZS,character_determination_civility,-1,True,exact
 ```
 
-    === 6. Agreement between alternatives (direction-signed) (108 rows) ===
 
-``` csv
+
+    === 6. Agreement between alternatives (direction-signed) (99 rows) ===
+
+
+
+```csv
 ,leaf_path,component,alt_1,alt_2,overlap,target_overlap,spearman_global,spearman_target
 0,health_index,food_insecurity,SN.ITK.DEFC.ZS(-1),SN.ITK.MSFI.ZS(-1),1197,695,0.849,0.695
 1,health_index,safely_managed_drinking_water,SH.H2O.SMDW.ZS(+1),SH.H2O.BASW.ZS(+1),3716,2092,0.880,0.875
 2,health_index,basic_sanitation,SH.STA.BASS.ZS(+1),SH.STA.SMSS.ZS(+1),3569,2068,0.806,0.726
 3,happiness_index,life_satisfaction,WHR.LIFE_LADDER(+1),WHR.CANTRIL_LADDER(+1),2089,1257,1.000,1.000
-4,productivity_gauge/what_you_pay_vs_what_you_ge...,cost_proxy,IMF.NGDPDPC(-1),NY.GDP.PCAP.CD(-1),7905,4188,0.992,0.996
+4,productivity_gauge/what_you_pay_vs_what_you_ge...,quality,DERIVED.PISA_MEAN(+1),HD.HCI.HLOS(+1),75,66,0.872,0.842
 ...,...,...,...,...,...,...,...,...
-103,wealth_values_gap,gini,SI.POV.GINI(-1),PIP.GINI(-1),2434,1811,0.990,0.988
-104,wealth_values_gap,top10_income,WID.TOP10_INCOME(-1),SI.DST.10TH.10(-1),2416,1810,0.849,0.856
-105,wealth_values_gap,top10_income,WID.TOP10_INCOME(-1),PIP.DECILE10(-1),2436,1826,0.841,0.846
-106,wealth_values_gap,top10_income,SI.DST.10TH.10(-1),PIP.DECILE10(-1),2434,1811,0.993,0.991
-107,wealth_values_gap,polarization,VDEM.v2cacamps(-1),VDEM.v2smpolsoc(+1),4561,2417,0.681,0.659
+94,wealth_values_gap,gini,SI.POV.GINI(-1),PIP.GINI(-1),2434,1811,0.990,0.988
+95,wealth_values_gap,top10_income,WID.TOP10_INCOME(-1),SI.DST.10TH.10(-1),2416,1810,0.849,0.856
+96,wealth_values_gap,top10_income,WID.TOP10_INCOME(-1),PIP.DECILE10(-1),2436,1826,0.841,0.846
+97,wealth_values_gap,top10_income,SI.DST.10TH.10(-1),PIP.DECILE10(-1),2434,1811,0.993,0.991
+98,wealth_values_gap,polarization,VDEM.v2cacamps(-1),VDEM.v2smpolsoc(+1),4561,2417,0.681,0.659
 ```
 
-    === 7. Resolution table (S-3) (179 rows) ===
 
-``` csv
+
+    === 7. Resolution table (S-3) (140 rows) ===
+
+
+
+```csv
 ,gauge,leaf_path,component,kind,nominal_weight,resolved_code,resolved_tier,state,reason,rejected
 0,health_index,health_index,life_expectancy,,0.300000,SP.DYN.LE00.IN,exact,live,,
 1,health_index,health_index,food_insecurity,,0.150000,SN.ITK.DEFC.ZS,exact,live,,
@@ -4351,15 +9455,20 @@ wealth_values_gap,0.000,0.000,0.000,1.000,0.714,0.000,0.286,0.000,0.714,0.286,0.
 3,health_index,health_index,child_mortality,,0.100000,SH.DYN.MORT,substitute_source,live,,
 4,health_index,health_index,homicide,,0.075000,VC.IHR.PSRC.P5,substitute_source,live,,
 ...,...,...,...,...,...,...,...,...,...,...
-174,wealth_values_gap,wealth_values_gap,top10_income,,0.142857,WID.TOP10_INCOME,exact,live,,
-175,wealth_values_gap,wealth_values_gap,top1_wealth,,0.142857,WID.TOP1_WEALTH,exact,live,,
-176,wealth_values_gap,wealth_values_gap,top10_wealth,,0.142857,WID.TOP10_WEALTH,exact,live,,
-177,wealth_values_gap,wealth_values_gap,equal_distribution_resources,,0.142857,VDEM.v2xeg_eqdr,proxy_concept,live,,
-178,wealth_values_gap,wealth_values_gap,polarization,,0.142857,VDEM.v2cacamps,proxy_concept,live,,
+135,wealth_values_gap,wealth_values_gap,top10_income,,0.142857,WID.TOP10_INCOME,exact,live,,
+136,wealth_values_gap,wealth_values_gap,top1_wealth,,0.142857,WID.TOP1_WEALTH,exact,live,,
+137,wealth_values_gap,wealth_values_gap,top10_wealth,,0.142857,WID.TOP10_WEALTH,exact,live,,
+138,wealth_values_gap,wealth_values_gap,equal_distribution_resources,,0.142857,VDEM.v2xeg_eqdr,proxy_concept,live,,
+139,wealth_values_gap,wealth_values_gap,polarization,,0.142857,VDEM.v2cacamps,proxy_concept,live,,
 ```
 
-``` python
-# 7b. Validation Suite (V-1..V-5: print-only checks, Appendix D registry, sensitivities, Dalio-35 pass)
+
+
+
+```python
+# 7b. [prep] Validation Suite (V-1..V-5, Appendix D Parity, Invariant Checks & Provenance Summary)
+HIST_ASOF_YEAR = 2023
+
 def resolve_ref(ref, trees):
     parts = ref.lstrip("@").split(".")
     node = trees.get(parts[0])
@@ -4374,15 +9483,11 @@ def _get_node(trees, path_str):
         node = (node or {}).get("children", {}).get(p)
     return node
 
-# --- V-1: Structural, Weight, Ledger & Data Sanity Checks (print-only) ---
-print("=== V-1 STRUCTURAL & WEIGHT CHECKS ===")
+# --- V-1: Structural, Weight, Invariant & Data Sanity Checks ---
+print("=== V-1 STRUCTURAL, INVARIANT & WEIGHT CHECKS ===")
 unresolved = [(lp, comps["reference"]) for lp, comps, _ in iter_leaves(RAY_DALIO_GAUGE_TREES)
               if isinstance(comps, dict) and resolve_ref(comps["reference"], RAY_DALIO_GAUGE_TREES) is None]
 print(f"{'OK' if not unresolved else 'WARN'}: Unresolved @references: {unresolved or 'none'}")
-
-bad_reason = [(c["name"], a.reason) for _, comps, _ in iter_leaves(RAY_DALIO_GAUGE_TREES) if isinstance(comps, list)
-              for c in comps for a in c["alts"] if a.status == "GAP" and a.reason not in GAP_REASONS]
-print(f"{'OK' if not bad_reason else 'WARN'}: GAP alternatives with unknown reason: {bad_reason or 'none'}")
 
 _cite_ids = {s[0] for s in APPENDIX_SOURCES}
 bad_cites = [(c["name"], i) for _, comps, _ in iter_leaves(RAY_DALIO_GAUGE_TREES) if isinstance(comps, list)
@@ -4393,9 +9498,50 @@ bad_meta = [(lp, c["name"]) for lp, comps, _ in iter_leaves(RAY_DALIO_GAUGE_TREE
             for c in comps if c.get("basis") not in {"appendix", "appendix_concept", "appendix_source"} or not isinstance(c.get("page"), int)]
 print(f"{'OK' if not bad_meta else 'WARN'}: Components missing valid basis/page: {bad_meta or 'none'}")
 
-empty_mapped = [g for g, p in APPENDIX_GAUGE_MAP.items() if p is not None and
-                df_node_scores[(df_node_scores["node_path"] == p) & (df_node_scores["year"] == ASOF_YEAR) & df_node_scores["score"].notna()].empty]
-print(f"{'OK' if not empty_mapped else 'WARN'}: APPENDIX_GAUGE_MAP nodes with 0 scores at {ASOF_YEAR}: {empty_mapped or 'none'}")
+for yr_chk in sorted({HIST_ASOF_YEAR, TARGET_END_YEAR}):
+    empty_mapped = [g for g, p in APPENDIX_GAUGE_MAP.items() if p is not None and
+                    df_node_scores[(df_node_scores["node_path"] == p) & (df_node_scores["year"] == yr_chk) & df_node_scores["score"].notna()].empty]
+    print(f"{'OK' if not empty_mapped else 'WARN'}: APPENDIX_GAUGE_MAP nodes with 0 scores at {yr_chk}: {empty_mapped or 'none'}")
+
+# Invariant checks (FRD §10)
+_non_live = df_resolution[df_resolution["state"] != "live"]
+print(f"{'OK' if _non_live.empty else 'WARN'}: Non-live S-3 components (dead/dropped): {len(_non_live)}")
+
+_proj_leaks = int((df_node_scores["year"] >= PROJ_FROM).sum())
+print(f"{'OK' if _proj_leaks == 0 else 'WARN'}: Scored rows with year >= PROJ_FROM ({PROJ_FROM}): {_proj_leaks}")
+
+_live_codes = set(df_resolution.loc[df_resolution["state"] == "live", "resolved_code"])
+_stale_live = df_screen[(df_screen["indicator_code"].isin(_live_codes)) & (df_screen["latest_actual_year"] < STALE_BEFORE)]
+print(f"{'OK' if _stale_live.empty else 'WARN'}: Live series with latest_actual_year < STALE_BEFORE ({STALE_BEFORE}): {list(_stale_live['indicator_code']) or 'none'}")
+
+_eur_res_scored = df_comp_scores[
+    df_comp_scores["leaf_path"].eq("strength_determinants/reserve_currency")
+    & df_comp_scores["country_code"].isin(EURO_AREA)
+    & df_comp_scores["score"].notna()
+]
+print(f"{'OK' if _eur_res_scored.empty else 'WARN'}: EURO_AREA scored rows in reserve_currency (must be 0 / NaN post-KNN): {len(_eur_res_scored)}")
+
+_non_eur_res = df_comp_scores[
+    df_comp_scores["leaf_path"].eq("strength_determinants/reserve_currency")
+    & df_comp_scores["country_code"].isin(["BRA", "IND", "ZAF", "ARG"])
+    & (df_comp_scores["year"] == TARGET_END_YEAR)
+    & df_comp_scores["score"].notna()
+]
+print(f"{'OK' if not _non_eur_res.empty else 'WARN'}: Non-Eurozone non-issuers scored in reserve_currency at {TARGET_END_YEAR}: {len(_non_eur_res)} rows")
+
+_ll_lsci = df_comp_scores[
+    (df_comp_scores["code"] == "UNCTAD.LSCI")
+    & df_comp_scores["country_code"].isin(LANDLOCKED)
+    & df_comp_scores["score"].notna()
+]
+print(f"{'OK' if _ll_lsci.empty else 'WARN'}: LANDLOCKED scored rows for UNCTAD.LSCI (must be 0 / NaN post-KNN): {len(_ll_lsci)}")
+
+_qw_bad = [
+    (lp, round(sum(c["quality_weight"] for c in node["components"] if c.get("kind") == "intensity"), 4))
+    for lp, node, _ in iter_leaf_nodes(RAY_DALIO_GAUGE_TREES)
+    if "size_share" in node and abs(sum(c["quality_weight"] for c in node["components"] if c.get("kind") == "intensity") - 1.0) > 1e-3
+]
+print(f"{'OK' if not _qw_bad else 'WARN'}: Kinded leaves with quality_weight sum != 1.0: {_qw_bad or 'none'}")
 
 excl_hits = []
 for legacy in ("external_order_cycle", "economic_financial_cycle", "internal_order_cycle", "additional_measures"):
@@ -4413,18 +9559,23 @@ if _eo_codes & {"NY.GDP.MKTP.CD", "NY.GDP.PCAP.CD"}:
 _fc_codes = {a.code for c in RAY_DALIO_GAUGE_TREES["strength_determinants"]["children"]["financial_center"]["components"] for a in c["alts"]}
 if "FS.AST.PRVT.GD.ZS" in _fc_codes:
     excl_hits.append("financial_center:FS.AST.PRVT.GD.ZS")
+_edu_cost = [c["name"] for c in RAY_DALIO_GAUGE_TREES["productivity_gauge"]["children"]["what_you_pay_vs_what_you_get"]["children"]["education_cost_quality_adj"]["components"] if c["name"] == "cost_proxy"]
+_lab_cost = [c["name"] for c in RAY_DALIO_GAUGE_TREES["productivity_gauge"]["children"]["what_you_pay_vs_what_you_get"]["children"]["labor_productivity_cost_adj"]["components"] if c["name"] == "cost_proxy"]
+if _edu_cost or _lab_cost:
+    excl_hits.append("linear_cost_proxy_present")
 print(f"{'OK' if not excl_hits else 'WARN'}: Overlap with EXCLUDED_COMPONENTS: {excl_hits or 'none'}")
 
-# All 15 Appendix Weight Locks (M-5 / M-6) against nominal RAY_DALIO_GAUGE_TREES
+# Updated Weight Locks for Pruned Live GAUGE_TREE
 APPENDIX_WEIGHTS = {
     "health_index": {"life_expectancy": 0.30, "food_insecurity": 0.15, "essential_health_services": 0.15, "child_mortality": 0.10,
                      "homicide": 0.075, "displaced_population": 0.075, "air_pollution": 0.05, "safely_managed_drinking_water": 0.05, "basic_sanitation": 0.05},
-    "happiness_index": {"share_reported_happy": 0.225, "share_reported_daily_enjoyment": 0.225, "life_satisfaction": 0.225,
-                        "good_social_support_network": 0.225, "suicide_rate": 0.10},
-    "future_growth": {"productivity_impact": 0.65, "indebtedness_impact": 0.35},
+    "future_growth": {"working_age_growth": 0.25, "growth_per_worker": 0.75},
+    "future_growth/growth_per_worker": {"productivity_impact": 0.65, "indebtedness_impact": 0.35},
     "productivity_gauge": {"what_you_pay_vs_what_you_get": 0.70, "culture": 0.30},
     "productivity_gauge/what_you_pay_vs_what_you_get": {"education_cost_quality_adj": 0.25, "labor_productivity_cost_adj": 0.25,
                                                         "working_hard": 0.25, "investing": 0.25},
+    "productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj": {"quality": 0.50, "attainment": 0.50},
+    "productivity_gauge/what_you_pay_vs_what_you_get/labor_productivity_cost_adj": {"output_per_worker": 1.00},
     "productivity_gauge/what_you_pay_vs_what_you_get/working_hard": {"avg_hours": 2/3, "dependency_ratio_10y_fwd_change": 1/3},
     "productivity_gauge/what_you_pay_vs_what_you_get/investing": {"investment_pct_gdp": 3.1, "household_savings_rate": 3.1, "capital_productivity": 3.1,
                                                                   "capital_stock_growth": 3.1, "income_volatility": 2.6, "inflation_volatility": 2.6},
@@ -4432,20 +9583,7 @@ APPENDIX_WEIGHTS = {
                                    "savoring_life_vs_achieving": 1/6, "innovation": 1/6, "self_sufficiency": 1/6},
     "productivity_gauge/culture/corruption": {"transparency_index": 0.5, "surveys_diversion_funds": 1/6,
                                               "surveys_irregular_payments": 1/6, "surveys_favoritism": 1/6},
-    "productivity_gauge/culture/bureaucracy": {"starting_business": 1/3, "construction_permits": 1/3, "regulation_burden": 1/3},
-    "productivity_gauge/culture/rule_of_law": {"legal_frameworks_efficiency": 0.25, "property_rights": 0.25,
-                                               "protecting_investors": 0.25, "enforcing_contracts": 0.25},
-    "productivity_gauge/culture/savoring_life_vs_achieving": {"observed_outcomes": 0.5, "expressed_values_responsibilities": 0.5/7,
-                                                              "expressed_values_growth": 0.5/7, "expressed_values_good_time": 0.5/7,
-                                                              "expressed_values_success": 0.5/7, "expressed_values_growth_env": 0.5/7,
-                                                              "expressed_values_competition": 0.5/7, "expressed_values_hard_work": 0.5/7},
-    "productivity_gauge/culture/innovation": {"inputs_rd_spend": 0.125, "inputs_researchers": 0.125, "inputs_fear_failure": 0.125,
-                                              "inputs_entrepreneurship": 0.125, "outputs_patents": 0.125, "outputs_royalties": 0.125,
-                                              "outputs_new_businesses": 0.0625, "outputs_pct_creating_businesses": 0.0625,
-                                              "outputs_major_websites": 0.0625, "outputs_trademarks": 0.0625},
-    "productivity_gauge/culture/self_sufficiency": {"hard_work_hours": 0.25, "hard_work_lfpr": 1/12, "hard_work_retire_age": 1/12,
-                                                    "hard_work_vacation": 1/12, "gov_support_transfers": 0.125, "gov_support_outlays": 0.125,
-                                                    "rigidity_collective_bargaining": 1/12, "rigidity_hiring_firing": 1/12, "rigidity_min_wage": 1/12},
+    "productivity_gauge/culture/savoring_life_vs_achieving": {"observed_outcomes": 1.0},
     "indebtedness_gauge": {"debt_levels_and_flow": 0.50, "monetary_policy": 0.50},
 }
 
@@ -4461,46 +9599,12 @@ for lp, tbl in APPENDIX_WEIGHTS.items():
     st = "OK" if len(diffs) == len(tbl) and max_d <= 0.005 else "WARN"
     print(f"{st}: Weight lock {lp}: {len(diffs)}/{len(tbl)} matched, max_abs_diff={max_d:.4f}")
 
-hours_w = sum(lw * c["weight"] for _, node, lw in iter_leaf_nodes({"productivity_gauge": RAY_DALIO_GAUGE_TREES["productivity_gauge"]})
-              for c in node["components"] if "ILO.HOURS_WEEKLY_MALE" in [a.code for a in c["alts"]])
-print(f"INFO: Hours-worked nominal effective weight in productivity_gauge: {hours_w*100:.2f}% (Appendix C: 15.45%)")
+# Innovation 50/50 split check
+_in_node = _get_node(RAY_DALIO_GAUGE_TREES, "productivity_gauge/culture/innovation")
+_in_inp = sum(c["weight"] for c in _in_node["components"] if c["name"].startswith("inputs_"))
+_in_out = sum(c["weight"] for c in _in_node["components"] if c["name"].startswith("outputs_"))
+print(f"{'OK' if abs(_in_inp - 0.5) < 1e-4 and abs(_in_out - 0.5) < 1e-4 else 'WARN'}: culture/innovation 50/50 split: inputs={_in_inp:.4f}, outputs={_in_out:.4f}")
 print("INFO: D15 Empire weights:", {k: round(v["weight"], 3) for k, v in RAY_DALIO_GAUGE_TREES["strength_determinants"]["children"].items()})
-
-# Ledger checks
-print("INFO: Ledger status:", df_ledger["status"].value_counts().to_dict())
-print("INFO: Ledger dropped items:", df_ledger.loc[df_ledger["status"] == "dropped", ["id", "reason"]].to_dict("records") or "none")
-print("INFO: Ledger dead items:", df_ledger.loc[df_ledger["status"] == "dead", "id"].tolist() or "none")
-_pn_cnt = int((df_ledger["reason"] == "PROBE_NEXT").sum())
-print(f"{'OK' if _pn_cnt == 0 else 'WARN'}: PROBE_NEXT count = {_pn_cnt}")
-
-# Data sanity
-PDF_NGDPDPC_35 = {"IND": 2.5, "IDN": 4.8, "ZAF": 6.2, "THA": 7.0, "COL": 7.9, "BRA": 10.0, "ARG": 10.4, "CHN": 12.7, "MEX": 14.8, "TUR": 14.8,
-    "RUS": 14.9, "CHL": 16.3, "POL": 22.7, "HUN": 23.0, "GRC": 24.3, "PRT": 29.1, "JPN": 30.8, "CZE": 32.5, "SAU": 33.1, "ESP": 34.5,
-    "KOR": 35.6, "ITA": 38.9, "FRA": 47.0, "GBR": 51.2, "ARE": 54.0, "DEU": 55.1, "CAN": 55.3, "BEL": 55.5, "SWE": 57.1, "NLD": 66.6,
-    "AUS": 67.6, "USA": 83.1, "NOR": 87.4, "SGP": 91.6, "CHE": 101.1}
-PDF_WA_GROWTH_FWD10 = {"IND": 0.9, "ARE": 0.8, "IDN": 0.7, "SAU": 1.6, "TUR": 0.4, "CHN": -0.4, "POL": -0.6, "ZAF": 1.0, "RUS": -0.3, "COL": 0.5,
-    "SGP": -0.2, "MEX": 0.8, "CHL": 0.2, "SWE": 0.4, "AUS": 0.6, "ARG": 0.8, "THA": -0.7, "HUN": -0.5, "CZE": 0.0, "KOR": -1.2,
-    "BRA": 0.1, "USA": 0.2, "GBR": 0.4, "NLD": -0.2, "JPN": -0.8, "CAN": 0.3, "PRT": -0.8, "BEL": -0.2, "FRA": -0.1, "NOR": 0.1,
-    "ESP": -0.7, "CHE": -0.3, "GRC": -0.9, "DEU": -1.1, "ITA": -1.1}
-
-def _at(code, year):
-    s = df_master[(df_master["indicator_code"] == code) & (df_master["year"] == year)].drop_duplicates("country_code")
-    return s.set_index("country_code")["value"]
-
-imf = _at("IMF.NGDPDPC", 2024)
-if not imf.empty:
-    dev = {c: abs(float(imf[c]) / 1000 - t) / t for c, t in PDF_NGDPDPC_35.items() if c in imf.index}
-    med_dev = np.median(list(dev.values())) * 100
-    print(f"{'OK' if med_dev <= 30 else 'WARN'}: IMF.NGDPDPC 2024 vs p.161 ({len(dev)} countries): median rel dev={med_dev:.1f}%, max={max(dev.values())*100:.1f}% ({max(dev, key=dev.get)})")
-else:
-    print("WARN: IMF.NGDPDPC 2024: no data")
-
-wa = _at("DERIVED.WORKING_AGE_GROWTH_FWD10", 2024)
-if not wa.empty:
-    d_wa = np.array([abs(float(wa[c]) - t) for c, t in PDF_WA_GROWTH_FWD10.items() if c in wa.index])
-    print(f"OK: Working-age growth 2024 vs p.148 ({len(d_wa)} countries): {(d_wa <= 0.3).mean()*100:.0f}% within 0.3 pp")
-else:
-    print("WARN: DERIVED.WORKING_AGE_GROWTH_FWD10 2024: no data")
 
 # --- V-2 & V-5: Appendix D Reference Registry ---
 PDF_CODE_MAP = {"BRZ": "BRA", "IDR": "IDN", "SAR": "SAU", "SAF": "ZAF", "UAE": "ARE",
@@ -4588,221 +9692,318 @@ def _spearman_row(label, ours_series, ref_dict, note=""):
     strength = "strong" if rho >= 0.7 else ("moderate" if rho >= 0.4 else "weak")
     return {"comparison": label, "n": len(common), "rho": round(rho, 3), "strength": strength, "note": note}
 
-def _node_at(df_ns, path, yr=ASOF_YEAR):
+def _node_at(df_ns, path, yr=HIST_ASOF_YEAR):
     return df_ns[(df_ns["node_path"] == path) & (df_ns["year"] == yr)].set_index("country_code")["score"]
 
-def _qual_at(df_qs, path, yr=ASOF_YEAR):
+def _qual_at(df_qs, path, yr=HIST_ASOF_YEAR):
     return df_qs[(df_qs["gauge_path"] == path) & (df_qs["year"] == yr)].set_index("country_code")["score"]
 
-# Empire Score Total & Quality-only (all 23 & weight_present >= 0.6)
-_emp_df = df_node_scores[(df_node_scores["node_path"] == "strength_determinants") & (df_node_scores["year"] == ASOF_YEAR)].set_index("country_code")
-_empQ_df = df_empire_quality[df_empire_quality["year"] == ASOF_YEAR].set_index("country_code")
-print("\n=== V-1 EMPIRE SCORE SANITY (ASOF_YEAR) ===")
-for lbl, sr, ref in [
-    ("Empire Total (all 23)", _emp_df["score"], APPENDIX_REFERENCE["empT"]),
-    ("Empire Total (wp >= 0.6)", _emp_df.loc[_emp_df["weight_present"] >= 0.6, "score"], APPENDIX_REFERENCE["empT"]),
-    ("Empire Quality (all 23)", _empQ_df["score"], APPENDIX_REFERENCE["empQ"]),
-    ("Empire Quality (wp >= 0.6)", _empQ_df.loc[_empQ_df["weight_present"] >= 0.6, "score"], APPENDIX_REFERENCE["empQ"]),
-]:
-    r = _spearman_row(lbl, sr, ref)
-    print(f"INFO: {r['comparison']}: rho={r['rho']} (n={r['n']}, {r['strength']})")
+def _build_val_table(df_ns, df_qs, df_emp_q, yr):
+    _emp_df = df_ns[(df_ns["node_path"] == "strength_determinants") & (df_ns["year"] == yr)].set_index("country_code")
+    _empQ_df = df_emp_q[df_emp_q["year"] == yr].set_index("country_code")
+    val_specs = [
+        ("p.135 Empire Total (empT)", _emp_df["score"], APPENDIX_REFERENCE["empT"], ""),
+        ("p.135 Empire Quality (empQ)", _empQ_df["score"], APPENDIX_REFERENCE["empQ"], "7 tagged dets (incl. ResQ)"),
+        ("p.135 Education Total (EduT)", _node_at(df_ns, "strength_determinants/education", yr), APPENDIX_REFERENCE["EduT"], ""),
+        ("p.135 Education Quality (EduQ)", _qual_at(df_qs, "strength_determinants/education", yr), APPENDIX_REFERENCE["EduQ"], ""),
+        ("p.135 Innovation Total (InnT)", _node_at(df_ns, "strength_determinants/innovation_and_technology", yr), APPENDIX_REFERENCE["InnT"], ""),
+        ("p.135 Innovation Quality (InnQ)", _qual_at(df_qs, "strength_determinants/innovation_and_technology", yr), APPENDIX_REFERENCE["InnQ"], ""),
+        ("p.135 Competitiveness Total (CmpT)", _node_at(df_ns, "strength_determinants/competitiveness", yr), APPENDIX_REFERENCE["CmpT"], "Total only"),
+        ("p.135 Military Total (MilT)", _node_at(df_ns, "strength_determinants/military", yr), APPENDIX_REFERENCE["MilT"], ""),
+        ("p.135 Military Quality (MilQ)", _qual_at(df_qs, "strength_determinants/military", yr), APPENDIX_REFERENCE["MilQ"], ""),
+        ("p.135 Trade Total (TrdT)", _node_at(df_ns, "strength_determinants/trade", yr), APPENDIX_REFERENCE["TrdT"], "size_share=1.0"),
+        ("p.135 Trade Quality (TrdQ)", _qual_at(df_qs, "strength_determinants/trade", yr), APPENDIX_REFERENCE["TrdQ"], ""),
+        ("p.135 Economic Output Total (EcoT)", _node_at(df_ns, "strength_determinants/economic_output", yr), APPENDIX_REFERENCE["EcoT"], ""),
+        ("p.135 Economic Output Quality (EcoQ)", _qual_at(df_qs, "strength_determinants/economic_output", yr), APPENDIX_REFERENCE["EcoQ"], ""),
+        ("p.135 Financial Center Total (FinT)", _node_at(df_ns, "strength_determinants/financial_center", yr), APPENDIX_REFERENCE["FinT"], ""),
+        ("p.135 Financial Center Quality (FinQ)", _qual_at(df_qs, "strength_determinants/financial_center", yr), APPENDIX_REFERENCE["FinQ"], ""),
+        ("p.135 Reserve Currency Total (ResT)", _node_at(df_ns, "strength_determinants/reserve_currency", yr), APPENDIX_REFERENCE["ResT"], "size_share=1.0"),
+        ("p.135 Reserve Currency Quality (ResQ)", _qual_at(df_qs, "strength_determinants/reserve_currency", yr), APPENDIX_REFERENCE["ResQ"], "share / NGDPD"),
+        ("p.150 Productivity impact", _node_at(df_ns, "productivity_gauge", yr), APPENDIX_REFERENCE["p150_prod"], "Income-adjusted"),
+        ("p.151 Indebtedness impact", _node_at(df_ns, "indebtedness_gauge", yr), APPENDIX_REFERENCE["p151_debt_ea"], "Fixed monetary signs"),
+        ("p.159 What-you-pay-vs-get", _node_at(df_ns, "productivity_gauge/what_you_pay_vs_what_you_get", yr), APPENDIX_REFERENCE["p159_pay_get"], "Income-adjusted"),
+        ("p.170 Culture impact", _node_at(df_ns, "productivity_gauge/culture", yr), APPENDIX_REFERENCE["p170_culture"], "Income-adjusted"),
+        ("p.146 Real GDP growth (Future Growth)", _node_at(df_ns, "future_growth", yr), APPENDIX_REFERENCE["p146_gdp_ea"], "25% WA + 75% GPW"),
+        ("p.149 Growth/worker (GPW)", _node_at(df_ns, "future_growth/growth_per_worker", yr), APPENDIX_REFERENCE["p149_gpw_ea"], "65% Prod + 35% Debt"),
+        ("p.164 Edu cost-qual (log-OLS resid)", _node_at(df_ns, "productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj", yr), APPENDIX_REFERENCE["p164_qual_neg_cost"], ""),
+        ("p.165 Labor prod cost (log-OLS resid)", _node_at(df_ns, "productivity_gauge/what_you_pay_vs_what_you_get/labor_productivity_cost_adj", yr), APPENDIX_REFERENCE["p165_prod_neg_cost"], ""),
+        ("p.172 Culture: Corruption", _node_at(df_ns, "productivity_gauge/culture/corruption", yr), APPENDIX_REFERENCE["p172_corruption"], "OLS resid"),
+        ("p.174 Culture: Bureaucracy", _node_at(df_ns, "productivity_gauge/culture/bureaucracy", yr), APPENDIX_REFERENCE["p174_bureaucracy"], "OLS resid"),
+        ("p.176 Culture: Rule of Law", _node_at(df_ns, "productivity_gauge/culture/rule_of_law", yr), APPENDIX_REFERENCE["p176_rule_of_law"], "OLS resid"),
+        ("p.178 Culture: Savoring vs Achieving", _node_at(df_ns, "productivity_gauge/culture/savoring_life_vs_achieving", yr), APPENDIX_REFERENCE["p178_savoring"], "OLS resid"),
+        ("p.180 Culture: Innovation", _node_at(df_ns, "productivity_gauge/culture/innovation", yr), APPENDIX_REFERENCE["p180_innovation"], "OLS resid"),
+        ("p.182 Culture: Self-Sufficiency", _node_at(df_ns, "productivity_gauge/culture/self_sufficiency", yr), APPENDIX_REFERENCE["p182_self_suff"], "OLS resid"),
+    ]
+    return pd.DataFrame([_spearman_row(lbl, s, r, nt) for lbl, s, r, nt in val_specs])
 
-# V-2 & V-5 Validation Table
-val_specs = [
-    ("p.135 Empire Total (empT)", _emp_df["score"], APPENDIX_REFERENCE["empT"], ""),
-    ("p.135 Empire Quality (empQ)", _empQ_df["score"], APPENDIX_REFERENCE["empQ"], "6 tagged dets"),
-    ("p.135 Education Total (EduT)", _node_at(df_node_scores, "strength_determinants/education"), APPENDIX_REFERENCE["EduT"], ""),
-    ("p.135 Education Quality (EduQ)", _qual_at(df_quality_scores, "strength_determinants/education"), APPENDIX_REFERENCE["EduQ"], ""),
-    ("p.135 Innovation Total (InnT)", _node_at(df_node_scores, "strength_determinants/innovation_and_technology"), APPENDIX_REFERENCE["InnT"], ""),
-    ("p.135 Innovation Quality (InnQ)", _qual_at(df_quality_scores, "strength_determinants/innovation_and_technology"), APPENDIX_REFERENCE["InnQ"], ""),
-    ("p.135 Competitiveness Total (CmpT)", _node_at(df_node_scores, "strength_determinants/competitiveness"), APPENDIX_REFERENCE["CmpT"], "Total only"),
-    ("p.135 Military Total (MilT)", _node_at(df_node_scores, "strength_determinants/military"), APPENDIX_REFERENCE["MilT"], ""),
-    ("p.135 Military Quality (MilQ)", _qual_at(df_quality_scores, "strength_determinants/military"), APPENDIX_REFERENCE["MilQ"], ""),
-    ("p.135 Trade Total (TrdT)", _node_at(df_node_scores, "strength_determinants/trade"), APPENDIX_REFERENCE["TrdT"], ""),
-    ("p.135 Trade Quality (TrdQ)", _qual_at(df_quality_scores, "strength_determinants/trade"), APPENDIX_REFERENCE["TrdQ"], ""),
-    ("p.135 Economic Output Total (EcoT)", _node_at(df_node_scores, "strength_determinants/economic_output"), APPENDIX_REFERENCE["EcoT"], ""),
-    ("p.135 Economic Output Quality (EcoQ)", _qual_at(df_quality_scores, "strength_determinants/economic_output"), APPENDIX_REFERENCE["EcoQ"], ""),
-    ("p.135 Financial Center Total (FinT)", _node_at(df_node_scores, "strength_determinants/financial_center"), APPENDIX_REFERENCE["FinT"], ""),
-    ("p.135 Financial Center Quality (FinQ)", _qual_at(df_quality_scores, "strength_determinants/financial_center"), APPENDIX_REFERENCE["FinQ"], ""),
-    ("p.135 Reserve Currency Total (ResT)", _node_at(df_node_scores, "strength_determinants/reserve_currency"), APPENDIX_REFERENCE["ResT"], "No ResQ in tree"),
-    ("p.150 Productivity impact", _node_at(df_node_scores, "productivity_gauge"), APPENDIX_REFERENCE["p150_prod"], ""),
-    ("p.151 Indebtedness impact", _node_at(df_node_scores, "indebtedness_gauge"), APPENDIX_REFERENCE["p151_debt_ea"], "Proprietary stats"),
-    ("p.159 What-you-pay-vs-get", _node_at(df_node_scores, "productivity_gauge/what_you_pay_vs_what_you_get"), APPENDIX_REFERENCE["p159_pay_get"], ""),
-    ("p.170 Culture impact", _node_at(df_node_scores, "productivity_gauge/culture"), APPENDIX_REFERENCE["p170_culture"], ""),
-    ("p.146 Real GDP growth (info)", _node_at(df_node_scores, "future_growth"), APPENDIX_REFERENCE["p146_gdp_ea"], "Informational"),
-    ("p.149 Growth/worker (info)", _node_at(df_node_scores, "future_growth"), APPENDIX_REFERENCE["p149_gpw_ea"], "Informational"),
-    ("p.164 Edu cost-qual (-cost, info)", _node_at(df_node_scores, "productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj"), APPENDIX_REFERENCE["p164_qual_neg_cost"], "Informational"),
-    ("p.165 Labor prod cost (-cost, info)", _node_at(df_node_scores, "productivity_gauge/what_you_pay_vs_what_you_get/labor_productivity_cost_adj"), APPENDIX_REFERENCE["p165_prod_neg_cost"], "Informational"),
-    ("p.172 Culture: Corruption", _node_at(df_node_scores, "productivity_gauge/culture/corruption"), APPENDIX_REFERENCE["p172_corruption"], ""),
-    ("p.174 Culture: Bureaucracy", _node_at(df_node_scores, "productivity_gauge/culture/bureaucracy"), APPENDIX_REFERENCE["p174_bureaucracy"], ""),
-    ("p.176 Culture: Rule of Law", _node_at(df_node_scores, "productivity_gauge/culture/rule_of_law"), APPENDIX_REFERENCE["p176_rule_of_law"], ""),
-    ("p.178 Culture: Savoring vs Achieving", _node_at(df_node_scores, "productivity_gauge/culture/savoring_life_vs_achieving"), APPENDIX_REFERENCE["p178_savoring"], ""),
-    ("p.180 Culture: Innovation", _node_at(df_node_scores, "productivity_gauge/culture/innovation"), APPENDIX_REFERENCE["p180_innovation"], ""),
-    ("p.182 Culture: Self-Sufficiency", _node_at(df_node_scores, "productivity_gauge/culture/self_sufficiency"), APPENDIX_REFERENCE["p182_self_suff"], ""),
-]
-df_val = pd.DataFrame([_spearman_row(lbl, s, r, nt) for lbl, s, r, nt in val_specs])
-print("\n=== V-2 & V-5 APPENDIX D VALIDATION (ASOF_YEAR = 2023) ===")
+# Empire Score Sanity (HIST_ASOF_YEAR = 2023 & TARGET_END_YEAR)
+for _yr in sorted({HIST_ASOF_YEAR, TARGET_END_YEAR}):
+    _emp_df = df_node_scores[(df_node_scores["node_path"] == "strength_determinants") & (df_node_scores["year"] == _yr)].set_index("country_code")
+    _empQ_df = df_empire_quality[df_empire_quality["year"] == _yr].set_index("country_code")
+    print(f"\n=== V-1 EMPIRE SCORE SANITY ({_yr}) ===")
+    for lbl, sr, ref in [
+        ("Empire Total (all 23)", _emp_df["score"], APPENDIX_REFERENCE["empT"]),
+        ("Empire Total (wp >= 0.6)", _emp_df.loc[_emp_df["weight_present"] >= 0.6, "score"], APPENDIX_REFERENCE["empT"]),
+        ("Empire Quality (all 23)", _empQ_df["score"], APPENDIX_REFERENCE["empQ"]),
+        ("Empire Quality (wp >= 0.6)", _empQ_df.loc[_empQ_df["weight_present"] >= 0.6, "score"], APPENDIX_REFERENCE["empQ"]),
+    ]:
+        r = _spearman_row(lbl, sr, ref)
+        print(f"INFO: {r['comparison']}: rho={r['rho']} (n={r['n']}, {r['strength']})")
+
+# V-2 & V-5 Validation Tables: 2023 (Appendix parity) and TARGET_END_YEAR
+df_val_2023 = _build_val_table(df_node_scores, df_quality_scores, df_empire_quality, HIST_ASOF_YEAR)
+df_val_cur = _build_val_table(df_node_scores, df_quality_scores, df_empire_quality, TARGET_END_YEAR)
+df_val = df_val_2023.merge(
+    df_val_cur[["comparison", "n", "rho", "strength"]].rename(
+        columns={"n": f"n_{TARGET_END_YEAR}", "rho": f"rho_{TARGET_END_YEAR}", "strength": f"str_{TARGET_END_YEAR}"}
+    ),
+    on="comparison",
+)
+print(f"\n=== V-2 & V-5 APPENDIX D VALIDATION ({HIST_ASOF_YEAR} & {TARGET_END_YEAR}) ===")
 display(df_val)
 
-# --- V-3: Empire Score Sensitivities ---
-print("\n=== V-3 EMPIRE SCORE SENSITIVITIES ===")
+# --- V-3: Empire Score Sensitivities (HIST_ASOF_YEAR = 2023) ---
+print(f"\n=== V-3 EMPIRE SCORE SENSITIVITIES ({HIST_ASOF_YEAR}) ===")
+_emp_23 = df_node_scores[(df_node_scores["node_path"] == "strength_determinants") & (df_node_scores["year"] == HIST_ASOF_YEAR)].set_index("country_code")
 _dets = list(EMPIRE_RAW.keys())
-_det_mat = pd.concat([_node_at(df_node_scores, f"strength_determinants/{d}").rename(d) for d in _dets], axis=1)
+_det_mat = pd.concat([_node_at(df_node_scores, f"strength_determinants/{d}", HIST_ASOF_YEAR).rename(d) for d in _dets], axis=1)
 _eq_emp = _det_mat.mean(axis=1)
 _cmp_comp = pd.concat([
-    _node_at(df_node_scores, "productivity_gauge/what_you_pay_vs_what_you_get").rename("wyp"),
-    _node_at(df_node_scores, "productivity_gauge/culture").rename("cul"),
-    _node_at(df_node_scores, "infrastructure_and_investment").rename("inv"),
+    _node_at(df_node_scores, "productivity_gauge/what_you_pay_vs_what_you_get", HIST_ASOF_YEAR).rename("wyp"),
+    _node_at(df_node_scores, "productivity_gauge/culture", HIST_ASOF_YEAR).rename("cul"),
+    _node_at(df_node_scores, "infrastructure_and_investment", HIST_ASOF_YEAR).rename("inv"),
 ], axis=1).mean(axis=1)
 display(pd.DataFrame([
-    _spearman_row("Empire D15 weights vs empT", _emp_df["score"], APPENDIX_REFERENCE["empT"], f"n={len([c for c in DALIO_24 if c in _emp_df.index])}/23"),
+    _spearman_row("Empire D15 weights vs empT", _emp_23["score"], APPENDIX_REFERENCE["empT"], f"n={len([c for c in DALIO_24 if c in _emp_23.index])}/23"),
     _spearman_row("Empire Equal 1/8 weights vs empT", _eq_emp, APPENDIX_REFERENCE["empT"], "Equal-weight sensitivity"),
-    _spearman_row("Competitiveness only vs p.135 CmpT", _node_at(df_node_scores, "strength_determinants/competitiveness"), APPENDIX_REFERENCE["CmpT"], "Tree mapping"),
+    _spearman_row("Competitiveness only vs p.135 CmpT", _node_at(df_node_scores, "strength_determinants/competitiveness", HIST_ASOF_YEAR), APPENDIX_REFERENCE["CmpT"], "Tree mapping"),
     _spearman_row("Comp+Culture+Invest composite vs p.135 CmpT", _cmp_comp, APPENDIX_REFERENCE["CmpT"], "p.135 header sensitivity"),
 ]))
 
 # --- V-4: Dalio-35 Validation Pass (min_cross_section=20, write_outputs=False) ---
-print("\n=== V-4 DALIO-35 VALIDATION PASS ===")
+print(f"\n=== V-4 DALIO-35 VALIDATION PASS ({HIST_ASOF_YEAR}) ===")
 dalio35_universe = [c for c in DALIO_35 if c in UNIVERSE]
 d35_comp, d35_node, _ = run_gauge_engine(
-    df_master, trees_resolved, year_floor=YEAR_FLOOR, min_cross_section=20,
-    universe=dalio35_universe, write_outputs=False,
+    df_master, trees_resolved, year_floor=YEAR_FLOOR, target_end_year=TARGET_END_YEAR,
+    min_cross_section=20, universe=dalio35_universe, write_outputs=False,
 )
 d35_qual = quality_only_scores(d35_comp, trees_resolved)
 d35_empQ = empire_quality_scores(d35_qual)
 
 d35_specs = [
-    ("p.135 empT", _node_at(d35_node, "strength_determinants"), APPENDIX_REFERENCE["empT"]),
-    ("p.135 empQ", d35_empQ[d35_empQ["year"] == ASOF_YEAR].set_index("country_code")["score"], APPENDIX_REFERENCE["empQ"]),
-    ("p.135 EduT", _node_at(d35_node, "strength_determinants/education"), APPENDIX_REFERENCE["EduT"]),
-    ("p.135 EduQ", _qual_at(d35_qual, "strength_determinants/education"), APPENDIX_REFERENCE["EduQ"]),
-    ("p.135 InnT", _node_at(d35_node, "strength_determinants/innovation_and_technology"), APPENDIX_REFERENCE["InnT"]),
-    ("p.135 InnQ", _qual_at(d35_qual, "strength_determinants/innovation_and_technology"), APPENDIX_REFERENCE["InnQ"]),
-    ("p.135 CmpT", _node_at(d35_node, "strength_determinants/competitiveness"), APPENDIX_REFERENCE["CmpT"]),
-    ("p.135 MilT", _node_at(d35_node, "strength_determinants/military"), APPENDIX_REFERENCE["MilT"]),
-    ("p.135 MilQ", _qual_at(d35_qual, "strength_determinants/military"), APPENDIX_REFERENCE["MilQ"]),
-    ("p.135 TrdT", _node_at(d35_node, "strength_determinants/trade"), APPENDIX_REFERENCE["TrdT"]),
-    ("p.135 TrdQ", _qual_at(d35_qual, "strength_determinants/trade"), APPENDIX_REFERENCE["TrdQ"]),
-    ("p.135 EcoT", _node_at(d35_node, "strength_determinants/economic_output"), APPENDIX_REFERENCE["EcoT"]),
-    ("p.135 EcoQ", _qual_at(d35_qual, "strength_determinants/economic_output"), APPENDIX_REFERENCE["EcoQ"]),
-    ("p.135 FinT", _node_at(d35_node, "strength_determinants/financial_center"), APPENDIX_REFERENCE["FinT"]),
-    ("p.135 FinQ", _qual_at(d35_qual, "strength_determinants/financial_center"), APPENDIX_REFERENCE["FinQ"]),
-    ("p.135 ResT", _node_at(d35_node, "strength_determinants/reserve_currency"), APPENDIX_REFERENCE["ResT"]),
+    ("p.135 empT", _node_at(d35_node, "strength_determinants", HIST_ASOF_YEAR), APPENDIX_REFERENCE["empT"]),
+    ("p.135 empQ", d35_empQ[d35_empQ["year"] == HIST_ASOF_YEAR].set_index("country_code")["score"], APPENDIX_REFERENCE["empQ"]),
+    ("p.135 EduT", _node_at(d35_node, "strength_determinants/education", HIST_ASOF_YEAR), APPENDIX_REFERENCE["EduT"]),
+    ("p.135 EduQ", _qual_at(d35_qual, "strength_determinants/education", HIST_ASOF_YEAR), APPENDIX_REFERENCE["EduQ"]),
+    ("p.135 InnT", _node_at(d35_node, "strength_determinants/innovation_and_technology", HIST_ASOF_YEAR), APPENDIX_REFERENCE["InnT"]),
+    ("p.135 InnQ", _qual_at(d35_qual, "strength_determinants/innovation_and_technology", HIST_ASOF_YEAR), APPENDIX_REFERENCE["InnQ"]),
+    ("p.135 CmpT", _node_at(d35_node, "strength_determinants/competitiveness", HIST_ASOF_YEAR), APPENDIX_REFERENCE["CmpT"]),
+    ("p.135 MilT", _node_at(d35_node, "strength_determinants/military", HIST_ASOF_YEAR), APPENDIX_REFERENCE["MilT"]),
+    ("p.135 MilQ", _qual_at(d35_qual, "strength_determinants/military", HIST_ASOF_YEAR), APPENDIX_REFERENCE["MilQ"]),
+    ("p.135 TrdT", _node_at(d35_node, "strength_determinants/trade", HIST_ASOF_YEAR), APPENDIX_REFERENCE["TrdT"]),
+    ("p.135 TrdQ", _qual_at(d35_qual, "strength_determinants/trade", HIST_ASOF_YEAR), APPENDIX_REFERENCE["TrdQ"]),
+    ("p.135 EcoT", _node_at(d35_node, "strength_determinants/economic_output", HIST_ASOF_YEAR), APPENDIX_REFERENCE["EcoT"]),
+    ("p.135 EcoQ", _qual_at(d35_qual, "strength_determinants/economic_output", HIST_ASOF_YEAR), APPENDIX_REFERENCE["EcoQ"]),
+    ("p.135 FinT", _node_at(d35_node, "strength_determinants/financial_center", HIST_ASOF_YEAR), APPENDIX_REFERENCE["FinT"]),
+    ("p.135 FinQ", _qual_at(d35_qual, "strength_determinants/financial_center", HIST_ASOF_YEAR), APPENDIX_REFERENCE["FinQ"]),
+    ("p.135 ResT", _node_at(d35_node, "strength_determinants/reserve_currency", HIST_ASOF_YEAR), APPENDIX_REFERENCE["ResT"]),
+    ("p.135 ResQ", _qual_at(d35_qual, "strength_determinants/reserve_currency", HIST_ASOF_YEAR), APPENDIX_REFERENCE["ResQ"]),
 ]
 df_d35 = pd.DataFrame([_spearman_row(lbl, s, r) for lbl, s, r in d35_specs]).rename(
     columns={"n": "n_d35", "rho": "rho_d35", "strength": "str_d35"}
 )
-df_u250 = df_val.iloc[:16][["comparison", "n", "rho", "strength"]].copy()
-df_u250["key"] = [x.split("(")[0].replace("p.135 ", "").strip() for x in df_u250["comparison"]]
-df_d35["key"] = [x.replace("p.135 ", "").strip() for x in df_d35["comparison"]]
-df_sbs = df_u250[["comparison", "n", "rho", "strength"]].merge(
-    df_d35[["comparison", "n_d35", "rho_d35", "str_d35"]],
-    left_index=True, right_index=True, suffixes=("_UNIVERSE", "_D35"),
-)
+df_u250 = df_val_2023.iloc[:17][["comparison", "n", "rho", "strength"]].copy()
+df_sbs = df_u250.merge(df_d35, left_index=True, right_index=True, suffixes=("_UNIVERSE", "_D35"))
 display(df_sbs[["comparison_UNIVERSE", "n", "rho", "strength", "n_d35", "rho_d35", "str_d35"]])
+
+# --- Provenance Distributions: weight_present vs imputed_share across DALIO_24, DALIO_35, UNIVERSE ---
+print(f"\n=== PROVENANCE SUMMARY: weight_present vs imputed_share ({TARGET_END_YEAR}) ===")
+_prov_nodes = [
+    "strength_determinants", "productivity_gauge", "indebtedness_gauge",
+    "future_growth", "health_index", "acts_of_nature", "internal_conflict",
+]
+_prov_rows = []
+_ns_cur = df_node_scores[(df_node_scores["year"] == TARGET_END_YEAR) & (df_node_scores["node_path"].isin(_prov_nodes))]
+_eq_cur = df_empire_quality[df_empire_quality["year"] == TARGET_END_YEAR].assign(node_path="empire_quality")
+_prov_all = pd.concat([
+    _ns_cur[["country_code", "node_path", "weight_present", "imputed_share"]],
+    _eq_cur[["country_code", "node_path", "weight_present", "imputed_share"]],
+], ignore_index=True)
+
+for grp_name, grp_set in [("DALIO_24", set(DALIO_24)), ("DALIO_35", set(DALIO_35)), ("UNIVERSE", set(UNIVERSE))]:
+    sub_g = _prov_all[_prov_all["country_code"].isin(grp_set)]
+    for np_name, g in sub_g.groupby("node_path"):
+        _prov_rows.append({
+            "cohort": grp_name,
+            "gauge": np_name,
+            "n_countries": int(g["country_code"].nunique()),
+            "wp_mean": round(float(g["weight_present"].mean()), 3),
+            "wp_median": round(float(g["weight_present"].median()), 3),
+            "wp_p10": round(float(g["weight_present"].quantile(0.10)), 3),
+            "imp_mean": round(float(g["imputed_share"].mean()), 3),
+            "imp_median": round(float(g["imputed_share"].median()), 3),
+            "imp_p90": round(float(g["imputed_share"].quantile(0.90)), 3),
+        })
+display(pd.DataFrame(_prov_rows).sort_values(["cohort", "gauge"]))
 ```
 
-    === V-1 STRUCTURAL & WEIGHT CHECKS ===
+    === V-1 STRUCTURAL, INVARIANT & WEIGHT CHECKS ===
     OK: Unresolved @references: none
-    OK: GAP alternatives with unknown reason: none
     OK: Unresolved cites in APPENDIX_SOURCES: none
     OK: Components missing valid basis/page: none
     OK: APPENDIX_GAUGE_MAP nodes with 0 scores at 2023: none
+    OK: APPENDIX_GAUGE_MAP nodes with 0 scores at 2025: none
+    OK: Non-live S-3 components (dead/dropped): 0
+    OK: Scored rows with year >= PROJ_FROM (2026): 0
+    OK: Live series with latest_actual_year < STALE_BEFORE (2022): none
+    OK: EURO_AREA scored rows in reserve_currency (must be 0 / NaN post-KNN): 0
+    OK: Non-Eurozone non-issuers scored in reserve_currency at 2025: 24 rows
+    OK: LANDLOCKED scored rows for UNCTAD.LSCI (must be 0 / NaN post-KNN): 0
+    OK: Kinded leaves with quality_weight sum != 1.0: none
     OK: Overlap with EXCLUDED_COMPONENTS: none
     OK: Weight lock health_index: 9/9 matched, max_abs_diff=0.0000
-    OK: Weight lock happiness_index: 5/5 matched, max_abs_diff=0.0000
     OK: Weight lock future_growth: 2/2 matched, max_abs_diff=0.0000
+    OK: Weight lock future_growth/growth_per_worker: 2/2 matched, max_abs_diff=0.0000
     OK: Weight lock productivity_gauge: 2/2 matched, max_abs_diff=0.0000
     OK: Weight lock productivity_gauge/what_you_pay_vs_what_you_get: 4/4 matched, max_abs_diff=0.0000
+    OK: Weight lock productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj: 2/2 matched, max_abs_diff=0.0000
+    OK: Weight lock productivity_gauge/what_you_pay_vs_what_you_get/labor_productivity_cost_adj: 1/1 matched, max_abs_diff=0.0000
     OK: Weight lock productivity_gauge/what_you_pay_vs_what_you_get/working_hard: 2/2 matched, max_abs_diff=0.0000
     OK: Weight lock productivity_gauge/what_you_pay_vs_what_you_get/investing: 6/6 matched, max_abs_diff=0.0000
     OK: Weight lock productivity_gauge/culture: 6/6 matched, max_abs_diff=0.0000
     OK: Weight lock productivity_gauge/culture/corruption: 4/4 matched, max_abs_diff=0.0000
-    OK: Weight lock productivity_gauge/culture/bureaucracy: 3/3 matched, max_abs_diff=0.0000
-    OK: Weight lock productivity_gauge/culture/rule_of_law: 4/4 matched, max_abs_diff=0.0000
-    OK: Weight lock productivity_gauge/culture/savoring_life_vs_achieving: 8/8 matched, max_abs_diff=0.0000
-    OK: Weight lock productivity_gauge/culture/innovation: 10/10 matched, max_abs_diff=0.0000
-    OK: Weight lock productivity_gauge/culture/self_sufficiency: 9/9 matched, max_abs_diff=0.0000
+    OK: Weight lock productivity_gauge/culture/savoring_life_vs_achieving: 1/1 matched, max_abs_diff=0.0000
     OK: Weight lock indebtedness_gauge: 2/2 matched, max_abs_diff=0.0000
-    INFO: Hours-worked nominal effective weight in productivity_gauge: 15.42% (Appendix C: 15.45%)
+    OK: culture/innovation 50/50 split: inputs=0.5000, outputs=0.5000
     INFO: D15 Empire weights: {'economic_output': 0.16, 'financial_center': 0.16, 'reserve_currency': 0.128, 'military': 0.128, 'innovation_and_technology': 0.128, 'trade': 0.106, 'education': 0.106, 'competitiveness': 0.085}
-    INFO: Ledger status: {'live': 53, 'gap': 17, 'skipped': 10, 'dropped': 10, 'substitute': 9, 'proxy': 4}
-    INFO: Ledger dropped items: [{'id': 12, 'reason': 'DISCONTINUED'}, {'id': 19, 'reason': 'DISCONTINUED'}, {'id': 44, 'reason': 'DISCONTINUED'}, {'id': 47, 'reason': 'DISCONTINUED'}, {'id': 50, 'reason': 'DISCONTINUED'}, {'id': 55, 'reason': 'DISCONTINUED'}, {'id': 56, 'reason': 'DISCONTINUED'}, {'id': 'ILO_CB', 'reason': 'DISCONTINUED'}, {'id': 'ILO_MINW', 'reason': 'LOW_COVERAGE'}, {'id': 'COVID', 'reason': 'DISCONTINUED'}]
-    INFO: Ledger dead items: none
-    OK: PROBE_NEXT count = 0
-    OK: IMF.NGDPDPC 2024 vs p.161 (35 countries): median rel dev=2.8%, max=30.3% (ARG)
-    OK: Working-age growth 2024 vs p.148 (35 countries): 94% within 0.3 pp
+    
+    === V-1 EMPIRE SCORE SANITY (2023) ===
+    INFO: Empire Total (all 23): rho=0.793 (n=23, strong)
+    INFO: Empire Total (wp >= 0.6): rho=0.793 (n=23, strong)
+    INFO: Empire Quality (all 23): rho=0.973 (n=23, strong)
+    INFO: Empire Quality (wp >= 0.6): rho=0.973 (n=23, strong)
+    
+    === V-1 EMPIRE SCORE SANITY (2025) ===
+    INFO: Empire Total (all 23): rho=0.791 (n=23, strong)
+    INFO: Empire Total (wp >= 0.6): rho=0.791 (n=23, strong)
+    INFO: Empire Quality (all 23): rho=0.965 (n=23, strong)
+    INFO: Empire Quality (wp >= 0.6): rho=0.965 (n=23, strong)
+    
+    === V-2 & V-5 APPENDIX D VALIDATION (2023 & 2025) ===
 
-    === V-1 EMPIRE SCORE SANITY (ASOF_YEAR) ===
-    INFO: Empire Total (all 23): rho=0.834 (n=23, strong)
-    INFO: Empire Total (wp >= 0.6): rho=0.834 (n=23, strong)
-    INFO: Empire Quality (all 23): rho=0.968 (n=23, strong)
-    INFO: Empire Quality (wp >= 0.6): rho=0.968 (n=23, strong)
 
-    === V-2 & V-5 APPENDIX D VALIDATION (ASOF_YEAR = 2023) ===
 
-``` csv
-,comparison,n,rho,strength,note
-0,p.135 Empire Total (empT),23,0.834,strong,
-1,p.135 Empire Quality (empQ),23,0.968,strong,6 tagged dets
-2,p.135 Education Total (EduT),23,0.832,strong,
-3,p.135 Education Quality (EduQ),23,0.957,strong,
-4,p.135 Innovation Total (InnT),23,0.934,strong,
-5,p.135 Innovation Quality (InnQ),23,0.918,strong,
-6,p.135 Competitiveness Total (CmpT),23,0.382,weak,Total only
-7,p.135 Military Total (MilT),23,0.737,strong,
-8,p.135 Military Quality (MilQ),23,0.939,strong,
-9,p.135 Trade Total (TrdT),23,0.687,moderate,
-10,p.135 Trade Quality (TrdQ),23,0.964,strong,
-11,p.135 Economic Output Total (EcoT),23,0.514,moderate,
-12,p.135 Economic Output Quality (EcoQ),23,0.990,strong,
-13,p.135 Financial Center Total (FinT),23,0.919,strong,
-14,p.135 Financial Center Quality (FinQ),18,0.808,strong,
-15,p.135 Reserve Currency Total (ResT),18,0.834,strong,No ResQ in tree
-16,p.150 Productivity impact,35,0.395,weak,
-17,p.151 Indebtedness impact,35,0.395,weak,Proprietary stats
-18,p.159 What-you-pay-vs-get,35,0.529,moderate,
-19,p.170 Culture impact,35,0.286,weak,
-20,p.146 Real GDP growth (info),35,0.438,moderate,Informational
-21,p.149 Growth/worker (info),35,0.389,weak,Informational
-22,"p.164 Edu cost-qual (-cost, info)",34,-0.436,weak,Informational
-23,"p.165 Labor prod cost (-cost, info)",35,0.074,weak,Informational
-24,p.172 Culture: Corruption,35,0.881,strong,
-25,p.174 Culture: Bureaucracy,35,0.588,moderate,
-26,p.176 Culture: Rule of Law,35,0.263,weak,
-27,p.178 Culture: Savoring vs Achieving,30,0.618,moderate,
-28,p.180 Culture: Innovation,35,0.694,moderate,
-29,p.182 Culture: Self-Sufficiency,35,0.861,strong,
+```csv
+,comparison,n,rho,strength,note,n_2025,rho_2025,str_2025
+0,p.135 Empire Total (empT),23,0.793,strong,,23,0.791,strong
+1,p.135 Empire Quality (empQ),23,0.973,strong,7 tagged dets (incl. ResQ),23,0.965,strong
+2,p.135 Education Total (EduT),23,0.798,strong,,23,0.818,strong
+3,p.135 Education Quality (EduQ),23,0.952,strong,,23,0.952,strong
+4,p.135 Innovation Total (InnT),23,0.949,strong,,23,0.960,strong
+5,p.135 Innovation Quality (InnQ),23,0.924,strong,,23,0.930,strong
+6,p.135 Competitiveness Total (CmpT),23,0.445,moderate,Total only,23,0.350,weak
+7,p.135 Military Total (MilT),23,0.649,moderate,,23,0.634,moderate
+8,p.135 Military Quality (MilQ),23,0.939,strong,,23,0.917,strong
+9,p.135 Trade Total (TrdT),23,0.943,strong,size_share=1.0,23,0.946,strong
+10,p.135 Trade Quality (TrdQ),23,0.964,strong,,23,0.979,strong
+11,p.135 Economic Output Total (EcoT),23,0.359,weak,,23,0.381,weak
+12,p.135 Economic Output Quality (EcoQ),23,0.990,strong,,23,0.988,strong
+13,p.135 Financial Center Total (FinT),23,0.853,strong,,23,0.846,strong
+14,p.135 Financial Center Quality (FinQ),23,0.636,moderate,,23,0.665,moderate
+15,p.135 Reserve Currency Total (ResT),18,0.834,strong,size_share=1.0,18,0.816,strong
+16,p.135 Reserve Currency Quality (ResQ),18,0.837,strong,share / NGDPD,18,0.820,strong
+17,p.150 Productivity impact,35,0.303,weak,Income-adjusted,35,0.303,weak
+18,p.151 Indebtedness impact,35,0.310,weak,Fixed monetary signs,35,-0.032,weak
+19,p.159 What-you-pay-vs-get,35,0.262,weak,Income-adjusted,35,0.189,weak
+20,p.170 Culture impact,35,0.419,moderate,Income-adjusted,35,0.409,moderate
+21,p.146 Real GDP growth (Future Growth),35,0.489,moderate,25% WA + 75% GPW,35,0.410,moderate
+22,p.149 Growth/worker (GPW),35,0.272,weak,65% Prod + 35% Debt,35,0.080,weak
+23,p.164 Edu cost-qual (log-OLS resid),34,-0.464,weak,,34,-0.293,weak
+24,p.165 Labor prod cost (log-OLS resid),35,0.279,weak,,35,-0.131,weak
+25,p.172 Culture: Corruption,35,0.831,strong,OLS resid,35,0.850,strong
+26,p.174 Culture: Bureaucracy,35,0.484,moderate,OLS resid,35,0.523,moderate
+27,p.176 Culture: Rule of Law,35,0.233,weak,OLS resid,35,0.170,weak
+28,p.178 Culture: Savoring vs Achieving,35,0.526,moderate,OLS resid,35,0.546,moderate
+29,p.180 Culture: Innovation,35,0.729,strong,OLS resid,35,0.752,strong
+30,p.182 Culture: Self-Sufficiency,35,0.845,strong,OLS resid,35,0.891,strong
 ```
 
-    === V-3 EMPIRE SCORE SENSITIVITIES ===
 
-``` csv
+
+    
+    === V-3 EMPIRE SCORE SENSITIVITIES (2023) ===
+
+
+
+```csv
 ,comparison,n,rho,strength,note
-0,Empire D15 weights vs empT,23,0.834,strong,n=23/23
-1,Empire Equal 1/8 weights vs empT,23,0.844,strong,Equal-weight sensitivity
-2,Competitiveness only vs p.135 CmpT,23,0.382,weak,Tree mapping
-3,Comp+Culture+Invest composite vs p.135 CmpT,23,0.759,strong,p.135 header sensitivity
+0,Empire D15 weights vs empT,23,0.793,strong,n=23/23
+1,Empire Equal 1/8 weights vs empT,23,0.801,strong,Equal-weight sensitivity
+2,Competitiveness only vs p.135 CmpT,23,0.445,moderate,Tree mapping
+3,Comp+Culture+Invest composite vs p.135 CmpT,23,0.778,strong,p.135 header sensitivity
 ```
 
-    === V-4 DALIO-35 VALIDATION PASS ===
 
-``` csv
+
+    
+    === V-4 DALIO-35 VALIDATION PASS (2023) ===
+
+
+
+```csv
 ,comparison_UNIVERSE,n,rho,strength,n_d35,rho_d35,str_d35
-0,p.135 Empire Total (empT),23,0.834,strong,23,0.820,strong
-1,p.135 Empire Quality (empQ),23,0.968,strong,23,0.958,strong
-2,p.135 Education Total (EduT),23,0.832,strong,23,0.890,strong
-3,p.135 Education Quality (EduQ),23,0.957,strong,23,0.870,strong
-4,p.135 Innovation Total (InnT),23,0.934,strong,23,0.937,strong
-5,p.135 Innovation Quality (InnQ),23,0.918,strong,23,0.920,strong
-6,p.135 Competitiveness Total (CmpT),23,0.382,weak,23,0.286,weak
-7,p.135 Military Total (MilT),23,0.737,strong,23,0.768,strong
+0,p.135 Empire Total (empT),23,0.793,strong,23,0.863,strong
+1,p.135 Empire Quality (empQ),23,0.973,strong,23,0.973,strong
+2,p.135 Education Total (EduT),23,0.798,strong,23,0.828,strong
+3,p.135 Education Quality (EduQ),23,0.952,strong,23,0.933,strong
+4,p.135 Innovation Total (InnT),23,0.949,strong,23,0.949,strong
+5,p.135 Innovation Quality (InnQ),23,0.924,strong,23,0.927,strong
+6,p.135 Competitiveness Total (CmpT),23,0.445,moderate,23,0.387,weak
+7,p.135 Military Total (MilT),23,0.649,moderate,23,0.704,strong
 8,p.135 Military Quality (MilQ),23,0.939,strong,23,0.939,strong
-9,p.135 Trade Total (TrdT),23,0.687,moderate,23,0.905,strong
+9,p.135 Trade Total (TrdT),23,0.943,strong,23,0.942,strong
 10,p.135 Trade Quality (TrdQ),23,0.964,strong,23,0.964,strong
-11,p.135 Economic Output Total (EcoT),23,0.514,moderate,23,0.888,strong
+11,p.135 Economic Output Total (EcoT),23,0.359,weak,23,0.888,strong
 12,p.135 Economic Output Quality (EcoQ),23,0.990,strong,23,0.990,strong
-13,p.135 Financial Center Total (FinT),23,0.919,strong,23,0.894,strong
-14,p.135 Financial Center Quality (FinQ),18,0.808,strong,18,0.714,strong
+13,p.135 Financial Center Total (FinT),23,0.853,strong,23,0.842,strong
+14,p.135 Financial Center Quality (FinQ),23,0.636,moderate,23,0.727,strong
 15,p.135 Reserve Currency Total (ResT),18,0.834,strong,18,0.835,strong
+16,p.135 Reserve Currency Quality (ResQ),18,0.837,strong,18,0.805,strong
 ```
+
+
+
+    
+    === PROVENANCE SUMMARY: weight_present vs imputed_share (2025) ===
+
+
+
+```csv
+,cohort,gauge,n_countries,wp_mean,wp_median,wp_p10,imp_mean,imp_median,imp_p90
+0,DALIO_24,acts_of_nature,23,0.986,1.000,1.000,0.014,0.000,0.000
+1,DALIO_24,empire_quality,23,0.923,0.961,0.721,0.047,0.019,0.157
+2,DALIO_24,future_growth,23,0.933,0.912,0.890,0.067,0.087,0.110
+3,DALIO_24,health_index,23,0.967,1.000,0.880,0.033,0.000,0.120
+4,DALIO_24,indebtedness_gauge,23,0.889,0.938,0.667,0.111,0.062,0.333
+5,DALIO_24,internal_conflict,23,0.887,1.000,0.600,0.113,0.000,0.400
+6,DALIO_24,productivity_gauge,23,0.922,0.969,0.778,0.078,0.031,0.222
+7,DALIO_24,strength_determinants,23,0.932,0.957,0.783,0.041,0.032,0.107
+8,DALIO_35,acts_of_nature,35,0.990,1.000,1.000,0.010,0.000,0.000
+9,DALIO_35,empire_quality,35,0.908,0.961,0.686,0.061,0.019,0.174
+10,DALIO_35,future_growth,35,0.939,0.955,0.890,0.061,0.045,0.110
+11,DALIO_35,health_index,35,0.973,1.000,0.885,0.027,0.000,0.115
+12,DALIO_35,indebtedness_gauge,35,0.878,1.000,0.667,0.122,0.000,0.333
+13,DALIO_35,internal_conflict,35,0.863,1.000,0.600,0.137,0.000,0.400
+14,DALIO_35,productivity_gauge,35,0.941,0.987,0.798,0.059,0.012,0.202
+15,DALIO_35,strength_determinants,35,0.921,0.950,0.761,0.049,0.032,0.112
+16,UNIVERSE,acts_of_nature,250,0.780,1.000,0.000,0.220,0.000,1.000
+17,UNIVERSE,empire_quality,250,0.601,0.682,0.000,0.387,0.318,1.000
+18,UNIVERSE,future_growth,250,0.628,0.713,0.029,0.372,0.287,0.971
+19,UNIVERSE,health_index,250,0.757,0.925,0.000,0.243,0.075,1.000
+20,UNIVERSE,indebtedness_gauge,250,0.421,0.417,0.000,0.579,0.583,1.000
+21,UNIVERSE,internal_conflict,250,0.510,0.600,0.000,0.490,0.400,1.000
+22,UNIVERSE,productivity_gauge,250,0.621,0.694,0.053,0.379,0.306,0.947
+23,UNIVERSE,strength_determinants,250,0.657,0.714,0.193,0.333,0.286,0.807
+```
+
+

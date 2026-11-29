@@ -1,337 +1,245 @@
-# Functional Requirements Document: Dalio Gauge Emulation MVP
+# Functional Requirements Document (FRD): Finalizing the Gauge Model Notebook (`test_dalio_gauges.md`)
 
-*Revision 4. Supersedes all prior FRDs. Self-contained specification for refactoring and validating the exploratory Jupyter notebook that emulates the country gauges in the Appendix of Ray Dalio's "The Great Powers Index: 2024" (pages 132–184).*
-
----
-
-## 1. Purpose, Scope, and Working Principles
-
-**Purpose.** A single Jupyter notebook ingests macroeconomic, governance, health, and social indicators for every ISO3 sovereign economy (`UNIVERSE`, ~250 economies) and aggregates them into declarative "gauge trees" that emulate the Appendix gauges of *The Great Powers Index: 2024*. The MVP exists to define, test, and document the gauge tree, data-quality screen, and scoring rules cleanly enough that a separate production pipeline (not visible here) can re-implement them for the evolving country cohort in `silver.observations` (currently ~109 countries).
-
-**Priorities (in strict order):**
-1. **Structural fidelity:** Every Appendix-cited source or indicator is either fetched programmatically or recorded in a derived ledger as a coded `GAP` or `DROPPED`; published Appendix weights match exactly; every component carries explicit provenance, page reference, and citations.
-2. **Ordinal & numeric validation:** Rank correlations and numeric sanity checks against the Appendix's published 2024 tables (printed as status lines/warnings, never hard failures).
-3. **Resilient cross-country coverage:** Indicators are screened across `UNIVERSE` using observation-weighted (`OBS_WEIGHTS`) coverage and recency rules so gauges remain stable as `silver.observations` evolves.
-
-**In scope:**
-- **Phase 1:** Tree structure, exclusions, all 15 Appendix weight locks, closed `GAP` reason codes, and derived source ledger (`W01`–`W20` + 64 A.7 sources + concept rows).
-- **Stage 2:** Fetch repairs (`F-2`), bounded replacement fetches and recurring open-data probes (`F-6`), and hygiene cleanup (`F-7`).
-- **Phase 1.5:** Raw coverage panel (`S-1`), dynamic outlier + rankable-recency screen (`S-2`), deterministic single-series resolve step (`S-3`), simplified non-stitching engine with internal linear interpolation (`S-4`), and updated diagnostic reports (`S-5`).
-- **Phase 2:** Print-only structural/data checks (`V-1`), Appendix D reference registry & Spearman comparisons (`V-2`), Empire Score & sensitivity tables (`V-3`), `Dalio-35` validation pass (`V-4`), and all 8 p.135 per-gauge comparisons (`V-5`).
-
-**Out of scope (parked for future work—do not implement):**
-- **Phase 3:** Income-adjusted scoring ("relative to similar income" peer adjustments or regressions) and historical 10-year growth back-testing/linear calibration.
-- Production database writes (`data/etf.duckdb` is read-only), manual file downloads, forward/backward extrapolation past observed endpoints, tuning weights to fit Appendix outputs, and bilateral (pairwise) modelling for External Conflict (`D11`).
-
-**Working principles:**
-1. **Correctness over coverage:** Never stitch incompatible indicators (`D20`). Each component resolves to at most one series.
-2. **Lean & non-blocking:** One notebook, plain dicts/namedtuples (no custom classes, `D26`), no `raise`, no `assert`, and no defensive try/except blocks masking logic bugs. Checks print a status line and continue (`D4`, `D31`).
-3. **Display, do not save reports:** Diagnostic tables are displayed DataFrames. Only raw caches (`data/dalitest/raw/<source>/data.parquet`) and the three engine outputs (`component_scores.parquet`, `node_scores.parquet`, `rank_support.parquet` under `data/dalitest/out/`) persist (`D5`).
-4. **Screen raw, interpolate internal gaps only:** Coverage reporting and screening inspect raw actual observations only; the engine applies internal linear interpolation (`limit_area="inside"`) per country with **zero extrapolation** (`D19a`).
-5. **Preserve secret handling:** Keep the existing `EIA_API_KEY` handling in Cell 0 untouched; never print or copy keys into outputs.
+**Target Artifact:** `test_dalio_gauges.md` (Jupyter Notebook MVP)  
+**Date:** 28 November 2026  
+**Scope:** Notebook-level finalization only. Do **not** split the notebook into separate repository packages (`ingest` / `prep`) yet; instead, apply light in-notebook sectioning and finalize all ingestion, screening, imputation, calibration, normalization, and tree specifications so a future porting agent can migrate the notebook cleanly into the target repository's `ingest` (bronze) and `prep` (silver → gold) packages.
 
 ---
 
-## 2. Settled Owner Decisions and Rationale
+## 1. Executive Summary & Design Rationale
 
-| ID | Decision | Rationale |
-| --- | --- | --- |
-| **D1–D4** | Structural fidelity first; print-only checks (`no assert`, `no raise`); simplify engine/cell order freely while keeping `STD_COLS` and `cached()` semantics. | MVP defines a legible spec for production re-implementation; Dalio uses proprietary inputs so exact numerical replication is neither expected nor tuned for. |
-| **D5–D8** | Persist only raw parquets and 3 engine parquets. Ingest for `UNIVERSE` (~250 ISO3); report `cov` (share of eligible `UNIVERSE`) and `cov_obs` (weighted by `OBS_WEIGHTS` from `silver.observations`). Rank against `UNIVERSE` (`MIN_CROSS_SECTION = 30`). Add a validation-only `Dalio-35` pass (`min_cross_section = 20`, `write_outputs = False`). | Keeps scores invariant when `silver.observations` changes while letting Phase 2 compare like-with-like against the Appendix's 35-country validation cohort. |
-| **D9** | **Universal transform:** Signed annual cross-sectional percent rank `(rank - 1) / (n - 1) * 100` (`0–100`, higher is better) for every gauge. No z-scores. | Eliminates transform mismatches, handles extreme small-state outliers cleanly, and matches the p.135 Empire Score scale. |
-| **D10–D11** | One top-level tree per Appendix gauge (14 trees; drop legacy cycle wrappers). Descope **External Conflict** (gauge #19). | Appendix lists gauges flat; External Conflict is pairwise across country-pairs and out of scope for a single-country MVP. |
-| **D12** | **Cited-only rule:** Keep a component only if the Appendix cites its indicator, source, or concept; record omissions in `EXCLUDED_COMPONENTS`. | Preserves clear PDF-to-code lineage. |
-| **D13–D14** | **Size/intensity model:** Eight gauges (`education`, `innovation_and_technology`, `economic_output`, `trade`, `military`, `financial_center`, `infrastructure_and_investment`, `geology`) carry flat components tagged `kind` = `size` (raw totals: USD, counts, tonnes, kWh) or `intensity` (per-capita, % GDP, per-worker, index, test score). `size_share` = `0.75` for `economic_output`, `trade`, `military`; `0.50` for the other five. Node score = **Total**; post-hoc **Quality-only** uses `intensity` components only. | Captures Dalio's distinction between scale and capability without duplicating trees; matches Appendix prose ("about half" vs. "primarily/mostly absolute"). |
-| **D15** | **Empire Score determinant weights (`EMPIRE_RAW` / `0.94`):** `economic_output` `0.15`, `financial_center` `0.15`, `reserve_currency` `0.12`, `military` `0.12`, `innovation_and_technology` `0.12`, `trade` `0.10`, `education` `0.10`, `competitiveness` `0.08`. Sensitivity vs. equal `1/8` in `V-3`. | Appendix publishes no Empire Score weights; keeps owner heuristics transparent and testable. |
-| **D17–D18** | **Derived ledger & retention:** Compute ledger status from tree + resolved state + data (`no manual intended column`). Keep fetching flagged series (`df_full`) for auditability; filter `df_master` via `KEEP_CODES`; unconsumed A.7 sources (`NO_CONSUMER`) are not fetched. | Prevents ledger drift and keeps screen evidence visible until production pruning. |
-| **D19a** | **No extrapolation; internal linear interpolation only (amends prior no-fill rule):** Screen raw non-projected observations. In the engine (`S-4`), apply per-country internal linear interpolation (`limit_area="inside"`) between observed years on resolved series; never extrapolate forward or backward past observed endpoints. | Prevents multi-year ($\ge 3\text{y}$) extrapolation (the original motivation behind `STALE_BEFORE = 2023`) while cleanly bridging minor internal gaps in recurring series without fabricating coverage metrics. |
-| **D20–D21** | **Single series per component (no stitching):** Order candidates `exact` $\rightarrow$ `substitute_source` $\rightarrow$ `proxy_concept` (list order within tier) and select the first candidate passing `S-2`. | Stitching heterogeneous concepts (e.g., ILO vs. PWT weekly hours, $r \approx 0.0$) mixes methodologies silently. |
-| **D22–D23** | **Strict uniform screen + rankable recency:** Flag any candidate if: (1) `weighted_cov_% < fence_cov` (`median - 3 * IQR`), OR (2) `weighted_recent_% < fence_recent` (`median - 3 * IQR`), OR (3) it has **no rankable year (`n_reporting >= 30`) at or after `STALE_BEFORE` (`2023`)**. Dropped components are removed across **all years** (`DISCONTINUED` if latest actual `< STALE_BEFORE`, else `LOW_COVERAGE`). | Preserves dynamic outlier detection while preventing collapsed recent series (e.g., `ILO.STRIKES_*`, `FR.INR.LEND`) from passing a ~6.9% recency fence with zero or near-zero rankable coverage in 2023+. Survey-cycle series (`Doing Business`, `Barro-Lee`, `HCI`, `LPI`, `PISA` if stale) are dropped unless recurring `2023+` replacements land (`Q2`, `Q6`). |
-| **D24–D25** | Bounded programmatic replacement search (`F-6`) including recurring open-data targets (`WIPO GII`, `OECD` hours/retirement, `PISA 2022`/`UNESCO UIS`) before dropping flagged series. Closed 9-code `GAP_REASONS`: `PROPRIETARY`, `NO_PUBLIC_ROUTE`, `MANUAL_DOWNLOAD`, `PROBED_FAILED`, `HEAVY`, `OWNER_SKIP`, `NO_CONSUMER`, `DISCONTINUED`, `LOW_COVERAGE`. Remove `PROBE_NEXT`. | Gives recurring open alternatives a fair chance under strict recency while keeping heavy/manual pipelines out of scope (`Q7`), and standardizes every missing item with verifiable evidence. |
-| **D27–D29** | **Structural exclusions (`INELIGIBLE`) & panel rules:** Euro-area members (`EURO_AREA`) receive no reserve-currency rows and are excluded from the denominator of coverage/screen calculations for `IMF.COFER_SHARE`, `BIS.FX_TURNOVER_SHARE`, `BIS.INTL_DEBT_CCY_SHARE`. Landlocked economies are excluded for `UNCTAD` shipping if wired. `df_cov` has no thresholds and includes projections (`is_projection = True`); scored gauges use actuals only. | Appendix leaves Eurozone countries as dashes on p.135; prevents intentional structural exclusions from triggering coverage flags, while keeping projections visible in coverage diagnostics without mixing forecasts into scores. |
-| **D30–D33** | `V-2`–`V-5` validate world-relative Appendix D tables via Spearman at `ASOF_YEAR` (`2023`) as print-only checks. Direct inspection of Appendix p.135 confirms all 8 column pairs (`V-5` unblocked). Keep `competitiveness` mapped to `@productivity_gauge.what_you_pay_vs_what_you_get` in the tree, and test the `Competitiveness + Culture + Investment` composite as a `V-3` validation sensitivity. **Phase 3 is parked** (deferred). | Preserves p.132 prose fidelity while empirically testing p.135's `"Competitiveness, Culture, Investment"` header (`Q4`). Keeps the MVP lean, regression-free, and focused on extending weighted-sum `0–100` gauges to the `UNIVERSE` / `109+` country set (`Q12`, `Q13`). |
+`test_dalio_gauges.md` implements a global country-scoring model covering up to `250` sovereign ISO3 economies from `1950` onward across two families of composite gauges:
+1. **Structural Strength ("Empire") Gauges (`strength_determinants`):** Eight pillars combining absolute scale (`size`) and per-capita/efficiency (`intensity`) into `Total` and `Quality Only` `0–100` percentile-rank scores across major powers (with Eurozone aggregate `EUR` omitted so every scored entity maps to a single sovereign country).
+2. **Economic Health & 10-Year Growth Gauges (`productivity_gauge`, `indebtedness_gauge`, `future_growth`, and standalone institutional/well-being/resource gauges):** Evaluates medium-to-long-term economic health, institutions, well-being, and forward growth drivers.
 
----
+The current MVP flattened all gauges onto a unified `0–100` cross-sectional percentile rank engine across `250` countries, leaving several methodological flaws, data-freshness gaps, and structural inconsistencies:
+* **Missing income-stage calibration:** `working_hard`, `investing`, and `culture` were ranked globally without controlling for GDP per capita, causing wealthy developed economies to dominate gauges meant to measure effort, investment discipline, and institutional quality relative to income peers.
+* **Broken value-for-money cost logic:** `education_cost_quality_adj` and `labor_productivity_cost_adj` added `-IMF.NGDPDPC` linearly alongside quality/output-per-worker, causing rich countries to score ~`100` on quality/output and ~`0` on cost and cancel out toward ~`50`.
+* **Inverted inflation sign & missing demographics:** `IMF.PCPIPCH` (inflation) inside `indebtedness_gauge/monetary_policy` carried `direction = +1`, rewarding high-inflation countries; meanwhile `DERIVED.WORKING_AGE_GROWTH_FWD10` was built in `build_derived()` but never wired into `future_growth`.
+* **Denominator & Empire view inconsistencies:** `reserve_currency` lacked a `Quality Only` (`ResQ`) view; `trade` Total mixed `25%` per-capita intensity into an absolute-export gauge; and several non-`size` gauges (`internal_conflict`, `productivity_gauge/culture/innovation`) used raw country totals rather than per-capita or `% of GDP` rates.
+* **Dead placeholders, broken ingestion, & stale series:** ~`30` permanent `gap()` placeholders and failing/stale `open_probes` scrapers remained inside the active tree; `SE.PRM.ENRL` failed WDI ingestion (`HTTP 429`); discontinued/event series (*Doing Business* `2019`, `COVID` excess mortality `2022`) lacked active replacements; and `silver.observations` (`OBS_WEIGHTS`) was read before raw fetchers.
 
-## 3. Notebook Architecture & Mechanics
-
-The notebook runs top-to-bottom in a single file with master long schema `STD_COLS = ["country_code", "indicator_code", "year", "value", "source", "is_projection"]`.
-
-- **Caching (`cached(source, fetch_fn, refresh)`):** Reads/writes `data/dalitest/raw/<source>/data.parquet`. If a fetch cell is modified, add its source key to `REFRESH` (or delete its cache folder) so new data is pulled. On network failure, `cached` retains the prior snapshot and prints a warning.
-- **Tree schema:** Plain nested dicts + `Alt(code, tier, direction, status, reason)` namedtuples built with `alt()` / `gap()`. Nodes hold `weight`, `provenance` (`"appendix"` or `"heuristic"`), and one of `children`, `components`, or `reference` (`"@tree.node"`). Tagged leaves also hold `size_share` (`0.50` or `0.75`).
-- **Component schema:** `{name, weight, alts, basis, page, cites, kind?, note?}`, where `basis` is `"appendix"`, `"appendix_concept"`, or `"appendix_source"`. Effective provenance of a component is `"appendix"` only when both its node `provenance == "appendix"` and its `basis == "appendix"`.
-- **Current defects to fix from the baseline notebook:**
-  1. Cell 4 references an undefined `df_probes` in `all_raw_frames` (crashes a clean run).
-  2. Cell 6b (`_engine_selftest`) uses `assert`s (`D4`).
-  3. Cell 0 retains `ALLOW_PROXY_FALLBACK` and Cell 5 retains `PROBE_NEXT`.
-  4. Cell 2a fails on 10 WDI codes; Cell 2b requests invalid `ENF.CONT.COEN.DB0415`; Cell 2i (`COVID.EXCESS_MORTALITY_PSCORE`) returns 0 rows silently; Cell 2l lacks `WHR.POSITIVE_AFFECT` & pre-2019 `WHR.SOCIAL_SUPPORT`.
-  5. Cell 6 stitches alternatives (`alt_used`) instead of using `S-1`–`S-4`; `Agreement between alternatives` ignores `direction` signs; `APPENDIX_WEIGHTS` checks only 3 of 15 paths; `APPENDIX_SOURCES` lacks `W01`–`W20`.
-  6. `GFP.POWERINDEX` currently carries `PROPRIETARY` instead of `OWNER_SKIP` (`D25`), `WAGE` stand-ins carry `exact` instead of `proxy_concept`, and `conflict_media_discontent` bundles 4 GAPs into one component.
+This FRD resolves every issue above through six settled design specifications:
+1. **Unified `0–100` Scale + Hybrid Calibration:** Keep the lean `0–100` rank engine (no z-scores or regression %-growth outputs), while adding **annual cross-sectional $\ln(\text{NGDPDPC})$ OLS residualization**, **log-OLS value-for-money ratios**, **fixed monetary signs (`REAL_POLICY_RATE = -1`, `IMF.PCPIPCH = -1`)**, and **`25%` working-age demographic growth** in `future_growth`.
+2. **Consistent 3-Rule Denominator Heuristics Everywhere:** Enforce `per capita`, `% of GDP`, or natural domain ratios across every non-`size` metric (`ResQ = share / NGDPD`, `internal_conflict`, and `culture/innovation`), while setting `trade` Total to `size_share = 1.0` and adding `ResQ` to `empire_quality_scores()`.
+3. **Strict Dynamic Horizon + Pruned Live Tree:** Anchor dates dynamically to `CURRENT_YEAR - 1` with a strict `3–4` year recency cutoff (`STALE_BEFORE`), prune all permanent `gap()` slots and dead probes from the active tree, repair `SE.PRM.ENRL`, and probe/wire active replacements (EM-DAT natural disasters, World Bank B-READY + `GE.EST`/`RL.EST`, WIPO GII parser fix, etc.) subject to S-2 screening.
+4. **Weighted Screening (`OBS_WEIGHTS`) Without Bronze Coupling:** Retain Pareto-weighted screening via `silver.observations` (reflecting ETF portfolio importance across the ~`109` held countries, not sovereign data quality) inside `[prep]`.
+5. **Bounded Temporal Prep + Unconditional KNN Imputation:** Limit internal linear interpolation and forward carry-forward to `3` years, then apply unconditional cross-sectional KNN imputation across all `250` countries—while **re-masking `INELIGIBLE` structural `NaN`s (`EURO_AREA` reserve shares, `LANDLOCKED` ports)** and tracking **`weight_present` (natively observed/interpolated/carried-forward weight)** separately from **`imputed_share` (KNN-filled weight)**.
+6. **Light Three-Section Organization (`[ingest]` → `[prep]` → `[qa / audit]`):** Cleanly separate bronze fetching, silver/gold preparation, and read-only validation inside the single notebook.
 
 ---
 
-## 4. Detailed Requirements
+## 2. Notebook Structure & Target Repository Alignment
 
-### 4.1 Model and Tree (`M`)
+### 2.1 In-Notebook Sectioning (`[ingest]` → `[prep]` → `[qa / audit]`)
+Lightly reorganize existing cells in `test_dalio_gauges.md` into three clearly labeled sections without breaking into separate Python packages yet:
 
-- **M-1 Tree Shape (MUST):** Keep the exact 14 top-level trees: `health_index`, `happiness_index`, `productivity_gauge` (`what_you_pay_vs_what_you_get` [4 leaves] + `culture` [6 sub-gauges]), `indebtedness_gauge` (`debt_levels_and_flow` + `monetary_policy`), `future_growth` (`productivity_impact -> @productivity_gauge`, `indebtedness_impact -> @indebtedness_gauge`), `strength_determinants` (`economic_output`, `financial_center`, `reserve_currency`, `military`, `innovation_and_technology`, `trade`, `education`, `competitiveness -> @productivity_gauge.what_you_pay_vs_what_you_get`), `infrastructure_and_investment`, `resource_allocation_efficiency`, `geology`, `character_determination_civility`, `governance_rule_of_law`, `acts_of_nature`, `internal_conflict`, `wealth_values_gap`. Do not rename nodes.
-- **M-2 Component & Tier Refinements (MUST):**
-  - Re-tag the `WAGE` stand-in candidates (`IMF.NGDPDPC`, `NY.GDP.PCAP.CD` in `GDP_PC_COST()`) under `education_cost_quality_adj` and `labor_productivity_cost_adj` to `proxy_concept` (so `WAGE` reports `proxy` in the ledger and Productivity's nominal tier breakdown reflects the stand-in).
-  - Split `internal_conflict/conflict_media_discontent` (weight `1/6`) into four components at `1/24` each (keeping the other five `internal_conflict` components at `1/6` each): one each for Cline Center (`11`, `CLINE.CONFLICT_PER_CAPITA`), GDELT media discontent (`14`, `GDELT.DISCONTENT_TERMS`), GDELT govt disapproval (`23`, `GDELT.GOVT_DISAPPROVAL`), and GDELT protest intensity (`45`, `GDELT.PROTEST_INTENSITY`), so each source reports its own accurate `GAP` reason in the ledger.
-  - Add `DERIVED.PER_CAPITA.NE.EXP.GNFS.CD` as a `substitute_source` candidate under `strength_determinants/trade/exports_pc` (with `DERIVED.PER_CAPITA.BX.GSR.GNFS.CD` as primary `exact`).
-  - Set `GFP.POWERINDEX` `GAP` reason to `OWNER_SKIP` (`D25`).
-- **M-3 Exclusions & Cited-Only Check (MUST):** Confirm every component cites an Appendix indicator, A.7 source, or concept, and verify `EXCLUDED_COMPONENTS` documents all 8 removals: `external_order_cycle` (descoped pairwise gauge); legacy cycle wrappers (`economic_financial_cycle`, `internal_order_cycle`, `additional_measures`); `governance_rule_of_law` WGI `GE.EST`/`RQ.EST`; `internal_conflict` WGI `PV.EST`; `geology` OWID fossil fuel production; `economic_output` nominal GDP/GDP per capita; `financial_center` private credit; `capital_stock_growth` perpetual-inventory alternative.
-- **M-4 Size/Intensity & Quality-Only (`df_kinds`) (MUST):** Keep `size_share` (`0.75` for `economic_output`, `trade`, `military`; `0.50` for the other 5 tagged leaves), `kind` tags, and `df_kinds` display unchanged. Update Cell 6c (`quality_only_scores`) to read the simplified `df_comp_scores` schema (`code` column, no `alt_used`) and compute **Empire Score Quality-only** using renormalised `D15` weights across the 6 determinants that have `intensity` tags (`competitiveness` and `reserve_currency` have no Quality-only view and are excluded, stated explicitly in the output).
-- **M-5 / M-6 Weight Locks (MUST):** Populate `APPENDIX_WEIGHTS` in Cell 7b for all **15 Appendix paths** (compared against the **nominal** tree by component/child name within `0.005`, print-only):
-  1. `health_index` (p.136): `life_expectancy` `0.30`, `food_insecurity` `0.15`, `essential_health_services` `0.15`, `child_mortality` `0.10`, `homicide` `0.075`, `displaced_population` `0.075`, `air_pollution` `0.05`, `safely_managed_drinking_water` `0.05`, `basic_sanitation` `0.05`
-  2. `happiness_index` (p.136): `share_reported_happy` `0.225`, `share_reported_daily_enjoyment` `0.225`, `life_satisfaction` `0.225`, `good_social_support_network` `0.225`, `suicide_rate` `0.10`
-  3. `future_growth` (p.143): `productivity_impact` `0.65`, `indebtedness_impact` `0.35`
-  4. `productivity_gauge` (p.158/169): `what_you_pay_vs_what_you_get` `0.70`, `culture` `0.30`
-  5. `productivity_gauge/what_you_pay_vs_what_you_get` (p.158): `0.25` each (`education_cost_quality_adj`, `labor_productivity_cost_adj`, `working_hard`, `investing`)
-  6. `.../working_hard` (p.158): `avg_hours` `2/3`, `dependency_ratio_10y_fwd_change` `1/3`
-  7. `.../investing` (p.158): `[3.1, 3.1, 3.1, 3.1, 2.6, 2.6] / 17.6` (normalized via `norm()`, as the Appendix's printed components sum to `17.6` against a `17.5` header)
-  8. `productivity_gauge/culture` (p.169): `1/6` each (6 sub-gauges)
-  9. `.../culture/corruption` (p.171): `transparency_index` `0.5`, 3 survey items `1/6` each
-  10. `.../culture/bureaucracy` (p.173): `1/3` each (3 items)
-  11. `.../culture/rule_of_law` (p.175): `1/4` each (4 items)
-  12. `.../culture/savoring_life_vs_achieving` (p.177): `observed_outcomes` `0.5`, 7 WVS items `0.5/7` each
-  13. `.../culture/innovation` (p.179): 4 inputs `0.125` each, `outputs_patents` `0.125`, `outputs_royalties` `0.125`, 4 remaining outputs `0.0625` each
-  14. `.../culture/self_sufficiency` (p.181): `hard_work_hours` `0.25`, `hard_work_lfpr`/`retire_age`/`vacation` `1/12` each, `gov_support_transfers`/`outlays` `0.125` each, `rigidity_collective_bargaining`/`hiring_firing`/`min_wage` `1/12` each
-  15. `indebtedness_gauge` (p.143): `debt_levels_and_flow` `0.50`, `monetary_policy` `0.50`
-- **M-7 Gauge Map (MUST):** Keep `APPENDIX_GAUGE_MAP` (21 entries; `External Conflict -> None`). Print a notice if any mapped node has zero scores after resolution.
-- **M-8 Effective-Weights Export (MUST):** Update the tree export in Cell 7a to display `gauge`, `leaf_path`, `component`, `kind`, `basis`, `page`, `cites`, `nominal_weight`, `effective_weight`, `effective_provenance` (`"appendix"` iff node provenance and component basis are both `"appendix"`), `resolved_code`, `resolved_tier`, `state` (`live`/`gap`/`dead`/`dropped`), `drop_reason`, and `alts`, plus a per-gauge nominal-weight share summary by `state`, `tier`, `basis`, and `dropped` share.
-- **M-9 Directions (MUST):** Keep all existing `direction` signs unchanged. Retain the ambiguous-signs display table.
+| Section | Included Responsibilities | Isolation & Boundary Rules |
+| :--- | :--- | :--- |
+| **`[ingest]` Bronze Raw Fetchers** | Shared HTTP/cache/ISO helpers (`Cell 0`, minus `prep`-only constants), `UNIVERSE` initialization (`250` ISO3 codes via `country_converter`), and all raw API/bulk fetchers (`Cells 2a`–`2aa` + new probes). | **Zero dependency on `duckdb`, `silver.observations`, or `OBS_WEIGHTS`.** Move the `duckdb` / `OBS_WEIGHTS` block (`Cell 1` bottom half) down into `[prep]`. Fetches all `250` countries unconditionally. |
+| **`[prep]` Screening, Prep & Gauge Engine** | Load `OBS_WEIGHTS` from `silver.observations` → `build_derived()` (`Cell 3`) → `df_master` assembly & `KEEP_CODES` retention (`Cells 4`, `5b`) → `df_cov`, S-2 screen, & S-3 resolution over pruned live `GAUGE_TREE` (`5c`) → temporal interpolation/carry-forward, unconditional KNN + `INELIGIBLE` re-mask, $\ln(\text{NGDPDPC})$ residualization/ratios, & `run_gauge_engine` / `quality_only_scores` / `empire_quality_scores` (`Cells 6`, `6c`). | Pure offline transformation layer over fetched raw series + `silver.observations`. Produces `component_scores.parquet`, `node_scores.parquet`, and `rank_support.parquet` in `data/dalitest/out/`. |
+| **`[qa / audit]` Reference & Validation** | Historical `APPENDIX_SOURCES`, `APPENDIX_GAUGE_MAP`, `EXCLUDED_COMPONENTS`, `PRUNED_GAP_PROVENANCE` (`GAP_REASONS` history), `build_ledger()` (`5b`/`5c`), QA diagnostic tables (`7a`), and `APPENDIX_REFERENCE` / `V-1..V-5` benchmark suite (`7b`). | Strictly read-only audit/regression suite at the bottom of the notebook; never required for production scoring. |
 
-### 4.2 Data, Fetches, and Ledger (`F`)
-
-- **F-1 Re-baseline (MUST):** Run a clean top-to-bottom baseline after fixing `df_probes` (or read current caches if offline) and record baseline counts before Stage 2 edits.
-- **F-2 Fetch Repairs (MUST):** Diagnose, fix, add source to `REFRESH`, and verify rows (or mark `PROBED_FAILED` with URL/HTTP error):
-  - **F-2.1 (Cell 2a WDI):** Print per-code exceptions and add a paged World Bank v2 REST fallback (`https://api.worldbank.org/v2/country/all/indicator/{code}?format=json&per_page=20000&date=1950:2025`, mapping `countryiso3code` to `UNIVERSE`) for the 10 failing codes (`AG.LND.TOTL.K2`, `BX.GSR.GNFS.CD`, `EN.ATM.PM25.MC.M3`, `ER.H2O.INTR.K3`, `FM.LBL.BMNY.ZG`, `FP.CPI.TOTL.ZG`, `GC.DOD.TOTL.GD.ZS`, `SE.TER.CUAT.BA.ZS`, `SE.XPD.TOTL.GD.ZS`, `SH.STA.SUIC.P5`).
-  - **F-2.2 (Cell 2i OWID COVID):** Debug and repair date/column parsing for `excess-mortality-p-scores-average-baseline` (2020–2022 mean stamped `2022`), or mark `PROBED_FAILED`.
-  - **F-2.3 (Cell 2b WB-DB):** Fix or prune invalid archive code `ENF.CONT.COEN.DB0415`.
-  - **F-2.4 (Cell 2l WHR):** Probe the WHR Table 2.1 country-year panel on `worldhappiness.report` / `files.worldhappiness.report` for `WHR.POSITIVE_AFFECT` and pre-2019 `WHR.SOCIAL_SUPPORT`; verify every row uses its real year (never silently defaulting missing years to `2024`).
-  - **F-2.5 (Cell 3 Derived):** Verify `DERIVED.INFLATION_VOL10` and `DERIVED.PER_CAPITA.BX.GSR.GNFS.CD` build once F-2.1 lands, and build `DERIVED.PER_CAPITA.NE.EXP.GNFS.CD`.
-- **F-3 GAP Protocol (MUST):** Update `GAP_REASONS` to the closed 9-code set (`D25`), removing `PROBE_NEXT`. Every `GAP` candidate's `reason` attribute MUST be an exact code from `GAP_REASONS` (so Cell 7b's membership check validates cleanly), while supporting evidence (vendor name for `PROPRIETARY`, URL for `NO_PUBLIC_ROUTE`/`MANUAL_DOWNLOAD`, URL + HTTP error for `PROBED_FAILED`, route + size for `HEAVY`) is recorded in the component's `note` (or `SOURCE_REASON`/evidence field).
-- **F-4 Derived Ledger (MUST):**
-  - Append `W01`–`W20` (Appendix C) to `APPENDIX_SOURCES` and add them to consuming components' `cites`.
-  - Add `#49` (*Real growth rate*) to `productivity_gauge/.../investing/income_volatility`'s `cites`.
-  - Compute ledger status from `df_resolution` (`S-3`) + `df_master`: `live` / `substitute` / `proxy` (from resolved tier), `dropped` (data existed, all candidates failed `S-2`, carrying `DISCONTINUED` or `LOW_COVERAGE`), `gap` (all candidates declared `GAP`), `dead` (promised candidate has no data), `skipped` (unconsumed: `NO_CONSUMER` or `OWNER_SKIP`).
-- **F-5 Retention (MUST):** Keep all existing fetch cells and lists; keep `KEEP_CODES` retention on `df_master` while preserving `df_full`. Append all new `cached()` frames to Cell 4.
-- **F-6 Replacements & Bounded Recurring Probes (MUST):**
-  1. **UNDP HDR (`hdr`):** Fetch `https://hdr.undp.org/sites/default/files/2025_HDR/HDR25_Composite_indices_complete_time_series.csv` (`encoding="latin-1"`). Wire `HDR.MYS` (`substitute_source` after `BAR.SCHL.25UP`, cites `16`) and `HDR.EYS` (`proxy_concept`). Verify Spearman agreement with `BAR.SCHL.25UP` in `2000`, `2005`, `2010`.
-  2. **UNCTAD Shipping (`unctad`):** Probe and parse `https://unctadstat-api.unctad.org/bulkdownload/US.LSCI/US_LSCI`. If valid and `>= 2023`, wire `UNCTAD.LSCI` (`substitute_source` after `IS.SHP.GCNW.XQ` or `exact` if preferred for recency—keep `IS.SHP.GCNW.XQ` ahead only if `exact`, otherwise `S-3` skips discontinued `IS.SHP.GCNW.XQ` and picks `UNCTAD.LSCI`) and declare landlocked countries in `INELIGIBLE`.
-  3. **Indebtedness (`imf_fin` / `wb_debt`):** One bounded probe of IMF `MFS_IR` (lending/policy/real rates), IMF `IIP`, and WB databases `54` (JEDH), `22`/`23` (QEDS) for gross external debt `% GDP`. Wire passing series as `substitute_source` or `proxy_concept` (`lending_rate`, `real_interest_rate`, `foreign_ccy_debt`).
-  4. **Targeted Recurring Open-Data Probes:** One bounded HTTP check each for (a) `WIPO GII` annual spreadsheets/tables (`WIPO.GII_SCORE`, `WIPO.NEW_MAJOR_WEBSITES`), (b) `OECD` SDMX effective retirement age / annual hours worked, and (c) `PISA 2022` / `UNESCO UIS` (`api.uis.unesco.org`) education quality. Leave `WVS`, `GEM`, `GDELT`, and `USGS` as coded GAPs (`MANUAL_DOWNLOAD` / `HEAVY` / `NO_PUBLIC_ROUTE`).
-- **F-7 Hygiene (MUST):** Remove `df_probes` from Cell 4, delete Cell 6b, remove `ALLOW_PROXY_FALLBACK`, keep cache fallbacks on network errors, and document in a comment that `DALIO_24` holds 23 ISO3 codes (Eurozone excluded).
-
-### 4.3 Coverage Panel, Screen, Resolve, and Engine (`S`)
-
-Implement in order `S-1` $\rightarrow$ `S-2` $\rightarrow$ `S-3` $\rightarrow$ `S-4` $\rightarrow$ `S-5` (e.g., new Cell `5c` for `S-1`–`S-3`, Cell `6` for `S-4`, updated `6c`/`7a`).
-
-- **S-1 Coverage Panel `df_cov` (MUST):** Built from raw `df_master` (all years per indicator, including projections flagged `is_projection`). Columns: `indicator_code`, `year`, `n_eligible`, `n_reporting`, `cov` (`n_reporting / n_eligible`), `cov_obs` (sum of `OBS_WEIGHTS` over reporting eligible countries divided by sum over all eligible countries), `is_projection`. Use `INELIGIBLE = {"IMF.COFER_SHARE": EURO_AREA, "BIS.FX_TURNOVER_SHARE": EURO_AREA, "BIS.INTL_DEBT_CCY_SHARE": EURO_AREA, ...}`. Display an example aggregating `df_cov` across a year range and across a gauge's components.
-- **S-2 Coverage Screen (MUST):** Computed strictly on **actual (`~is_projection`), non-interpolated** data for every indicator in `df_master` (if a series has zero actuals, use all rows):
-  - `weighted_cov_%` = $100 \times (\sum \text{OBS\_WEIGHTS}_{\text{eligible ever reported}}) / (\sum \text{OBS\_WEIGHTS}_{\text{all eligible}})$
-  - `weighted_recent_%` = same over eligible countries with an actual observation in `year >= STALE_BEFORE`
-  - `rankable_recent` = `True` iff at least one year `>= STALE_BEFORE` has eligible `n_reporting >= MIN_CROSS_SECTION` (`30`).
-  - Compute `fence_cov` and `fence_recent` as `median - 3 * IQR` across all retained indicators in `df_master`; print both fences.
-  - Flag any series where `weighted_cov_% < fence_cov` OR `weighted_recent_% < fence_recent` OR `not rankable_recent`.
-  - Reason code: `DISCONTINUED` if `latest_actual_year < STALE_BEFORE`, else `LOW_COVERAGE`. Compare flagged set against Appendix E and print differences (informational).
-- **S-3 Resolve Step (MUST):** Run once on `UNIVERSE` before any engine call to build `trees_resolved` and displayed `df_resolution`:
-  - Sort each component's candidates by `(tier_rank, list_index)` where `tier_rank = {"exact": 0, "substitute_source": 1, "proxy_concept": 2}`. Skip `GAP` candidates and candidates with 0 rows in `df_master`.
-  - Pick the first remaining candidate not flagged by `S-2`.
-  - If none pass, drop the component: `state = "dropped"` if any candidate had data (reason = highest-tier flagged candidate's reason), `"gap"` if all candidates are `GAP`, else `"dead"`.
-  - In `trees_resolved`, keep `alts = [chosen_alt]`, preserve `nominal_weight`, and renormalise `weight` across surviving components within each leaf (and across surviving leaves/children within each parent). Update `@reference` targets to resolved nodes.
-  - `df_resolution` columns: `gauge`, `leaf_path`, `component`, `kind`, `nominal_weight`, `resolved_code`, `resolved_tier`, `state`, `reason`, `rejected`.
-  - Print summary counts (`resolved`, `dropped`, `gap`, `dead`), per-gauge share of nominal weight dropped, and post-drop effective `size_share` for each of the 8 tagged gauges.
-- **S-4 Engine `run_gauge_engine` (MUST):**
-  - Signature: `run_gauge_engine(df, trees, year_floor=1950, min_cross_section=30, universe=None, write_outputs=True)`.
-  - Consume `trees_resolved` (`alts[0]` only; remove `alt_used`, coalescing loop, and `allow_proxy_fallback`).
-  - Build consecutive integer `years = list(range(year_floor, last_actual_year + 1))` (or only years with any actuals if consecutive) from non-projected rows (`~is_projection`), pivot each resolved indicator into `years x countries`, and apply **internal linear interpolation per country** (`w.interpolate(method="linear", axis=0, limit_area="inside")`) *before* ranking—never extrapolate outside a country's `[first_actual_year, last_actual_year]`.
-  - Rank within each year over countries with values iff `n >= min_cross_section`: `(rk - 1) / (n - 1) * 100` (average ties, signed by `direction`).
-  - Aggregate bottom-up with weight renormalisation over present components/nodes, tracking `weight_present`.
-  - Persist `component_scores.parquet` (`country_code, year, leaf_path, component_name, code, score, observed`), `node_scores.parquet`, and `rank_support.parquet` (recording `n_ranked` post-interpolation) to `OUT_DIR` when `write_outputs=True`.
-- **S-5 Cell 7a Reports (MUST):** Display: (1) Series health (from `df_cov` + `S-2`), (2) Registry (`wired`/`stand_in`/`derived_input`/`carried`/`no_consumer`), (3) Candidate coverage & dead candidates, (4) Effective-weights tree export (`M-8`), (5) Direction map, (6) Agreement between alternatives computed on **direction-signed** values (`value * direction`), (7) Resolution table (`S-3`). Delete `Alternative switches` and `Proxy candidates`.
-
-### 4.4 Validation (`V`)
-
-- **V-1 Cell 7b Print-Only Checks (MUST):** Print with one-word status (`OK`/`WARN`/`INFO`), never raising:
-  - Structure: `@reference` resolution, `GAP_REASONS` validity, `cites` resolution in `APPENDIX_SOURCES`, `basis`/`page` completeness, `APPENDIX_GAUGE_MAP` non-empty scores, zero overlap with `EXCLUDED_COMPONENTS`.
-  - Weights: all 15 `APPENDIX_WEIGHTS` locks (`max_abs_diff <= 0.005`), `65/35` and `70/30` splits, hours-worked effective weight (`15.45%` nominal in Appendix), `D15` normalized weights.
-  - Ledger: counts by status, list of `dropped` and `dead` items, `PROBE_NEXT` count (`== 0`).
-  - Data sanity: `IMF.NGDPDPC` (2024) vs `PDF_NGDPDPC_35` already embedded in Cell 7b (median rel dev; flag `> 30%`), `DERIVED.WORKING_AGE_GROWTH_FWD10` (2024) vs `PDF_WA_GROWTH_FWD10` already embedded in Cell 7b (share within `0.3 pp`).
-  - Empire Score (`ASOF_YEAR = 2023`): Spearman for Total (`strength_determinants`) and Quality-only vs Appendix p.135 across all 23 countries and filtered to `weight_present >= 0.6`.
-- **V-2 / V-5 Appendix D Reference Registry (MUST):** Embed `APPENDIX_REFERENCE` from Appendix D (mapping Appendix codes via A.4) and display a validation table of Spearman correlations at `ASOF_YEAR` (with `n`, `rho`, and label `strong >= 0.7`, `moderate >= 0.4`, `weak < 0.4`):
-  - **p.135 All 8 Determinants + Empire Score (`V-5`):** Compare `empT`/`empQ` (`strength_determinants`), `EduT`/`EduQ` (`education`), `InnT`/`InnQ` (`innovation_and_technology`), `CmpT` (`competitiveness` Total only), `MilT`/`MilQ` (`military`), `TrdT`/`TrdQ` (`trade`), `EcoT`/`EcoQ` (`economic_output`), `FinT`/`FinQ` (`financial_center`), and `ResT` (`reserve_currency` Total only; note `ResQ` has no Quality-only equivalent in the tree per `D13`/`M-4`).
-  - **pp.146–170 Impact & Growth Vectors:** Compare `productivity_gauge` vs p.150; `indebtedness_gauge` vs p.151 (note proprietary stats); `what_you_pay_vs_what_you_get` vs p.159; `culture` vs p.170; `future_growth` vs p.146/149 (informational); the two cost leaves vs p.164/165 (informational).
-  - **pp.172–182 World-Relative Orderings:** Compare the 6 `culture` sub-gauges against their World-relative ranked lists (position = rank, first = best).
-- **V-3 Empire Score Sensitivities (MUST):** Compare `D15` Total weights against equal `1/8` weights (and note `n` of 23 covered), plus test a validation-only composite for p.135's 4th determinant (`"Competitiveness, Culture, Investment"`—e.g., equal-weighted average of `what_you_pay_vs_what_you_get`, `culture`, and `infrastructure_and_investment`) against p.135's `CmpT` column.
-- **V-4 Dalio-35 Validation Pass (MUST):** Run `run_gauge_engine(df_master, trees_resolved, year_floor=YEAR_FLOOR, min_cross_section=20, universe=[c for c in DALIO_35 if c in UNIVERSE], write_outputs=False)` and display its `ASOF_YEAR` Empire Score & p.135 Spearman correlations side-by-side with the full-`UNIVERSE` run.
+### 2.2 Target Production Repository Context (`etfportfolio`)
+Future porting agents migrating this notebook into the `etfportfolio` medallion architecture must respect these repository invariants:
+* **Package boundary rule:** `etfportfolio/ingest/` (bronze tables, network/API access) and `etfportfolio/prep/` (offline cleaning, panel building, silver → gold) must **never import from each other** (only from `etfportfolio/core/`).
+* **Why `[ingest]` fetches all `250` countries:** Legacy plans coupled `ingest/country_indicators.py` after `silver.observations` to look up held country codes. Fetching all `250` sovereign economies unconditionally eliminates that bronze-to-silver dependency completely—`ingest/` stores raw `bronze` indicator tables cleanly, and `prep/` runs entirely offline using `silver.observations` for `OBS_WEIGHTS` screening and downstream ETF collapse.
+* **Downstream `silver.observations` join notes (for future porting, not needed in this notebook):**
+  * `silver.observations` (`family = 'country'`) stores **ISO 3166-1 alpha-2 (`code`)** weights (plus occasional `NULL` codes or non-sovereign/offshore codes like `GG`, `JE`, `KY`, `BM` that are absent from sovereign macro databases).
+  * When collapsing `ISO3` gauge scores into ETF-level features in `prep/panel.py`, map `ISO2` → `ISO3`, treat `NULL`/unrecognized offshore codes as `0` contribution in numerator while preserving total portfolio weight awareness, align annual macro years using publication-lag rules (`as_of_date.year - 1` before June, else `as_of_date.year`), and expose `weight_present` / `imputed_share` alongside collapsed ETF coverage.
 
 ---
 
-## Appendix A. Ground Truth from *The Great Powers Index: 2024* (pp.132–184)
+## 3. Universe, Horizon & Dynamic Date Policy
 
-### A.1 Gauge Descriptions (pp.132–134)
-1. **Education:** Basic & higher education split evenly; ~half absolute quantity, ~half quality (higher-ed rankings, test scores, avg years of schooling).
-2. **Innovation & Technology:** ~Half absolute share (patents, researchers, R&D spend, VC funding); ~half external rankings & per-capita innovation.
-3. **Cost Competitiveness:** Quality-adjusted and productivity-adjusted labor costs plus productivity measures. Only Total shown on p.135.
-4. **Infrastructure & Investment:** Share of global investment, overall infrastructure quality, investment & savings `% GDP`, logistics performance.
-5. **Economic Output:** Primarily PPP-adjusted GDP as share of world; some weight on PPP GDP per capita.
-6. **Productivity/Output Growth:** 10-year growth per worker = `65%` Productivity + `35%` Indebtedness (p.143 table overrides 2/3–1/3 prose).
-7. **Trade:** Absolute exports as share of world.
-8. **Military Strength:** Mostly absolute share of spending, personnel, nuclear weapons, external capability indices.
-9. **Financial Markets & Financial Center:** Absolute transaction shares & market caps + qualitative financial-center city indices.
-10. **Reserve Status:** Currency shares of FX transactions, international debts, and official reserves. Euro-area countries are not scored individually (`---` on p.135).
-11. **Indebtedness:** Debt levels vs assets/incomes, debt growth vs income growth, internal/external deficits, debt service `% GDP`, own- vs foreign-currency debt, domestic vs foreign holders, credit rating, monetary policy stance (easier policy = higher 10y growth). Underlying stats proprietary (p.157).
-12. **Internal Conflict:** Conflict events (protests/strikes), political partisanship, survey/media discontent.
-13. **Rule of Law/Governance:** Rule of law + corruption (business surveys + external indices).
-14. **Gaps in Wealth, Opportunity & Values:** Top 1%/10% wealth & income inequality + political/ideological legislative split.
-15. **Geology:** Land area, resource rents/value, production of energy/food/industrial metals, net exports (self-reliance), freshwater.
-16. **Character/Civility/Determination:** Hard-work/success surveys + self-sufficiency proxies (hours worked, LFPR, transfers, retirement age).
-17. **Resource Allocation Efficiency:** Chronic unemployment, debt growth vs income growth, labor rigidity, ease of getting loans.
-18. **Acts of Nature:** Climate-change GDP vulnerability, disaster readiness, COVID outcomes.
-19. **External Conflict:** Pairwise conflict (descoped per `D11`).
-20. **Health Index (p.136):** Life expectancy `30%`, food insecurity `15%`, essential health services `15%`, child mortality `10%`, homicide `7.5%`, displaced `7.5%`, air pollution `5%`, drinking water `5%`, basic sanitation `5%`.
-21. **Happiness Index (p.136):** Reported happy `22.5%`, daily enjoyment `22.5%`, life satisfaction `22.5%`, social support `22.5%`, suicide rate `10%`.
+Replace all hardcoded calendar constants (`ASOF_YEAR = 2023`, `STALE_BEFORE = 2023`, `PROJ_FROM = 2026`, `2025` / `2041` fetch bounds) with dynamic calendar anchors:
 
-### A.2 Productivity & Culture Breakdown (pp.143, 155, 158, 169–181)
-- **Productivity (`100%`):** `What You Pay vs. What You Get` (`70%`) + `Culture` (`30%`).
-- **What You Pay vs. What You Get (`17.5%` each of Productivity):**
-  - *Education:* Cost of quality-adjusted educated worker vs USA (wage cohort stand-in + PISA + attainment).
-  - *Labor Productivity:* Cost of productivity-adjusted educated worker (wage cohort stand-in + output/worker).
-  - *Working Hard:* Avg male weekly hours (`11.7/17.5 = 2/3`) + 10y forward dependency ratio change (`5.8/17.5 = 1/3`).
-  - *Investing:* Investment `%` (`3.1`), Savings rate (`3.1`), Capital productivity (`3.1`), Capital stock growth (`3.1`), Income volatility (`2.6`), Inflation volatility (`2.6`) (normalized over `17.6`).
-- **Culture (`16.7%` of Culture = `5%` of Productivity per sub-gauge):**
-  - *Corruption:* Transparency Index (`50%`) + 3 WEF surveys (diversion, bribes, favoritism at `1/6` each).
-  - *Bureaucracy:* Starting a business, construction permits, burden of govt regulation (`1/3` each).
-  - *Rule of Law:* Efficiency of legal framework, property rights, protecting investors, enforcing contracts (`1/4` each).
-  - *Savoring vs Achieving:* Avg hours worked (`50%`) + 7 WVS survey items (`0.5/7` each).
-  - *Innovation:* 4 Inputs at `0.125` each (R&D spend, researchers, fear of failure, entrepreneurship); Outputs: patents `0.125`, royalty **payments** `0.125`, new businesses `0.0625`, `%` creating businesses `0.0625`, new major websites `0.0625`, trademarks `0.0625`.
-  - *Self-Sufficiency:* Avg hours (`0.25`), LFPR (`1/12`), effective retirement age (`1/12`), vacation days (`1/12`), transfer payments (`0.125`), govt outlays (`0.125`), collective bargaining (`1/12`), hiring/firing (`1/12`), minimum wage (`1/12`).
-- *Check figure:* Hours worked appears in `Working Hard` (`11.67%`), `Savoring` (`2.5%`), and `Self-Sufficiency` (`1.25%`) = `15.42%` (Appendix states `15.45%` rounded).
-
-### A.3 The 64 Listed Data Sources (pp.183–184)
-`1` Access to essential health services (SPI); `2` Aerospace/defense returns (TR); `3` Ag/forestry/fishing value added (WDI); `4` AI companies/patents/citations (CSET); `5` Banking claims (BIS); `6` Bloomberg Innovation Index; `7` Book titles/cap (CLIO); `8` Child mortality (SPI); `9` Climate vulnerability & preparedness (ND-GAIN); `10` CO2 emissions (CLIO); `11` Conflict intensity/count per cap (Cline Center); `12` Construction permits (DB); `13` Days lost to labor disputes (CLIO); `14` Media discontent/populism (GDELT); `15` Education spending (WDI); `16` Educational attainment (Barro-Lee); `17` Electricity production (CHAT); `18` Energy production/consumption (EIA); `19` Enforcing contracts (DB); `20` GINI (WDI); `21` Google searches conflict; `22` Google searches discontent; `23` Govt disapproval in news (GDELT); `24` Gross R&D expenditure (WIPO GII); `25` Aviation passengers/cargo (CHAT); `26` Historical tech adoption (CHAT); `27` Homicide rate (SPI); `28` Hours worked/week (WID); `29` Human Capital Index (WB); `30` Income distributions (WB); `31` Internal armed conflict (CLIO); `32` Internet users (CHAT); `33` Male LFPR (WB); `34` Metals/ores production (CLIO); `35` Nuclear stockpile (FAS); `36` New patents (WIPO GII); `37` Numeracy (CLIO); `38` OTC FX turnover (BIS); `39` Particulate matter pollution (SPI); `40` Patent applications (WDI); `41` Displaced by conflict (WDI); `42` Safely managed drinking water (WB); `43` Prevalence of undernourishment (WB); `44` Protecting investors (DB); `45` Protest intensity (GDELT); `46` Public sector corruption & theft (V-Dem); `47` Rail lines/cargo (CHAT); `48` Real GDP per worker (PWT); `49` Real growth rate (WB); `50` Renewable freshwater (WDI); `51` Rigorous & impartial govt (V-Dem); `52` Royalty & license fees (WIPO GII); `53` Top 500 universities share (ARWU); `54` Shipping tonnage (CHAT); `55` Starting a business (DB); `56` Suicide mortality (WB); `57` Tariff rate (WB); `58` Top 1%/10% income shares (WID); `59` Top 1%/10% wealth shares (WID); `60` Total labor disputes (CLIO); `61` Transparent laws/enforcement (V-Dem); `62` Universities founded (CLIO); `63` New businesses & % creating businesses (WIPO GII); `64` New major websites (WIPO GII).
-
-### A.4 Appendix Country Code Mapping (A.10)
-`BRZ -> BRA`, `IDR -> IDN`, `SAR -> SAU`, `SAF -> ZAF`, `UAE -> ARE`, `PLD -> POL`, `TLD -> THA`, `CHI -> CHL`, `CZK -> CZE`, `EUR -> None (Eurozone)`. All other codes (`USA, CHN, DEU, JPN, KOR, IND, GBR, FRA, RUS, SGP, AUS, TUR, CAN, CHE, NLD, ITA, ESP, MEX, ARG, COL, SWE, HUN, PRT, BEL, NOR, GRC`) are standard ISO3.
+* **`UNIVERSE`:** Retain all `250` sovereign ISO3 economies. Keep **`EUR` (Eurozone aggregate) omitted**.
+* **Dynamic Constants (computed from `datetime.date.today().year`):**
+  * `CURRENT_YEAR = datetime.date.today().year` (e.g., `2026`).
+  * `TARGET_END_YEAR = CURRENT_YEAR - 1` (replaces `ASOF_YEAR`; e.g., `2025`).
+  * `PROJ_FROM = CURRENT_YEAR` (excludes future forecasts `year >= CURRENT_YEAR` from scoring, while allowing `TARGET_END_YEAR` IMF WEO near-term estimates when final national accounts lag).
+  * `STALE_BEFORE = TARGET_END_YEAR - 3` (e.g., `2022` when `TARGET_END_YEAR = 2025`, enforcing a strict `3`-year max lag / `4`-year active window).
+  * `YEAR_FLOOR = 1950`, `MIN_CROSS_SECTION = 30`.
+* **Dynamic Fetcher Bounds:**
+  * Update `fetch_wb_wdi` (`range(1960, TARGET_END_YEAR + 1)`), `fetch_wb_other` (`f"{YEAR_FLOOR}:{TARGET_END_YEAR}"`), `fetch_unhcr` (`yearTo=TARGET_END_YEAR`), and `fetch_uis` (`endYear=TARGET_END_YEAR`).
+  * Update `WB-PROJ` (`Cell 2b`) to fetch `range(CURRENT_YEAR, TARGET_END_YEAR + 11)` (reaching `y + 10` for `TARGET_END_YEAR`, e.g., `2026..2035+`).
+  * **Execution order constraint:** `build_derived()` must execute **before** filtering out `is_projection == True`, because `DERIVED.WORKING_AGE_GROWTH_FWD10` and `DERIVED.DEPENDENCY_RATIO_CHG_FWD10` at `y <= TARGET_END_YEAR` read `WB-PROJ` (`is_projection == True`) at `y + 10`; derived rows themselves are stamped `is_projection = (int(y) >= PROJ_FROM)` (`False` for `y <= TARGET_END_YEAR`).
 
 ---
 
-## Appendix B. Verified Replacement Leads & Probe Guidance
+## 4. `[ingest]` Specifications: Fixes, Cleanup & Pre-Finalization Probes
 
-- **UNDP HDR (verified HTTP 200, ~2 MB):** `https://hdr.undp.org/sites/default/files/2025_HDR/HDR25_Composite_indices_complete_time_series.csv` (`encoding="latin-1"`). Columns: `iso3`, `mys_1990`..`mys_2023` (193 countries in 2023), `eys_1990`..`eys_2023` (195 countries in 2023).
-- **UNCTAD LSCI (verified HTTP 200, ~206 KB):** `https://unctadstat-api.unctad.org/bulkdownload/US.LSCI/US_LSCI` (`application/octet-stream`; inspect zip/gzip/csv). Exclude landlocked countries via `INELIGIBLE`.
-- **IMF SDMX 3.0 / Catalogue:** `https://api.imf.org/external/sdmx/2.1/dataflow/all` lists `MFS_IR` (Monetary & Financial Statistics, Interest Rate) and `IIP` / `IIPCC` (International Investment Position). Legacy `IFS` returns HTTP 403.
-- **World Bank Specialized DBs:** DB `54` (Joint External Debt Hub), `22`/`23` (QEDS SDDS/GDDS), `20` (Quarterly Public Sector Debt), `12` (EdStats—`LO.PISA.*` ends 2018; OECD SDMX catalogue has no PISA flow).
-- **WHR Panel (`F-2.4`):** WHR Figure 2.1 workbooks hold ladder scores and "Explained by" columns; probe the WHR "Data for Table 2.1" country-year panel spreadsheet on `worldhappiness.report` / `files.worldhappiness.report` for raw `Social support` and `Positive affect`.
-- **Survey-cycle / Non-public:** `LPI` only exists in survey years (2007–2023; WDI ends 2022). `WVS`, `GEM`, `WIPO GII` (check annual downloadable tables first), `GDELT` (BigQuery/`HEAVY`), `GFCI` (PDF/`NO_PUBLIC_ROUTE`), `Bloomberg` / `VentureSource` / `WEF` / `Credit Ratings` (`PROPRIETARY`).
+### 4.1 Mandatory Fixes & Cleanup
+1. **Repair `SE.PRM.ENRL` (`fetch_wb_wdi`):** `SE.PRM.ENRL` failed both `wbgapi` and REST fallback with `HTTP 429` (`0` rows, `dead` candidate in `education`). Add stronger pacing / `429` cooldown before the REST fallback and final recovery pass so `SE.PRM.ENRL` ingests cleanly with `>0` rows.
+2. **Remove Dead `open_probes` Snapshot Fallback (`Cell 2ab`):** Delete the stale cached fallback (`open_probes (snap)` `4,581 rows / 6 series`) and remove permanently failing or unused probe scrapers after running the sweep below.
+3. **Retain `WB-WGI` `GE.EST`:** `fetch_wb_other()` already downloads `GOV_WGI_GE.EST` (normalized to `GE.EST`), which was previously trimmed by `KEEP_CODES` because nothing consumed it. Wiring `GE.EST` into `GAUGE_TREE` (§6.2) retains it automatically.
 
----
+### 4.2 Pre-Finalization Source Probe Sweep (All S-2 Gated)
+Test/repair the following fetchers inside `[ingest]`. **Only series that pass S-2 (`latest_actual_year >= STALE_BEFORE` and Tukey `OBS_WEIGHTS` coverage fences) survive into the live `GAUGE_TREE`:**
 
-## Appendix C. Weight-Table Rows (`W01`–`W20`) to Add to `APPENDIX_SOURCES`
-
-Add each `(id, indicator, source, page)` using the Appendix indicator name and the provider named in the Appendix (or substituted in the notebook), and cite `id` on its consuming tree component:
-
-| ID | Appendix Indicator | Source | Page | Consuming Component (Code) |
-| --- | --- | --- | --- | --- |
-| `W01` | Life expectancy at birth | World Bank | 136 | `health_index/life_expectancy` (`SP.DYN.LE00.IN`) |
-| `W02` | Basic sanitation access | World Bank | 136 | `health_index/basic_sanitation` (`SH.STA.BASS.ZS`) |
-| `W03` | Reported life satisfaction (1–10) | World Happiness Report | 136 | `happiness_index/life_satisfaction` (`WHR.LIFE_LADDER`) |
-| `W04` | Change in dependency ratio, 10y fwd | World Bank | 158 | `working_hard/dependency_ratio_10y_fwd_change` (`DERIVED.DEPENDENCY_RATIO_CHG_FWD10`) |
-| `W05` | Investment % (non-residential fixed) | World Bank | 158 | `investing/investment_pct_gdp` (`NE.GDI.FTOT.ZS`) |
-| `W06` | Income volatility | World Bank | 158 | `investing/income_volatility` (`DERIVED.GDP_GROWTH_VOL10`) |
-| `W07` | Inflation volatility | World Bank | 158 | `investing/inflation_volatility` (`DERIVED.INFLATION_VOL10`) |
-| `W08` | Productivity of capital investments | World Bank | 158 | `investing/capital_productivity` (`DERIVED.CAPITAL_PRODUCTIVITY`) |
-| `W09` | Growth in capital stock | Penn World Table | 158 | `investing/capital_stock_growth` (`PWT.RKNA_GROWTH`) |
-| `W10` | Transparency index | Transparency International | 171 | `corruption/transparency_index` (`TI.CPI`) |
-| `W11` | WEF: diversion of public funds | V-Dem | 171 | `corruption/surveys_diversion_funds` (`VDEM.v2exthftps`) |
-| `W12` | WEF: irregular payments and bribes | V-Dem | 171 | `corruption/surveys_irregular_payments` (`VDEM.v2excrptps`) |
-| `W13` | WEF: favoritism in govt decisions | V-Dem | 171 | `corruption/surveys_favoritism` (`VDEM.v2clrspct`) |
-| `W14` | WEF: burden of govt regulation | World Bank WGI | 173 | `bureaucracy/regulation_burden` (`RQ.EST`) |
-| `W15` | WEF: legal framework efficiency | V-Dem | 175 | `rule_of_law/legal_frameworks_efficiency` (`VDEM.v2cltrnslw`) |
-| `W16` | WEF: property rights | V-Dem | 175 | `rule_of_law/property_rights` (`VDEM.v2xcl_prpty`) |
-| `W17` | Researchers | WDI | 179 | `innovation/inputs_researchers` (`SP.POP.SCIE.RD.P6`) |
-| `W18` | New trademark creation | WDI | 179 | `innovation/outputs_trademarks` (`IP.TMK.RSCT`) |
-| `W19` | Transfer payments to households | WDI | 181 | `self_sufficiency/gov_support_transfers` (`GC.XPN.TRFT.ZS`) |
-| `W20` | Government outlays | WDI | 181 | `self_sufficiency/gov_support_outlays` (`GC.XPN.TOTL.GD.ZS`) |
+1. **EM-DAT Natural Disasters via OWID (`acts_of_nature` replacement for `COVID.EXCESS_MORTALITY_PSCORE`):**
+   * Fetch OWID grapher CSV `https://ourworldindata.org/grapher/natural-disasters-deaths.csv?v=1&csvType=full&useColumnShortNames=false` (and optionally `natural-disasters-people-affected.csv`), filtering `Code in UNIVERSE`, storing `OWID.EMDAT_DISASTER_DEATHS`.
+   * **Zero-handling check:** Inspect whether OWID reports explicit `0` rows for country-years without disaster deaths or omits zero-death rows; if non-zero rows are sparse per year while `Entity` exists in the dataset, zero-fill `0.0` across active EM-DAT reporting years (`[min_year..max_year]`) for participating `UNIVERSE` countries so peaceful/unaffected years do not turn into `NaN` or get KNN-imputed upward.
+   * *Rationale:* `COVID.EXCESS_MORTALITY_PSCORE` (2020–2022 average) is stale under the strict `STALE_BEFORE` cutoff; EM-DAT updates annually through `2025/2026`.
+2. **World Bank B-READY (`bureaucracy` & `rule_of_law` replacement for discontinued *Doing Business* `2019`):**
+   * Discover the exact World Bank Business Ready (B-READY) source ID and indicator codes dynamically via `https://api.worldbank.org/v2/sources?format=json` / `v2/indicator?source=...` (or World Bank Data360 API if hosted outside `v2` WDI), targeting headline pillars/topics for Business Entry, Regulatory Framework, Public Services, Operational Efficiency, and Dispute Resolution (`2024–2026` releases).
+   * Keep only B-READY series clearing S-2 (`>= STALE_BEFORE` and `OBS_WEIGHTS` fence).
+3. **WIPO GII 2024/2025 Excel Parser Fix (`WIPO.GII_SCORE` + sub-indicators):**
+   * `wipo-pub-2000-2025-gii-tech1.xlsx` (and `2024`) already return `HTTP 200` with `139` indicators on the `Data` sheet; the existing parser failed on indicator code filtering (`no_gii_filter`). Inspect the `Index Structure` sheet to resolve the exact `NUM`/code for the overall GII score (and check for major websites / VC sub-indicators), then extract from `Data`. Wire into `innovation_and_technology` (and `culture/innovation` if relevant sub-indicators exist) only if S-2 passes.
+4. **IMF Monetary / Credit Breadth Probe (`indebtedness_gauge`):**
+   * Check whether additional IMF SDMX `MFS_IR` / `IFS` / WDI rate or credit indicators pass S-2 alongside `BIS.CBPOL.POLICY_RATE_END` to expand `monetary_policy` beyond ~`52` BIS reporters.
+5. **WHR Table 2.1 & Military Manpower Check:**
+   * Check whether any current WHR Table 2.1 release exposes `Social support` or `Positive affect` with `latest_actual_year >= STALE_BEFORE`; if not, drop those probe targets and keep `happiness_index` on `WHR.LIFE_LADDER`.
+   * Check whether any open annual source updates armed forces manpower past `2020` (`MS.MIL.TOTL.P1`); if not, drop military personnel cleanly and retain `MS.MIL.XPND.CD`, `FAS.NUCLEAR_STOCKPILE`, and `DERIVED.PER_CAPITA.MS.MIL.XPND.CD`.
 
 ---
 
-## Appendix D. Published Country Tables (`Appendix.pdf`) for Validation (`V-2`–`V-5`)
+## 5. `[prep]` Stage 1: Denominator Heuristic & `build_derived()`
 
-*(Note: `PDF_NGDPDPC_35`, `PDF_WA_GROWTH_FWD10`, and `PDF_EMPIRE_SCORES` are already embedded in Cell 7b of the notebook.)*
+### 5.1 Three-Rule Denominator Organizing Principle
+Every indicator in `GAUGE_TREE` that is **not** an explicit `kind="size"` absolute-scale total must obey one of three consistent normalizers:
+1. **Population (`per capita`):** Human, social, and physical-output metrics (`GDP per capita`, `Exports per capita`, `Military spend per capita`, `Patents per capita`, `Researchers per million`, `Top-100 universities per capita`, `Homicide / Disaster deaths per 100k`, `Displaced % of pop`, `Conflict deaths per capita`, `Strikes per working-age pop`, `New businesses per capita`, `Trademarks per capita`). *Important: `IC.BUS.NDNS.ZS` is already new business entry density per 1,000 working-age people—do **not** divide it by population again.*
+2. **GDP (`% of GDP`):** Macro allocations, balance sheets, and financial/monetary shares (`Gov/Private debt % GDP`, `Budget balance & Current account % GDP`, `Market Cap % GDP`, `Reserve Currency Share / NGDPD`, `R&D % GDP`, `Education spend % GDP`, `Investment & Savings % GDP`, `Gov outlays % GDP`, `Royalty payments % GDP`, `Resource net exports % GDP`).
+3. **Domain-Specific Natural Ratios & Scale-Free Rates:** Output per worker (`PWT.RGDPO / EMP`), `Turnover ratio`, `Debt service / Gov revenue`, `Capital productivity` (`GDP growth / Inv %`), `Energy self-sufficiency` (`Prod / Cons`), institutional/well-being surveys (`V-Dem`, `TI CPI`, `WHR`, `ND-GAIN`), `PISA`, `Gini`, `Unemployment rate`.
 
-### D.1 Headline Empire Scores Across Major Countries (p.135, as of July 2024)
-Columns confirmed from p.135 layout: `(Total, Quality-only)` pairs except `Competitiveness, Culture, Investment` (Total only). Reserve Currency displays `---` for Euro-area states.
+### 5.2 Required `build_derived()` Additions & `KEEP_CODES` Updates
+Add these builders to `build_derived()` (`Cell 3`), and ensure **all** required inputs (`IMF.NGDPD`, `NY.GDP.MKTP.CD`, `IMF.NGDPDPC`, `NY.GDP.PCAP.CD`, `SP.POP.TOTL`, `SP.POP.1564.TO`, plus all new probe inputs) are listed in `DERIVED_INPUTS` / `CARRIED_SERIES` (`KEEP_CODES` in `Cell 5b`) so none are trimmed:
 
-```
-code  empT empQ | EduT EduQ | InnT InnQ | CmpT | MilT MilQ | TrdT TrdQ | EcoT EcoQ | FinT FinQ | ResT ResQ
-USA   0.89 0.71 | 87%  96%  | 68%  70%  | 52%  | 86%  84%  | 73%  32%  | 49%  61%  | 99%  100% | 100% 83%
-CHN   0.80 0.30 | 72%  56%  | 64%  54%  | 86%  | 63%  6%   | 100% 8%   | 45%  16%  | 44%  39%  | 5%   1%
-EUR   0.56 0.43 | 59%  80%  | 36%  43%  | 46%  | 38%  25%  | 79%  37%  | 38%  45%  | 40%  34%  | 36%  33%
-DEU   0.38 0.54 | 45%  82%  | 35%  60%  | 39%  | 20%  21%  | 51%  100% | 18%  52%  | 25%  36%  | ---  ---
-JPN   0.33 0.40 | 48%  82%  | 34%  55%  | 43%  | 27%  11%  | 13%  29%  | 19%  40%  | 29%  49%  | 10%  23%
-KOR   0.32 0.54 | 50%  89%  | 38%  70%  | 54%  | 33%  56%  | 7%   59%  | 6%   42%  | 15%  29%  | 0%   1%
-IND   0.30 0.07 | 36%  5%   | 10%  16%  | 42%  | 51%  1%   | 6%   0%   | 20%  6%   | 6%   5%   | 0%   0%
-GBR   0.29 0.46 | 48%  89%  | 26%  43%  | 32%  | 34%  26%  | 15%  58%  | 11%  44%  | 25%  39%  | 10%  41%
-FRA   0.27 0.45 | 41%  81%  | 25%  47%  | 33%  | 33%  34%  | 14%  59%  | 11%  43%  | 25%  45%  | ---  ---
-RUS   0.26 0.28 | 38%  61%  | 15%  24%  | 27%  | 53%  41%  | 0%   14%  | 14%  26%  | 0%   1%   | 0%   0%
-SGP   0.24 0.89 | 35%  71%  | 26%  59%  | 61%  | 14%  92%  | 11%  100% | 1%   100% | 19%  39%  | 0%   7%
-AUS   0.23 0.56 | 44%  89%  | 24%  51%  | 31%  | 22%  37%  | 0%   31%  | 3%   48%  | 17%  47%  | 3%   37%
-TUR   0.21 0.28 | 20%  37%  | 17%  37%  | 49%  | 28%  16%  | 0%   12%  | 10%  29%  | 0%   0%   | 0%   0%
-CAN   0.21 0.50 | 45%  89%  | 22%  45%  | 27%  | 16%  21%  | 4%   68%  | 4%   47%  | 18%  52%  | 4%   28%
-CHE   0.19 0.66 | 40%  83%  | 32%  69%  | 45%  | 0%   18%  | 2%   100% | 1%   68%  | 18%  84%  | 0%   9%
-BRZ   0.18 0.14 | 17%  25%  | 11%  25%  | 22%  | 27%  6%   | 0%   4%   | 10%  13%  | 1%   2%   | 0%   0%
-NLD   0.17 0.55 | 37%  76%  | 29%  65%  | 39%  | 0%   25%  | 12%  100% | 2%   55%  | 19%  50%  | ---  ---
-IDR   0.17 0.13 | 13%  13%  | 8%   20%  | 34%  | 25%  0%   | 0%   2%   | 8%   11%  | 0%   0%   | 0%   0%
-ITA   0.17 0.31 | 32%  63%  | 15%  31%  | 26%  | 27%  28%  | 6%   48%  | 8%   40%  | 14%  28%  | ---  ---
-ESP   0.17 0.34 | 33%  65%  | 11%  23%  | 39%  | 18%  19%  | 0%   46%  | 5%   38%  | 19%  31%  | ---  ---
-SAR   0.15 0.45 | 19%  45%  | 11%  26%  | 33%  | 25%  100% | 0%   38%  | 4%   45%  | 0%   5%   | 0%   1%
-MEX   0.14 0.15 | 24%  38%  | 5%   11%  | 28%  | 14%  2%   | 2%   17%  | 9%   19%  | 0%   1%   | 0%   0%
-SAF   0.10 0.12 | 12%  30%  | 7%   17%  | 23%  | 11%  0%   | 0%   6%   | 3%   12%  | 0%   1%   | 0%   0%
-ARG   0.07 0.14 | 12%  24%  | 6%   16%  | 1%   | 15%  2%   | 0%   6%   | 3%   20%  | 0%   0%   | 0%   0%
-```
-
-### D.2 Growth and Impact Vectors (`%/yr`, 35 Countries)
-*(Pairs give `error_adjusted unadjusted` where two numbers appear.)*
-- **p.146 Real GDP growth (10y):** `IND 6.3 8.1; UAE 5.5 5.7; IDR 5.5 6.8; SAR 4.6 5.4; TUR 4.0 4.0; CHN 4.0 3.7; PLD 2.9 2.5; SAF 2.9 4.5; RUS 2.9 3.3; COL 2.8 4.3; SGP 2.6 2.8; MEX 2.5 3.9; CHI 2.4 2.8; SWE 2.3 1.8; AUS 2.1 2.1; ARG 2.0 2.9; TLD 1.9 2.8; HUN 1.9 1.7; CZK 1.9 1.9; KOR 1.8 1.3; BRZ 1.7 2.6; USA 1.4 1.5; GBR 1.3 1.1; NLD 1.2 0.9; JPN 1.2 1.1; CAN 1.2 1.3; PRT 1.1 0.9; BEL 0.9 0.2; FRA 0.9 0.3; NOR 0.8 -0.2; ESP 0.3 -0.2; CHE 0.2 0.2; GRC 0.0 -0.1; DEU -0.5 -0.7; ITA -0.5 -1.1`
-- **p.149 Growth per worker (10y):** `IND 5.3 7.1; IDR 4.8 6.1; UAE 4.8 5.0; CHN 4.3 4.0; TUR 3.6 3.7; PLD 3.5 3.1; RUS 3.1 3.6; SAR 3.0 3.8; KOR 3.0 2.5; SGP 2.8 3.1; TLD 2.7 3.5; HUN 2.4 2.2; COL 2.3 3.8; CHI 2.2 2.6; JPN 1.9 1.9; SWE 1.9 1.5; SAF 1.9 3.5; PRT 1.9 1.7; CZK 1.8 1.9; MEX 1.7 3.1; BRZ 1.6 2.5; AUS 1.5 1.5; NLD 1.4 1.0; USA 1.2 1.3; ARG 1.2 2.1; BEL 1.1 0.3; FRA 1.0 0.4; ESP 1.0 0.6; GBR 0.9 0.7; GRC 0.9 0.8; CAN 0.9 1.0; NOR 0.6 -0.4; ITA 0.6 -0.0; DEU 0.6 0.4; CHE 0.5 0.5`
-- **p.150 Productivity impact:** `IND 6.1; IDR 5.0; CHN 5.0; TUR 4.5; UAE 4.2; SGP 3.7; KOR 3.6; SAR 3.3; RUS 3.2; TLD 3.0; COL 2.7; PLD 2.7; JPN 2.6; CHI 2.5; HUN 2.4; SWE 2.3; SAF 2.2; ARG 2.1; MEX 1.9; BRZ 1.6; USA 1.6; GBR 1.6; NLD 1.5; PRT 1.5; CZK 1.2; FRA 1.1; DEU 1.1; AUS 1.0; GRC 0.9; BEL 0.9; ESP 0.9; CAN 0.8; CHE 0.4; ITA 0.3; NOR 0.2`
-- **p.151 Indebtedness impact:** `UAE 5.2 5.7; IDR 4.4 5.0; PLD 4.3 4.1; IND 3.8 4.0; CHN 3.1 1.4; RUS 2.7 3.2; PRT 2.6 2.6; AUS 2.5 2.4; CZK 2.1 2.7; TLD 2.0 2.0; TUR 2.0 2.1; HUN 1.9 1.5; SAR 1.8 3.7; KOR 1.8 0.9; CHI 1.6 1.7; COL 1.5 3.1; BEL 1.5 1.2; NOR 1.4 1.2; MEX 1.4 2.9; ESP 1.3 1.4; NLD 1.3 1.2; SWE 1.3 1.0; SGP 1.2 1.2; BRZ 1.1 2.2; ITA 1.1 1.3; SAF 1.0 3.1; CAN 1.0 1.3; CHE 1.0 1.0; FRA 0.9 1.0; JPN 0.7 0.5; GRC 0.7 1.0; USA 0.4 0.5; DEU -0.3 0.0; GBR -0.4 -0.3; ARG -0.6 1.0`
-- **p.159 What-you-pay-vs-what-you-get impact:** `IND 7.2; IDR 5.6; TUR 4.5; COL 4.4; CHN 4.3; RUS 4.0; SAF 4.0; TLD 3.7; BRZ 3.7; MEX 3.7; ARG 3.4; SAR 3.2; HUN 3.1; UAE 3.1; PLD 3.1; CHI 3.0; SGP 2.3; KOR 2.3; CZK 2.3; JPN 2.2; GRC 2.0; PRT 1.9; SWE 1.3; USA 1.2; AUS 1.2; ESP 1.2; CAN 1.1; GBR 1.1; ITA 1.0; FRA 0.8; BEL 0.7; NLD 0.5; DEU 0.5; CHE -0.4; NOR -0.9`
-- **p.170 Culture impact:** `SGP 1.7; IND 1.6; UAE 1.5; CHN 1.1; IDR 1.0; KOR 1.0; TLD 0.6; SAR 0.6; CHE 0.5; USA 0.5; JPN 0.4; NLD 0.4; SWE 0.4; GBR 0.2; CHI 0.1; TUR 0.1; DEU 0.0; AUS -0.2; RUS -0.2; CAN -0.2; SAF -0.3; COL -0.3; NOR -0.3; MEX -0.4; PLD -0.5; HUN -0.5; FRA -0.6; PRT -0.7; ARG -0.8; BEL -0.8; CZK -0.9; BRZ -1.0; ESP -1.1; GRC -1.3; ITA -1.7`
-
-### D.3 Educated Worker Cost vs USA (`%`, `USA = 0`; lower cost = higher competitiveness)
-- **p.164 left (Quality-adjusted, 34 countries):** `IND -92; IDR -85; CHN -83; COL -83; RUS -82; MEX -75; BRZ -73; ARG -71; CHI -70; TLD -69; TUR -67; PLD -66; KOR -65; HUN -63; UAE -58; SGP -53; JPN -52; SAR -45; CZK -42; GRC -37; CAN -17; PRT -13; GBR -12; ESP -6; USA 0; AUS 4; ITA 4; SWE 13; DEU 33; BEL 38; FRA 59; NLD 64; CHE 92; NOR 106`
-- **p.164 right (Non-adjusted, 35 countries):** `IND -95; IDR -89; COL -87; SAF -85; RUS -83; CHN -82; MEX -81; BRZ -79; TLD -75; CHI -71; ARG -71; TUR -69; PLD -65; UAE -65; HUN -63; KOR -61; SAR -59; GRC -45; JPN -43; SGP -43; CZK -39; PRT -15; CAN -13; GBR -9; ESP -8; USA 0; ITA 1; AUS 8; SWE 13; DEU 31; BEL 39; FRA 55; NLD 60; CHE 94; NOR 106`
-- **p.165 (Productivity-adjusted, 35 countries):** `TUR -97; IND -95; IDR -90; COL -89; RUS -87; SAF -87; HUN -87; BRZ -84; SAR -82; PLD -81; MEX -80; ARG -80; UAE -79; TLD -78; CHI -78; CHN -78; SGP -66; KOR -65; CZK -61; GRC -60; JPN -52; PRT -41; ESP -38; ITA -26; CAN -22; SWE -21; DEU -18; GBR -17; BEL -5; FRA -1; USA 0; AUS 0; NLD 2; NOR 20; CHE 81`
-
-### D.4 World-Relative Culture Sub-Gauge Orderings (pp.172–182, highest score first)
-- **p.172 Corruption:** `SGP CHE NLD NOR SWE UAE DEU AUS GBR JPN CAN BEL USA FRA CHI SAR PRT KOR CHN ESP PLD IND CZK ITA GRC IDR TUR TLD HUN SAF RUS ARG COL BRZ MEX`
-- **p.174 Bureaucracy:** `SGP UAE SAR GBR USA CHN CHE NLD NOR DEU JPN CAN AUS SWE TLD KOR IND FRA TUR RUS CHI IDR BEL PRT PLD GRC ESP HUN MEX SAF COL ITA CZK ARG BRZ`
-- **p.176 Rule of Law:** `SGP UAE NOR SAR GBR USA AUS JPN CHE SWE KOR CAN NLD FRA DEU CHN BEL TLD ESP CHI SAF TUR IDR PRT IND CZK RUS HUN PLD MEX BRZ ITA COL ARG GRC`
-- **p.178 Savoring vs Achieving:** `UAE IND SAR SGP IDR CHN MEX KOR USA RUS PLD TLD TUR JPN SAF COL ARG HUN AUS SWE CAN CHI CZK DEU ESP BRZ GBR NOR NLD PRT CHE ITA GRC FRA BEL`
-- **p.180 Innovation:** `KOR CHE SWE NLD USA SGP JPN DEU GBR FRA BEL NOR AUS CAN HUN CZK UAE PRT TUR GRC ITA CHI ESP CHN TLD BRZ PLD ARG IDR SAR RUS COL IND SAF MEX`
-- **p.182 Self-Sufficiency:** `UAE SGP IDR SAR MEX IND CHN TLD KOR USA RUS ARG CHE COL CHI TUR JPN HUN CAN CZK SAF PLD AUS GBR NLD BRZ NOR PRT SWE DEU GRC ESP BEL FRA ITA`
+1. **GDP-Normalized Reserve Currency Shares (`DERIVED.RES_COFER_PCT_GDP`, `DERIVED.RES_FX_PCT_GDP`, `DERIVED.RES_DEBT_PCT_GDP`):**
+   * Verify `IMF.NGDPD` vs. `NY.GDP.MKTP.CD / 1e9` unit parity (median ratio across overlapping country-years ≈ `1.0`, i.e., strictly **billions USD**), then compute `gdp_bn = wide("IMF.NGDPD").combine_first(wide("NY.GDP.MKTP.CD") / 1e9)`.
+   * Divide each of `IMF.COFER_SHARE`, `BIS.FX_TURNOVER_SHARE`, and `BIS.INTL_DEBT_CCY_SHARE` by `gdp_bn.replace(0, np.nan)`. Non-Eurozone non-issuers remain `0.0`; `EURO_AREA` remains `NaN` (`INELIGIBLE`).
+2. **Per-Capita Conflict & Strikes (`internal_conflict`):**
+   * `DERIVED.PER_CAPITA.UCDP_CONFLICT_DEATHS` = `UCDP.INTERNAL_CONFLICT_DEATHS / SP.POP.TOTL`.
+   * `DERIVED.PER_CAPITA.ILO_STRIKES_DAYS` = `ILO.STRIKES_DAYS_NOT_WORKED / wide("SP.POP.1564.TO").combine_first(wide("SP.POP.TOTL"))`.
+   * `DERIVED.PER_CAPITA.ILO_STRIKES_COUNT` = `ILO.STRIKES_COUNT / wide("SP.POP.1564.TO").combine_first(wide("SP.POP.TOTL"))`.
+3. **Normalized Innovation Outputs (`productivity_gauge/culture/innovation`):**
+   * `DERIVED.PER_CAPITA.IC_BUS_NREG` = `IC.BUS.NREG / SP.POP.TOTL`.
+   * `DERIVED.PER_CAPITA.IP_TMK_RSCT` = `IP.TMK.RSCT / SP.POP.TOTL`.
+   * `DERIVED.ROYL_PAY_PCT_GDP` = `BM.GSR.ROYL.CD / gdp_usd` (with `DERIVED.ROYL_REC_PCT_GDP` = `BX.GSR.ROYL.CD / gdp_usd` as fallback), where `gdp_usd = wide("NY.GDP.MKTP.CD").combine_first(wide("IMF.NGDPD") * 1e9)`.
+   * *(Keep `BX.GSR.ROYL.CD` raw USD in `strength_determinants/innovation_and_technology/royalties_received` because that component is explicitly `kind="size"`.)*
+4. **Real Policy Rate (`indebtedness_gauge/monetary_policy`):**
+   * `DERIVED.REAL_POLICY_RATE` = `BIS.CBPOL.POLICY_RATE_END - wide("IMF.PCPIPCH").combine_first(wide("FP.CPI.TOTL.ZG"))`.
+5. **Smoothed Disaster Mortality (`acts_of_nature`):**
+   * `DERIVED.EMDAT_DISASTER_MORT_5Y_PC` = `(OWID.EMDAT_DISASTER_DEATHS / SP.POP.TOTL * 100_000.0).rolling(5, min_periods=3).mean()`.
+6. **Retain `IMF.NGDPDPC` and `NY.GDP.PCAP.CD` in `CARRIED_SERIES`:** Required for KNN conditioning and $\ln(\text{NGDPDPC})$ residualization (§8) even though `cost_proxy` is removed from `GAUGE_TREE`.
 
 ---
 
-## Appendix E. Screen Baseline & Expected Diagnostics
+## 6. `[prep]` Stage 2: S-2 Screening & Pruned Live `GAUGE_TREE`
 
-At baseline (`190` retained series): median `weighted_cov_% = 95.1` (fence `~78.6`) and median `weighted_recent_% = 94.6` (fence `~6.925`).
-- **Expected `DISCONTINUED` drops (`latest < 2023`):** Doing Business (`IC.*`, `PROT.*`, `ENF.*`), `BAR.SCHL.25UP` (replaced by `HDR.MYS` if wired), `HD.HCI.*`, `LO.PISA.*` / `DERIVED.PISA_MEAN`, `LP.LPI.OVRL.XQ`, `IS.SHP.GCNW.XQ` (replaced by `UNCTAD.LSCI` if wired), `IS.RRS.*`, `MS.MIL.TOTL.P1` & per-capita twin, `NY.GDP.TOTL.RT.ZS`, `ILO.COLLECTIVE_BARGAINING_COVERAGE`.
-- **Expected `LOW_COVERAGE` drops (below `fence_cov` or lacking a rankable year `>= 2023`):** `DT.DOD.DECT.GN.ZS`, `DT.TDS.DECT.EX.ZS`, `FR.INR.LEND`, `FR.INR.RINR` (19.2% recent, <30 reporters in 2023+), `ILO.HOURS_WEEKLY_*` (falls back to `DERIVED.PWT_HOURS_WEEKLY`), `ILO.STRIKES_*` (never hits 30 reporters in any year), `OECD.HH_SAVINGS_RATE` (falls back to `IMF.NGSD_NGDP`), `OECD.MIN_WAGE_RATIO`.
-- **Expected Keeps via `INELIGIBLE`:** `IMF.COFER_SHARE`, `BIS.FX_TURNOVER_SHARE`, `BIS.INTL_DEBT_CCY_SHARE` (69.4% raw coverage, passes once `EURO_AREA` is excluded).
-- **Watch items for `rankable_recent` (`n_reporting >= 30` in `2023+`):** Verify actual `rankable_recent` outcomes for `BIS.CBPOL.POLICY_RATE_*` (48 countries ever, 57.9% recent), `BIS.LBS.CROSSBORDER_CLAIMS` (48 countries), and `BIS.FX_TURNOVER_VALUE` (56 countries), and report any differences vs. this baseline.
+### 6.1 S-2 Screening Rules
+* Load `OBS_WEIGHTS` from `silver.observations` (`WHERE family = 'country'`) inside `[prep]`.
+* Keep Tukey `3 * IQR` lower fences on `weighted_cov_%` and `weighted_recent_%` plus `rankable_recent` (`>= MIN_CROSS_SECTION` reporting countries in at least one year `>= STALE_BEFORE`).
+* Apply the **strict single recency cutoff** (`latest_actual_year >= STALE_BEFORE`) uniformly across all indicators—no exemptions for slow-cadence series or historical event snapshots.
+
+### 6.2 Pruned Live `GAUGE_TREE` Specification (Zero `gap()` Placeholders)
+Remove all static `gap(...)` calls (`PROPRIETARY`, `NO_PUBLIC_ROUTE`, `MANUAL_DOWNLOAD`, `HEAVY`, `OWNER_SKIP`) and failed runtime probes from the active `GAUGE_TREE`. **Preserve all live fallback `alts` chains** (`exact > substitute_source > proxy_concept`) so S-3 continues picking the best S-2-passing tier. For any leaf where `gap()` components are removed, call `norm([...])` across the remaining non-gap components so nominal relative weights are preserved cleanly before S-3 runs:
+
+1. **`future_growth`:**
+   * `working_age_growth` (`weight = 0.25`): `DERIVED.WORKING_AGE_GROWTH_FWD10` (`direction = +1`, un-residualized).
+   * `growth_per_worker` (`weight = 0.75`): `0.65` `@productivity_gauge` + `0.35` `@indebtedness_gauge`. *(Effective weights: `48.75%` productivity, `26.25%` indebtedness, `25.00%` working-age demographics.)*
+2. **`productivity_gauge` (`0.70` What You Pay vs. What You Get / `0.30` Culture):**
+   * **`what_you_pay_vs_what_you_get` (`4` leaves @ `0.25` each):**
+     * `education_cost_quality_adj`: Remove additive `cost_proxy`. Keep `quality` (`0.50`, `DERIVED.PISA_MEAN` > `UIS.CR3`, transformed via log-OLS residual vs. $\ln(\text{NGDPDPC})$) and `attainment` (`0.50`, `HDR.MYS` > `HDR.EYS` > `SE.TER.CUAT.BA.ZS`, transformed via OLS residual vs. $\ln(\text{NGDPDPC})$).
+     * `labor_productivity_cost_adj`: Remove additive `cost_proxy`. Keep `output_per_worker` (`1.00`, `PWT.RGDPO_PER_WORKER` > `SL.GDP.PCAP.EM.KD`, transformed via log-OLS residual vs. $\ln(\text{NGDPDPC})$).
+     * `working_hard`: `avg_hours` (`2/3`, `HOURS_WORKED_WEEKLY`) + `dependency_ratio_10y_fwd_change` (`1/3`, `DERIVED.DEPENDENCY_RATIO_CHG_FWD10`, `-1`), residualized vs. $\ln(\text{NGDPDPC})$.
+     * `investing`: `norm([...])` over `investment_pct_gdp` (`3.1`), `household_savings_rate` (`3.1`), `capital_productivity` (`3.1`), `capital_stock_growth` (`3.1`), `income_volatility` (`2.6`), `inflation_volatility` (`2.6`); all residualized vs. $\ln(\text{NGDPDPC})$.
+   * **`culture` (`6` leaves @ `1/6` each; all components residualized vs. $\ln(\text{NGDPDPC})$):**
+     * `corruption`: `TI.CPI` (`0.50`), `VDEM.v2exthftps` (`1/6`), `VDEM.v2excrptps` (`1/6`), `VDEM.v2clrspct` (`1/6`).
+     * `bureaucracy`: Equal weights across `RQ.EST` (`+1`), `GE.EST` (`+1`), and any S-2-passing B-READY regulatory/operational indicators (`+1`).
+     * `rule_of_law`: Equal weights across `VDEM.v2cltrnslw` (`+1`), `VDEM.v2xcl_prpty` (`+1`), `RL.EST` (`+1`), and any S-2-passing B-READY dispute-resolution indicators (`+1`).
+     * `savoring_life_vs_achieving`: `observed_outcomes` (`1.00`, `HOURS_WORKED_WEEKLY`; 7 WVS gaps pruned).
+     * `innovation`: `norm([...])` preserving `50%` Inputs (`GB.XPD.RSDV.GD.ZS` `0.125`, `SP.POP.SCIE.RD.P6` `0.125` → normalized to `0.25` each) and `50%` Outputs (`DERIVED.PER_CAPITA.IP.PAT.RESD` `0.125`, `DERIVED.ROYL_PAY_PCT_GDP` `0.125`, `DERIVED.PER_CAPITA.IC_BUS_NREG` `0.0625`, `IC.BUS.NDNS.ZS` `0.0625`, `DERIVED.PER_CAPITA.IP_TMK_RSCT` `0.0625` → normalized over `0.4375`; GEM/WIPO website gaps pruned).
+     * `self_sufficiency`: `norm([...])` over `HOURS_WORKED_WEEKLY` (`0.25`), `SL.TLF.CACT.MA.ZS` (`1/12`), `OECD.EFFECTIVE_RETIREMENT_AGE` (`1/12`), `GC.XPN.TRFT.ZS` (`0.125`), `GC.XPN.TOTL.GD.ZS` (`0.125`), `OECD.EPL` (`1/12`) (plus `ILO_CB` / `OECD_MINW` only if kept by S-2; `VACATION.DAYS` gap pruned).
+3. **`indebtedness_gauge` (`0.50` Debt Levels & Flow / `0.50` Monetary Policy):**
+   * `debt_levels_and_flow`: Equal weights across surviving series (`gov_debt_gdp`, `private_debt_gdp`, `debt_growth_minus_income`, `budget_balance`, `current_account`, `debt_service`, `debt_rel_assets`, plus `foreign_ccy_debt` only if S-2 passes; `credit_rating` & `foreign_held_debt` gaps pruned).
+   * `monetary_policy`: Equal weights across `BIS.CBPOL.POLICY_RATE_END` (`-1`), `DERIVED.REAL_POLICY_RATE` (`-1`), and `IMF.PCPIPCH` (`-1`, flipped from `+1` so extreme inflation is penalized rather than rewarded), plus any S-2-passing global IMF rate/money probes.
+4. **`strength_determinants` (Empire Score — `EMPIRE_RAW` weights `economic_output: 0.15, financial_center: 0.15, reserve_currency: 0.12, military: 0.12, innovation_and_technology: 0.12, trade: 0.10, education: 0.10, competitiveness: 0.08` normalized to `1.0`; `EUR` omitted):**
+   * `competitiveness`: Keep strictly `@productivity_gauge.what_you_pay_vs_what_you_get` (preventing double-counting `culture` and `infrastructure_and_investment`).
+   * `trade`: Set `"size_share": 1.0`. `kind="size"` components (`BX.GSR.GNFS.CD`, `TX.VAL.MRCH.CD.WT`) each carry `weight = 0.50` for `Trade Total`; `exports_pc` (`DERIVED.PER_CAPITA.BX.GSR.GNFS.CD`) carries `kind="intensity"`, `weight = 0.0` (Total), and `quality_weight = 1.0` (`TrdQ`).
+   * `reserve_currency`: Set `"size_share": 1.0`. `kind="size"` components (`IMF.COFER_SHARE`, `BIS.FX_TURNOVER_SHARE`, `BIS.INTL_DEBT_CCY_SHARE`) each carry `weight = 1/3` for `Reserve Total` (`ResT`); `kind="intensity"` components (`DERIVED.RES_COFER_PCT_GDP`, `DERIVED.RES_FX_PCT_GDP`, `DERIVED.RES_DEBT_PCT_GDP`) each carry `weight = 0.0` (Total) and `quality_weight = 1/3` (`ResQ`).
+   * **`quality_only_scores()` & `empire_quality_scores()` (`Cell 6c`) mechanics:**
+     * **Critical S-3 / `quality_only_scores()` rule:** `kind="intensity"` components with `weight == 0.0` (when `size_share == 1.0`) must **still be retained by S-3** and scored in `comp_scores` (do not divide by zero when `sum(Total weights) == 1.0`). `quality_only_scores()` must aggregate using `c.get("quality_weight", c["weight"])` (never `0.0`), preventing `ZeroDivisionError` on `trade` and `reserve_currency`.
+     * **`empire_quality_scores()`:** Expand from `6` to **7 intensity-enabled determinants** (adding `reserve_currency` alongside `economic_output`, `financial_center`, `military`, `innovation_and_technology`, `trade`, `education`; excluding only `competitiveness`), renormalized via `EMPIRE_RAW`. For `EURO_AREA` countries where `ResQ` is `NaN` (`INELIGIBLE`), aggregate over their `6` non-`NaN` determinants (`ws / w`), reporting `weight_present` accordingly rather than suppressing their Empire Quality score.
+5. **Remaining Gauges:**
+   * **`happiness_index`:** Standalone gauge with `WHR.LIFE_LADDER` (`1.00`, plus any WHR Table 2.1 sub-column that clears S-2; `WVS.HAPPY` pruned).
+   * **`acts_of_nature`:** `1/3` each across `NDGAIN.VULNERABILITY` (`-1`), `NDGAIN.READINESS` (`+1`), and `DERIVED.EMDAT_DISASTER_MORT_5Y_PC` (`-1`) (`COVID` removed).
+   * **`internal_conflict`:** Equal `0.20` weights across `VDEM.v2cagenmob` (`-1`), `VDEM.v2x_clphy` (`+1`), `DERIVED.PER_CAPITA.UCDP_CONFLICT_DEATHS` (`-1`), `DERIVED.PER_CAPITA.ILO_STRIKES_DAYS` (`-1`), and `DERIVED.PER_CAPITA.ILO_STRIKES_COUNT` (`-1`) (`CLINE`/`GDELT` gaps pruned).
+   * **`health_index`, `governance_rule_of_law`, `wealth_values_gap`, `infrastructure_and_investment`, `geology`, `resource_allocation_efficiency`, `character_determination_civility`:** Prune any `gap()` items and call `norm([...])` over remaining live components (`SE.PRM.ENRL` restored in `education`; any `WIPO.GII_SCORE` / probe passing S-2 wired appropriately).
 
 ---
 
-## Definition of Done
+## 7. `[prep]` Stage 3: Temporal Prep, Unconditional KNN & Provenance Tracking
 
-1. Clean kernel restart & top-to-bottom run succeeds with zero uncaught errors (`df_probes` and Cell `6b` removed; `ALLOW_PROXY_FALLBACK` and `PROBE_NEXT` removed).
-2. All `F-2` repairs and `F-6` bounded probes are executed and logged; every missing component carries an exact `GAP_REASONS` code (with evidence in `note`) or a `DISCONTINUED`/`LOW_COVERAGE` drop reason.
-3. `APPENDIX_SOURCES` includes 64 A.7 items + concept rows + `W01`–`W20`, and all 15 `APPENDIX_WEIGHTS` locks pass print-only checks in Cell `7b`.
-4. `df_cov`, `S-2` screen output (with Appendix E diff), and `df_resolution` (with dropped nominal weights & effective `size_share`) are displayed; the simplified engine applies internal linear interpolation (`limit_area="inside"`), writes the 3 parquet files, and displays updated `6c` and `7a` tables.
-5. Cell `7b` and Phase 2 validation (`V-2`–`V-5`, including `Dalio-35` pass and `Competitiveness + Culture + Investment` sensitivity) print all comparisons cleanly without raising.
-6. Final summary report lists before/after counts, fetch outcomes, screen fences & diffs, dropped share per gauge, and all Phase 2 Spearman correlations.
+Execute this exact sequence inside `run_gauge_engine()` (or a dedicated `[prep]` helper called by it) across `years = range(YEAR_FLOOR, TARGET_END_YEAR + 1)` and `countries = UNIVERSE`:
+
+1. **Deduplicated Raw Wide Matrices (`wide`) & Unified Income Proxy:**
+   * Pivot each **unique** resolved `indicator_code` (both `size` and `intensity` series) **plus** `IMF.NGDPDPC` and `NY.GDP.PCAP.CD` once into `(years x UNIVERSE)` matrices.
+   * Build a unified `_INCOME_PROXY` matrix: `wide["IMF.NGDPDPC"].combine_first(wide["NY.GDP.PCAP.CD"])` so KNN uses the fullest available nominal GDP per capita signal.
+   * Apply initial `INELIGIBLE` masks (`EURO_AREA` set to `NaN` on all `6` reserve-currency series; `LANDLOCKED` set to `NaN` on `UNCTAD.LSCI`).
+2. **Bounded Temporal Interpolation & Carry-Forward:**
+   * Linearly interpolate internal gaps up to **3 consecutive years**: `interpolate(method="linear", axis=0, limit=3, limit_area="inside")`.
+   * Carry forward each country's most recent observation up to **3 years**: `ffill(limit=3)` (never backward-filled before a country's first observation, and never past `TARGET_END_YEAR`).
+   * Capture boolean matrix **`was_observed[code] = wide[code].notna()`** *prior* to KNN.
+3. **Unconditional Cross-Sectional KNN Imputation:**
+   * For each year `y` in `years`:
+     * Select all feature columns in `wide` (resolved codes + `_INCOME_PROXY`) that have **`>= MIN_CROSS_SECTION` non-`NaN` countries** in year `y`. (Skip columns with `< MIN_CROSS_SECTION` non-`NaN` countries in year `y` so ultra-sparse early historical decades are not fabricated; skip year `y` if fewer than `MIN_CROSS_SECTION` countries have any data.)
+     * Pre-transform heavily right-skewed non-negative scale/count columns (`min >= 0` and sample skewness `> 2.0` -> `log1p`), standardize each eligible column (`mean=0, std=1` over observed values), run **`sklearn.impute.KNNImputer(n_neighbors=5, weights="distance")`** unconditionally across all `250` countries, un-standardize / apply `expm1`, and clip imputed values to that column-year's observed `[min, max]` bounds.
+     * Write imputed values back into `wide[code].loc[y]` **only where `wide[code].loc[y]` was `NaN`** (never overwriting real/interpolated/carried-forward observations or `0.0`s).
+4. **Post-KNN `INELIGIBLE` Re-Mask (Mandatory):**
+   * Immediately re-set `INELIGIBLE` cells (`EURO_AREA` on all `6` reserve-currency series; `LANDLOCKED` on `UNCTAD.LSCI`) back to **`NaN`**, guaranteeing KNN never imputes Eurozone national currency shares or landlocked ports while leaving non-Eurozone non-issuers' `0.0`s intact.
+5. **Provenance Tracking (`weight_present`, `imputed_share`, & `rank_support`):**
+   * For every scored component `(c, y)`:
+     * `is_scored = wide[code].notna()`
+     * `is_obs = was_observed[code] & is_scored`
+     * `is_imp = (~was_observed[code]) & is_scored`
+   * Aggregate across active weights in every leaf, parent node, `quality_only_scores()`, and `empire_quality_scores()`:
+     * **`weight_present`**: Fraction of active node weight backed by **`is_obs`** (real, linearly interpolated, or bounded carried-forward data).
+     * **`imputed_share`**: Fraction of active node weight backed by **`is_imp`** (KNN-filled data).
+     * *(For `size_share == 1.0` gauges like `trade` and `reserve_currency`, `Total` tracks weights over `size` components and `quality_only_scores()` tracks weights over `quality_weight`.)*
+   * In `rank_support.parquet`, record both **`n_observed`** (pre-KNN `was_observed` count) and **`n_ranked`** (post-KNN scored count entering cross-sectional ranking).
+
+---
+
+## 8. `[prep]` Stage 4: Value-for-Money Ratios, Income Residualization & Scoring
+
+1. **Income Predictor (`x_ln_gdp_pc`):** From the post-KNN `_INCOME_PROXY` matrix, compute `np.log(income_proxy.clip(lower=1e-6))`.
+2. **Cross-Sectional OLS Residualizer `residualize_against_income(mat, x_ln_gdp_pc, use_log_y=False)`:**
+   * For each year `y` with `>= MIN_CROSS_SECTION` valid `(x, y_val)` pairs:
+     * If `use_log_y=True`, set `y_val = np.log(y_val.clip(lower=1e-6))`.
+     * Winsorize `x` and `y_val` at the `[1st, 99th]` percentiles **solely to fit the OLS slope and intercept** $(\hat{\alpha}, \hat{\beta})$ robustly, then compute raw residuals $\hat{\epsilon} = y_{\text{val}} - (\hat{\alpha} + \hat{\beta} x)$ for all valid countries.
+   * *Log transform rule:* Only `use_log_y=True` where the indicator is strictly positive and ratio-scaled (`DERIVED.PISA_MEAN`, `PWT.RGDPO_PER_WORKER`). Keep `use_log_y=False` for `HDR.MYS` (low values near `0–1`) and all `working_hard` / `investing` / `culture` indicators (several indices such as `V-Dem`, `WGI`, `DERIVED.CAPITAL_PRODUCTIVITY`, `PWT.RKNA_GROWTH`, and `DERIVED.DEPENDENCY_RATIO_CHG_FWD10` take negative values).
+3. **Explicit Residualization Routing:**
+   * **Value-for-Money Ratio Leaves:**
+     * `productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj`: `quality` (`use_log_y=True`), `attainment` (`use_log_y=False`).
+     * `productivity_gauge/what_you_pay_vs_what_you_get/labor_productivity_cost_adj`: `output_per_worker` (`use_log_y=True`).
+   * **Income-Adjusted Productivity & Culture Leaves (`use_log_y=False`):**
+     * All components under `productivity_gauge/what_you_pay_vs_what_you_get/working_hard`, `.../investing`, and all 6 leaves under `productivity_gauge/culture/*`.
+   * **Un-Residualized (Global Rank Only):**
+     * `future_growth/working_age_growth`, `indebtedness_gauge`, `strength_determinants` (except `competitiveness` via `@productivity_gauge.what_you_pay_vs_what_you_get`), `health_index`, `happiness_index`, `acts_of_nature`, `governance_rule_of_law`, `internal_conflict`, `wealth_values_gap`, `geology`, `infrastructure_and_investment`, `resource_allocation_efficiency`, and `character_determination_civility`.
+4. **Direction & `0–100` Ranking:**
+   * Multiply each prepared matrix by `alt.direction` (`+1` or `-1`), rank cross-sectionally per year where `n >= MIN_CROSS_SECTION` (`(rk - 1) / (n - 1) * 100.0`), and aggregate bottom-up through `GAUGE_TREE`.
+   * Write `component_scores.parquet`, `node_scores.parquet` (including both `weight_present` and `imputed_share`), and `rank_support.parquet` to `data/dalitest/out/`.
+
+---
+
+## 9. `[qa / audit]` Reference & Validation Updates
+
+Keep the Appendix audit ledger and benchmark validation suite cleanly at the bottom of the notebook, updated for the finalized specs:
+* **`PRUNED_GAP_PROVENANCE` & `build_ledger()`:** Because static `gap()` calls are pruned out of `GAUGE_TREE`, move their `(source_id → reason)` provenance into a static `PRUNED_GAP_PROVENANCE` lookup inside `[qa / audit]` and have `build_ledger()` check `PRUNED_GAP_PROVENANCE` before falling back to `NO_CONSUMER`—so pruned Appendix items (`WVS`, `GEM`, `GFCI`, `RATING`, `VC`, `BLOOMBERG`, `INFRA`, `GDELT`, `CLINE`, `USGS`, `VACATION`, `DEBT_FOR`, `GFP`, `CSET`) continue reporting accurate `gap` provenance rather than misreporting as `skipped / NO_CONSUMER`.
+* **`V-1` Assertions (`7b`):** Update `APPENDIX_WEIGHTS` and `EXCLUDED_COMPONENTS` assertions to match the finalized `GAUGE_TREE` (`working_age_growth` in `future_growth`, `GE.EST` in `culture/bureaucracy`, `RL.EST` in `culture/rule_of_law`, `cost_proxy` removed, `0` `gap()` calls in `GAUGE_TREE`).
+* **`V-2`–`V-5` Benchmarks:**
+  * Enable `p.135 Reserve Currency Quality (ResQ)` comparison against `APPENDIX_REFERENCE["ResQ"]`.
+  * Compare `2023` (historical Appendix parity check) and `TARGET_END_YEAR` against `APPENDIX_REFERENCE`, confirming directional improvement on `Productivity`, `What You Pay vs. What You Get`, `Edu/Labor cost-quality`, `Culture`, and `Future Growth`.
+  * Report summary distributions of `weight_present` vs. `imputed_share` across `DALIO_24`, `DALIO_35`, and `UNIVERSE`.
+
+---
+
+## 10. Acceptance Criteria
+
+1. **`[ingest]` Isolation:** No cell in `[ingest]` imports `duckdb`, reads `silver.observations`, or references `OBS_WEIGHTS`.
+2. **Ingestion & Clean Live Tree:** `GAUGE_TREE` has `0` `gap(...)` calls; `SE.PRM.ENRL` ingests (`>0` rows); `open_probes` snapshot fallback is removed; `0` unresolved `dead` or un-handled `dropped` components remain after S-2/S-3.
+3. **Denominator & Empire Parity:** `ResQ` (`share / NGDPD`), `internal_conflict` (per capita), and `culture/innovation` (per capita / `% of GDP`, without double-normalizing `IC.BUS.NDNS.ZS`) follow the 3-rule heuristic; `Trade Total` and `Reserve Total` use `size_share = 1.0`, `TrdQ`/`ResQ` compute cleanly in `quality_only_scores()`, and `empire_quality_scores()` aggregates all `7` intensity-enabled determinants without zero-weight errors or dropping `EURO_AREA` countries.
+4. **Dynamic Dates, KNN & Provenance:** `0` rows with `year >= PROJ_FROM` enter scoring; `0` series with `latest_actual_year < STALE_BEFORE` clear S-2; `INELIGIBLE` cells (`EURO_AREA` reserve currency `ResT`/`ResQ`, `LANDLOCKED` `UNCTAD.LSCI`) remain `NaN` after KNN while non-Eurozone non-issuers preserve `0.0`; `weight_present` reflects pre-KNN real/interpolated/carried-forward weight and `imputed_share` reflects KNN-filled weight.
+5. **Validation:** `Empire Total` and `Empire Quality` retain strong correlation ($\rho \ge 0.80$ / $\ge 0.90$) with `p.135`, while `Productivity`, `Culture`, `What You Pay`, `Edu/Labor cost-quality`, and `Future Growth` show substantial correlation improvement over the un-calibrated MVP.
