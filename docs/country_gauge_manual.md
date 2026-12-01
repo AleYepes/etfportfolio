@@ -2,7 +2,7 @@
 
 ## 1. Purpose and Scope
 
-This document defines the canonical methodology for computing sovereign country gauges across macroeconomic, institutional, structural-power, forward-growth, and population well-being dimensions.
+This document defines the methodology for computing sovereign country gauges across macroeconomic, institutional, structural-power, forward-growth, and population well-being dimensions.
 
 * **Universe:** All sovereign ISO-3166-1 alpha-3 economies globally (~250 entities). Supranational currency unions or regional aggregates (such as the Eurozone, `EUR`) are **not** scored as standalone entities; member states are scored individually.
 * **Unified Output Scale:** Every indicator, sub-gauge, and composite gauge is expressed on a cross-sectional **0–100 percentile rank scale** (`0` = lowest-performing country in that year's cross-section; `100` = highest-performing country). No z-scores, standard-deviation bands, or percentage-point GDP growth forecasts are emitted.
@@ -115,16 +115,24 @@ All scoring windows run from `YEAR_FLOOR` up to dynamically computed upper bound
 * **Pruned Production Tree:** Permanent empty placeholders (for proprietary, manual-download, computationally out-of-scope, or permanently excluded concepts) and failing ad-hoc web scrapers are excluded from the live production tree and runtime ingestion. Source-provenance and gap history are tracked strictly in `qa / audit` metadata.
 * **Priority-Tier Resolution:** Where a component defines ordered alternatives (`exact` > `substitute_source` > `proxy_concept`), the resolver deterministically selects the highest-priority live series that clears the quality screen. If all alternatives for a component fail screening, the component is dropped and surviving sibling weights inside that leaf/sub-gauge are renormalized proportionally.
 
-### 5.4 Structural Ineligibility (`INELIGIBLE`)
-Certain metrics are structurally undefined—not merely missing—for specific country groups:
-* **Eurozone Currency Sharing (`EURO_AREA`):** Eurozone member states receive `NaN` on national reserve-currency share indicators (`IMF.COFER_SHARE`, `BIS.FX_TURNOVER_SHARE`, `BIS.INTL_DEBT_CCY_SHARE`, and their GDP-normalized counterparts). Non-Eurozone non-issuing countries explicitly receive `0.0`.
-* **Landlocked Maritime Connectivity (`LANDLOCKED`):** Landlocked sovereign states receive `NaN` on maritime shipping connectivity (`UNCTAD.LSCI`).
+### 5.4 Structural Ineligibility (`INELIGIBLE`) & Euro Area Reserve Attribution (Option A)
+Certain metrics require special structural treatment rather than naive missing-value imputation:
+
+* **Euro Area Reserve-Currency Attribution (Option A — GDP-Weighted `EUR` Allocation):**
+  * Supranational `EUR` remains excluded from the sovereign universe as a standalone row. Instead, active Euro Area membership `{iso3: accession_year}` is determined dynamically by year (`y >= accession_year`, combining `country_converter` `EURO` metadata with ECB `EXR` currency termination dates).
+  * In years before a country's Eurozone accession (`y < accession_year`), and for all non-Eurozone countries, sovereigns receive their own national/legacy currency share (or `0.0` for non-issuers) directly on `DERIVED.RES_COFER_SHARE`, `DERIVED.RES_FX_SHARE`, and `DERIVED.RES_DEBT_SHARE`.
+  * For active Euro Area members (`y >= accession_year`), `EUR`'s global reserve-currency shares (`IMF.COFER_SHARE_EUR_BLOC`, `BIS.FX_TURNOVER_SHARE_EUR_BLOC`, `BIS.INTL_DEBT_CCY_SHARE_EUR_BLOC`) are dynamically apportioned across active members in proportion to nominal USD GDP:
+    $$\text{share}_{c, y} = \text{EUR\_share}_y \times \frac{\text{GDP}_{c, y}}{\sum_{k \in \text{EA}(y)} \text{GDP}_{k, y}}$$
+    This prevents double-counting `EUR`, preserves sovereign scale differentiation in `ResT` (`DERIVED.RES_*_SHARE`), and yields the shared Eurozone-wide reserve intensity in `ResQ` ($\text{share}_{c, y} / \text{GDP}_{c, y} = \text{EUR\_share}_y / \sum_{k \in \text{EA}(y)} \text{GDP}_{k, y}$ via `DERIVED.RES_*_PCT_GDP`).
+  * Accordingly, active Euro Area members are **not** masked in `INELIGIBLE` and receive observed, non-`NaN` `ResT`, `ResQ`, `Empire Total`, and `Empire Quality Only` scores.
+* **Landlocked Maritime Connectivity (`LANDLOCKED`):**
+  * Landlocked sovereign states are structurally ineligible for maritime shipping connectivity and receive `NaN` on `UNCTAD.LSCI` (`INELIGIBLE = {"UNCTAD.LSCI": LANDLOCKED}`).
 
 ---
 
 ## 6. Temporal Filling, Imputation, Calibration & Scoring Engine
 
-After tree resolution, `prep` processes the surviving live indicator panels through a strict five-step sequence for each consecutive year from `YEAR_FLOOR` to `TARGET_END_YEAR`:
+After tree resolution, `prep` processes the surviving live indicator panels (alongside auxiliary non-projection series used for KNN conditioning) through a strict five-step sequence for each consecutive year from `YEAR_FLOOR` to `TARGET_END_YEAR`:
 
 ### Step 1: Bounded Temporal Filling (Per Country-Indicator)
 * **Internal Linear Interpolation:** Gaps strictly inside a country's observed `[first_year, last_year]` span are linearly interpolated across the full interior gap without a length limit (`limit_area="inside"`), so multi-year gaps between real observations do not become `NaN` holes for Step 2.
@@ -132,33 +140,34 @@ After tree resolution, `prep` processes the surviving live indicator panels thro
 * **No Backward Extrapolation:** Values prior to a country's first observed year are never extrapolated backward.
 * Every cell populated natively or by Step 1 is marked as **natively observed/temporally filled** (not synthetic imputation).
 
-### Step 2: Unconditional Cross-Sectional KNN Imputation & Structural Masking
-* **Pre-Residualization Timing & Cross-Section Guard:** KNN imputation runs *after* Step 1 and *before* Step 3 (income-stage calibration and ranking). For every indicator-year that clears the cross-sectional observability floor (`>= MIN_CROSS_SECTION` post-Step-1 non-`NaN` countries in that year), missing values are imputed across **all remaining countries** in standardized cross-sectional feature space for that year. *(Indicator-years prior to an indicator's global launch—where fewer than `MIN_CROSS_SECTION` countries report—are not imputed and remain unranked `NaN`s.)*
-* **No Country Gating:** Imputation is applied unconditionally without gating on `silver.observations` counts or minimum per-country indicator thresholds. Native `0.0` values on zero-baseline indicators (such as non-nuclear states on nuclear stockpiles, unranked countries on university counts, and non-Eurozone non-issuers on reserve-currency shares) are already populated and are left untouched by KNN.
-* **Structural Re-Masking:** Immediately after KNN completes, all `INELIGIBLE` cells (`EURO_AREA` reserve-currency metrics and `LANDLOCKED` port connectivity) are **re-masked to `NaN`** so shared-currency or impossible geographic attributes are never fabricated.
+### Step 2: Cross-Sectional KNN Imputation, Zero-Data Gating & Structural Masking
+* **Pre-Residualization Timing & Expanded Feature Pool:** KNN imputation runs *after* Step 1 and *before* Step 3 (income-stage calibration and ranking). The cross-sectional KNN feature pool uses all clean, preprocessed non-projection series—excluding intermediate `*_EUR_BLOC` helpers, superseded raw reserve-share inputs, and near-exact concept duplicates ($|r| > 0.999$)—so orthogonal macro, demographic, energy, and labor variables inform distance matching without double-weighting redundant feeds.
+* **Cross-Section & Non-Synthetic Observation Gate:** For every indicator-year that clears the cross-sectional observability floor (`>= MIN_CROSS_SECTION` post-Step-1 non-`NaN` countries in that year), missing values are imputed in standardized feature space (with `log1p` transformation for non-negative skewed series where skewness $> 2.0$, and post-imputation clipping to `[orig_min, orig_max]`). Entities with fewer than `min_non_synth_obs` (`10`) non-synthetic observations in year $y$ (typically zero-GDP/zero-population micro-territories) are excluded from KNN donor/target imputation and have **all** resolved indicators—including `SYNTHETIC_ZERO_CODES` (`ARWU.*`, `FAS.NUCLEAR_STOCKPILE`, and `DERIVED.RES_*` / raw reserve-share series)—masked to `NaN` in year $y$ prior to ranking so zero-data territories never emit fabricated composite scores. *(Gating relies solely on per-country-year non-synthetic indicator counts, never on `silver.observations` weights.)*
+* **Structural Re-Masking:** Immediately after KNN completes, all `INELIGIBLE` cells (`LANDLOCKED` port connectivity on `UNCTAD.LSCI`) are **re-masked to `NaN`** so geographically impossible attributes are never fabricated.
 * **Mask Preservation:** A boolean provenance mask records which `(country, indicator, year)` cells were natively observed/temporally filled versus KNN-imputed.
 
 ### Step 3: Hybrid Income-Stage & Value-for-Money Calibration
 Before percentile ranking, two calibration transformations restore relative cost- and income-stage economics inside `productivity_gauge` without introducing z-scores or discrete income-bucket boundaries:
 
-1. **Value-for-Money Log-OLS Ratios (`what_you_pay_vs_what_you_get`):**
+1. **Value-for-Money Cost-Ratio Log (`what_you_pay_vs_what_you_get`):**
    * Inside `education_cost_quality_adj` (quality/`PISA` and attainment/years of schooling) and `labor_productivity_cost_adj` (real output per worker), value-for-money is modeled without any standalone `cost_proxy` component.
-   * For each year, each strictly positive capability metric $Y_i$ is log-transformed and regressed cross-sectionally via OLS against log nominal GDP per capita $\ln(\text{NGDPDPC}_i)$ (using winsorized extremes when fitting the slope):
-     $$\hat{\varepsilon}_i = \ln(Y_i) - \left(\hat{\alpha} + \hat{\beta}\ln(\text{NGDPDPC}_i)\right)$$
-   * Ranking $\hat{\varepsilon}_i$ captures whether workers deliver superior education quality, attainment, or output per hour **relative to what their income/cost level implies**, avoiding raw denominator dominance or rich-country score cancellation.
+   * For each year, each metric $Y_i$ is lower-clipped (`clip_lower = 0.5` for attainment, `1e-6` otherwise) and expressed as a log ratio relative to nominal GDP per capita $\text{NGDPDPC}_i$ (for countries with valid $\text{NGDPDPC}_i$ and cross-section $\ge \text{MIN\_CROSS\_SECTION}$):
+     $$\text{cost\_ratio\_log}_i = \ln\left(\max(Y_i, \text{clip\_lower})\right) - \ln(\text{NGDPDPC}_i)$$
+   * Ranking `cost_ratio_log` captures whether workers deliver superior education quality, attainment, or output per worker **relative to their nominal income/cost level**, avoiding raw denominator dominance or rich-country score cancellation.
 2. **Income-Stage OLS Residualization (`working_hard`, `investing`, `culture`):**
-   * To evaluate behavioral, investment, and cultural drivers relative to countries of similar income smoothly without step discontinuities, each component inside `working_hard`, `investing`, and all six `culture` leaves is regressed cross-sectionally via OLS (in metric level $Y_i$) against $\ln(\text{NGDPDPC}_i)$ each year (with outlier winsorization during slope fitting).
+   * To evaluate behavioral, investment, and cultural drivers relative to countries of similar income smoothly without step discontinuities, each component inside `working_hard`, `investing`, and all six `culture` leaves is regressed cross-sectionally via OLS (in metric level $Y_i$) against $\ln(\text{NGDPDPC}_i)$ each year (with 1%/99% outlier winsorization during slope fitting).
    * The resulting OLS residuals $\hat{\varepsilon}_i = Y_i - (\hat{\alpha} + \hat{\beta}\ln(\text{NGDPDPC}_i))$ replace the raw indicator values prior to ranking.
    * **No Double-Adjustment:** The two value-for-money cost-ratio leaves (`education_cost_quality_adj` and `labor_productivity_cost_adj`) are excluded from this second residualization pass.
 3. **Unresidualized Global Indicators:** All remaining gauges (`strength_determinants` excluding `competitiveness`, `indebtedness_gauge`, `health_index`, `happiness_index`, `infrastructure_and_investment`, `resource_allocation_efficiency`, `geology`, `character_determination_civility`, `governance_rule_of_law`, `acts_of_nature`, `internal_conflict`, and `wealth_values_gap`) proceed directly to Step 4 using their properly normalized levels.
 
 ### Step 4: Cross-Sectional Percentile Ranking
-* For every indicator-year with at least `MIN_CROSS_SECTION` non-`NaN` countries (after applying component `direction` `+1` or `-1`), values are converted to average-tie percentile ranks:
+* For every indicator-year with at least `MIN_CROSS_SECTION` non-`NaN` post-calibration countries (after applying component `direction` `+1` or `-1`), values are converted to average-tie percentile ranks:
   $$\text{score}_{i,t} = \frac{\text{rank}(x_{i,t}) - 1}{n_t - 1} \times 100$$
-* `INELIGIBLE` cells remain `NaN` and are excluded from $n_t$. Indicator-years below `MIN_CROSS_SECTION` remain `NaN`.
+* `INELIGIBLE` cells and zero-data micro-territories below `min_non_synth_obs` remain `NaN` and are excluded from $n_t$. Indicator-years below `MIN_CROSS_SECTION` remain `NaN`.
+* Post-calibration ranked counts ($n_t$) are recorded per `(indicator_code, calib_mode, year)` in `rank_support` so reported support counts match `component_scores` identically across `none`, `ols`, and `cost_ratio_log` modes.
 
 ### Step 5: Bottom-Up Aggregation & Provenance Accounting
-* Component scores aggregate upward through leaves, intermediate nodes, `@reference` links, and top-level gauges (including `future_growth`'s declarative blend of `productivity_gauge`, `indebtedness_gauge`, and `DERIVED.WORKING_AGE_GROWTH_FWD10`) using weighted averages over non-`NaN` nodes (`num / den`), ensuring `INELIGIBLE` exclusions drop cleanly from a country's denominator.
+* Component scores aggregate upward through leaves, intermediate nodes, `@reference` links, and top-level gauges (including `future_growth`'s declarative blend of `productivity_gauge`, `indebtedness_gauge`, and `DERIVED.WORKING_AGE_GROWTH_FWD10`) using weighted averages over non-`NaN` nodes (`num / den`), ensuring `INELIGIBLE` exclusions (such as `LANDLOCKED` on `UNCTAD.LSCI`) drop cleanly from a country's denominator. Under Option A, active Euro Area members carry full non-`NaN` `reserve_currency` scores in both `Empire Total` and `Empire Quality Only`.
 * `Quality Only` views execute the exact same bottom-up aggregation restricted strictly to `kind="intensity"` components across size-tagged nodes (ignoring `size_share` and renormalizing intensity weights to sum to `1.0`).
 * Every output row in `node_scores` reports two distinct data-backing fields alongside `score` (each propagated bottom-up using the same node weights over eligible active components):
   * **`weight_present`:** Fraction of active eligible node weight backed by **natively observed, linearly interpolated, or boundedly carried-forward** values (excluding KNN-imputed cells).

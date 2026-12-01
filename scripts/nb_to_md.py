@@ -2,8 +2,8 @@
 """Convert .ipynb files to Markdown without executing them.
 
 Usage:
-  python scripts/nb_to_md.py test_dalio_gauges.ipynb
-  python scripts/nb_to_md.py test_dalio_gauges.ipynb --csv-files
+  uv run python scripts/nb_to_md.py test_dalio_gauges.ipynb
+  uv run python scripts/nb_to_md.py test_dalio_gauges.ipynb --csv-files
 """
 import argparse
 import csv

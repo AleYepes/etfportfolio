@@ -7,9 +7,7 @@
 
 ---
 
-## 1. Self-Contained System Context & Architecture Invariants
-
-Because the implementing agent will not have access to prior conversations, diagnostic scripts, or earlier FRDs, this section documents the complete baseline architecture of `test_dalio_gauges.ipynb` / `.md`:
+## 1. System Context & Architecture Invariants
 
 ### 1.1 Purpose & Composite Families
 The notebook scores sovereign economies globally from `YEAR_FLOOR` (`1950`) to `TARGET_END_YEAR` (`CURRENT_YEAR - 1`, currently `2025`) on a unified **`0–100` cross-sectional percentile rank** scale (`(rank - 1) / (n - 1) * 100` where `n >= MIN_CROSS_SECTION = 30`) across two headline composite families and ten standalone gauges:
