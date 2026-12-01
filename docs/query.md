@@ -179,6 +179,35 @@ If you need to write any migration/backfill logic, do so in a temporary standalo
 
 
 
+
+
+
+
+
+
+
+
+Interview me until we reach a shared understanding of the right revisions to address these inconsistencies. Map this interview as a design tree. This tree should be made up of (question, decision) tuple-like nodes, where every node's decision can branch into new (question,_) nodes to be decided/settled during the interview.
+Explore the tree in rounds along its frontier. The frontier is the set of nodes whose questions have yet to be answered, and that do not have parent nodes with unanswered questions; so the questions you can ask now without guessing at answers you haven't heard yet. Ask the whole frontier one round at a time. Each round, my answers will settle questions in the frontier, reshaping the tree and pushing the frontier outward, unblocking questions for the next round. For every round, enumerate the questions and give your recommended answer for each. Wait for my answers to settle questions before continuing to the next round.
+Format a round like so:
+```
+❓ Q1 - <question title>: <question body, might be multiple paragraphs, including multiple choices>
+➡️ <your recommended answer>
+❓ Q2 - <question title>: <question body, might be multiple paragraphs, including multiple choices>
+➡️ <your recommended answer>
+```
+A question whose answer depends on another in the current round belongs to a subsequent round, not the current round.
+The session is done at my request or when the frontier is empty; when every branch of the design tree has been settled and no mid to high-level decisions are left silently assumed.
+
+
+
+
+
+
+
+
+
+
 --------------
 
 
