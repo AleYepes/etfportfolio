@@ -1,31 +1,4 @@
-### 1. Crucial Interactive Brokers Settings
-
-When fetching daily bars via `ib_async` for regression analysis, use the following parameter combination:
-
-```python
-bars = await ib.reqHistoricalDataAsync(
-    contract=contract,
-    endDateTime="",
-    durationStr="2 Y",
-    barSizeSetting="1 day",
-    whatToShow="ADJUSTED_LAST",  # CRITICAL: Total return (dividends + splits)
-    useRTH=True,  # CRITICAL: Official exchange close (4:00 PM ET)
-    formatDate=1,
-    keepUpToDate=False,
-)
-```
-
-#### Why `useRTH=True` is required
-
-* **Matching Factor Timestamps:** Factor providers calculate daily factor returns using official primary exchange closing prices (e.g., 4:00 PM ET for US equities).
-* **Eliminating After-Hours Noise:** Setting `useRTH=False` sets the "close" to the last trade of post-market trading (8:00 PM ET). Late earnings announcements or macro headlines between 4:00 PM and 8:00 PM can cause price movements that have zero counter-part in that day's published factor returns.
-
-#### Why `whatToShow="ADJUSTED_LAST"` is required
-
-* **Total Return vs. Price Return:** Standard price series (`whatToShow="TRADES"`) drop on ex-dividend dates. Without adjusting for distributions, dividend payouts appear as large, artificial negative return spikes in $R_{i,t} = \frac{P_t}{P_{t-1}} - 1$, polluting your regression residuals ($\epsilon_t$).
-* `ADJUSTED_LAST` provides split- and dividend-adjusted closing prices, yielding total return series compatible with factor models.
-
-### 2. Key Econometric Considerations for Daily Factor Regressions
+### Key Econometric Considerations for Daily Factor Regressions
 
 Daily factor regressions carry specific statistical nuances compared to monthly or weekly regressions:
 
