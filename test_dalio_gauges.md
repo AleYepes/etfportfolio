@@ -435,7 +435,7 @@ def fetch_wb_wdi():
 df_wb_wdi = cached("wb_wdi", fetch_wb_wdi, refresh="wb_wdi" in REFRESH, expected_series=len(WDI_CODES))
 ```
 
-      [wb_wdi        ]  331028 rows | 216 countries |  89 series / 89 expected
+      [wb_wdi (cached)]  331028 rows | 216 countries |  89 series / 89 expected
 
 
 
@@ -502,7 +502,7 @@ def fetch_wb_other():
 df_wb_other = cached("wb_other", fetch_wb_other, refresh="wb_other" in REFRESH, expected_series=9)
 ```
 
-      [wb_other      ]   28242 rows | 224 countries |   9 series / 9 expected
+      [wb_other (cached)]   28242 rows | 224 countries |   9 series / 9 expected
 
 
 
@@ -548,9 +548,7 @@ def fetch_wb_edstats():
 df_wb_edstats = cached("wb_edstats", fetch_wb_edstats, refresh="wb_edstats" in REFRESH, expected_series=len(EDSTATS_CODES))
 ```
 
-      EdStats LO.PISA.MAT, attempt 1: APIError: [400] Bad Request (https://api.worldbank.org/v2/en/sources/12/series/LO.PISA.MAT
-      EdStats LO.PISA.MAT, attempt 2: APIError: [400] Bad Request (https://api.worldbank.org/v2/en/sources/12/series/LO.PISA.MAT
-      [wb_edstats    ]    3418 rows | 153 countries |   8 series / 8 expected
+      [wb_edstats (cached)]    3418 rows | 153 countries |   8 series / 8 expected
 
 
 
@@ -598,7 +596,7 @@ def fetch_imf_weo():
 df_imf_weo = cached("imf_weo", fetch_imf_weo, refresh="imf_weo" in REFRESH, expected_series=len(IMF_CODES))
 ```
 
-      [imf_weo       ]   83665 rows | 195 countries |  15 series / 15 expected
+      [imf_weo (cached)]   83665 rows | 195 countries |  15 series / 15 expected
 
 
 
@@ -678,7 +676,7 @@ def fetch_imf_cofer():
 df_imf_cofer = cached("imf_cofer", fetch_imf_cofer, refresh="imf_cofer" in REFRESH, expected_series=2)
 ```
 
-      [imf_cofer     ]     176 rows |   8 countries |   2 series / 2 expected
+      [imf_cofer (cached)]     176 rows |   8 countries |   2 series / 2 expected
 
 
 
@@ -734,7 +732,7 @@ def fetch_eia_bulk():
 df_eia = cached("eia", fetch_eia_bulk, refresh="eia" in REFRESH, expected_series=3)
 ```
 
-      [eia           ]   16349 rows | 218 countries |   3 series / 3 expected
+      [eia (cached)  ]   16349 rows | 218 countries |   3 series / 3 expected
 
 
 
@@ -766,7 +764,7 @@ def fetch_vdem():
 df_vdem = cached("vdem", fetch_vdem, refresh="vdem" in REFRESH)
 ```
 
-      [vdem          ]   73006 rows | 176 countries |  16 series
+      [vdem (cached) ]   73006 rows | 176 countries |  16 series
 
 
 
@@ -826,7 +824,7 @@ def fetch_ndgain():
 df_ndgain = cached("ndgain", fetch_ndgain, refresh="ndgain" in REFRESH, expected_series=2)
 ```
 
-      [ndgain        ]    9550 rows | 192 countries |   2 series / 2 expected
+      [ndgain (cached)]    9550 rows | 192 countries |   2 series / 2 expected
 
 
 
@@ -907,7 +905,7 @@ def fetch_owid():
 df_owid = cached("owid", fetch_owid, refresh="owid" in REFRESH, expected_series=len(OWID_CHARTS))
 ```
 
-      [owid          ]   21647 rows | 250 countries |   5 series / 5 expected
+      [owid (cached) ]   21647 rows | 250 countries |   5 series / 5 expected
 
 
 
@@ -980,7 +978,7 @@ def fetch_ilostat():
 df_ilostat = cached("ilostat", fetch_ilostat, refresh="ilostat" in REFRESH)
 ```
 
-      [ilostat       ]    7628 rows | 191 countries |   5 series
+      [ilostat (cached)]    7628 rows | 191 countries |   5 series
 
 
 
@@ -1100,7 +1098,7 @@ def fetch_bis():
 df_bis = cached("bis", fetch_bis, refresh="bis" in REFRESH, expected_series=5)
 ```
 
-      [bis           ]    5555 rows |  53 countries |   5 series / 5 expected
+      [bis (cached)  ]    5555 rows |  53 countries |   5 series / 5 expected
 
 
 
@@ -1241,7 +1239,7 @@ def fetch_whr():
 df_whr = cached("whr", fetch_whr, refresh="whr" in REFRESH)
 ```
 
-      [whr           ]    2106 rows | 165 countries |   1 series
+      [whr (cached)  ]    2106 rows | 165 countries |   1 series
 
 
 
@@ -1307,7 +1305,7 @@ def fetch_unhcr():
 df_unhcr = cached("unhcr", fetch_unhcr, refresh="unhcr" in REFRESH)
 ```
 
-      [unhcr         ]    5180 rows | 214 countries |   1 series
+      [unhcr (cached)]    5180 rows | 214 countries |   1 series
 
 
 
@@ -1365,7 +1363,7 @@ def fetch_pip():
 df_pip = cached("pip", fetch_pip, refresh="pip" in REFRESH, expected_series=3)
 ```
 
-      [pip           ]    5634 rows | 169 countries |   3 series / 3 expected
+      [pip (cached)  ]    5634 rows | 169 countries |   3 series / 3 expected
 
 
 
@@ -1407,7 +1405,7 @@ def fetch_oecd():
 df_oecd = cached("oecd", fetch_oecd, refresh="oecd" in REFRESH)
 ```
 
-      [oecd          ]     850 rows |  35 countries |   1 series
+      [oecd (cached) ]     850 rows |  35 countries |   1 series
 
 
 
@@ -1477,7 +1475,7 @@ def fetch_arwu():
 df_arwu = cached("arwu", fetch_arwu, refresh="arwu" in REFRESH)
 ```
 
-      [arwu          ]    4000 rows | 250 countries |   2 series
+      [arwu (cached) ]    4000 rows | 250 countries |   2 series
 
 
 
@@ -1514,27 +1512,12 @@ def fetch_pwt():
 
     m = pd.melt(df_pwt, id_vars=["country_code", "year"], value_vars=[v for v in PWT_VARS if v in df_pwt.columns], var_name="indicator_code", value_name="value")
     m["indicator_code"] = "PWT." + m["indicator_code"].str.upper()
-    out = tidy(m, source="PWT", universe=UNIVERSE)
+    return tidy(m, source="PWT", universe=UNIVERSE)
 
-    extra = []
-    for iso3, g in out.groupby("country_code"):
-        w = g.pivot_table(index="year", columns="indicator_code", values="value", aggfunc="first").sort_index()
-        if {"PWT.RGDPO", "PWT.EMP"} <= set(w.columns):
-            s = (w["PWT.RGDPO"] / w["PWT.EMP"] * 1e6).dropna()
-            for y, val in s.items():
-                extra.append({"country_code": iso3, "indicator_code": "PWT.RGDPO_PER_WORKER", "year": int(y), "value": float(val), "source": "PWT", "is_projection": False})
-        if "PWT.RKNA" in w.columns:
-            s = (w["PWT.RKNA"].pct_change() * 100.0).dropna()
-            for y, val in s.items():
-                extra.append({"country_code": iso3, "indicator_code": "PWT.RKNA_GROWTH", "year": int(y), "value": float(val), "source": "PWT", "is_projection": False})
-    if extra:
-        out = pd.concat([out, pd.DataFrame(extra)], ignore_index=True)
-    return tidy(out, universe=UNIVERSE)
-
-df_pwt = cached("pwt", fetch_pwt, refresh="pwt" in REFRESH)
+df_pwt = cached("pwt", fetch_pwt, refresh="pwt" in REFRESH, expected_series=len(PWT_VARS))
 ```
 
-      [pwt           ]   22371 rows | 185 countries |   6 series
+      [pwt (cached)  ]   22371 rows | 185 countries |   6 series / 4 expected
 
 
 
@@ -1579,15 +1562,7 @@ def fetch_wid():
 df_wid = cached("wid", fetch_wid, refresh="wid" in REFRESH, expected_series=4)
 ```
 
-      downloading WID bulk zip (~900 MB) (attempt 1/3, resume=0 MB)...
-        100 MB
-        200 MB
-        300 MB
-        400 MB
-        500 MB
-        600 MB
-        700 MB
-      [wid           ]   21930 rows | 215 countries |   4 series / 4 expected
+      [wid (cached)  ]   21930 rows | 215 countries |   4 series / 4 expected
 
 
 
@@ -1618,7 +1593,7 @@ def fetch_who_uhc():
 df_who = cached("who", fetch_who_uhc, refresh="who" in REFRESH)
 ```
 
-      [who           ]    4680 rows | 195 countries |   1 series
+      [who (cached)  ]    4680 rows | 195 countries |   1 series
 
 
 
@@ -1717,7 +1692,7 @@ def fetch_oecd_labour():
 df_oecd_lab = cached("oecd_lab", fetch_oecd_labour, refresh="oecd_lab" in REFRESH, expected_series=3)
 ```
 
-      [oecd_lab      ]    2911 rows |  75 countries |   3 series / 3 expected
+      [oecd_lab (cached)]    2911 rows |  75 countries |   3 series / 3 expected
 
 
 
@@ -1886,26 +1861,7 @@ def fetch_bis_fin():
 df_bis_fin = cached("bis_fin", fetch_bis_fin, refresh="bis_fin" in REFRESH, expected_series=7)
 ```
 
-      downloading BIS WS_LBS_D_PUB (attempt 1/80, resume=0 MB)...
-      BIS WS_LBS_D_PUB download interrupted: ('Connection broken: IncompleteRead(92311338 bytes read, 273279557 more expected)', IncompleteRead(92311338 bytes read, 273279557 more expected))
-      downloading BIS WS_LBS_D_PUB (attempt 2/80, resume=88 MB)...
-        100 MB
-      BIS WS_LBS_D_PUB download interrupted: ('Connection broken: IncompleteRead(103992290 bytes read, 169323917 more expected)', IncompleteRead(103992290 bytes read, 169323917 more expected))
-      downloading BIS WS_LBS_D_PUB (attempt 3/80, resume=187 MB)...
-        200 MB
-      BIS WS_LBS_D_PUB download interrupted: ('Connection broken: IncompleteRead(16628578 bytes read, 152878605 more expected)', IncompleteRead(16628578 bytes read, 152878605 more expected))
-      downloading BIS WS_LBS_D_PUB (attempt 4/80, resume=202 MB)...
-      BIS WS_LBS_D_PUB download interrupted: ('Connection broken: IncompleteRead(55557286 bytes read, 98221257 more expected)', IncompleteRead(55557286 bytes read, 98221257 more expected))
-      downloading BIS WS_LBS_D_PUB (attempt 5/80, resume=254 MB)...
-      BIS WS_LBS_D_PUB download interrupted: ('Connection broken: IncompleteRead(20769936 bytes read, 78482655 more expected)', IncompleteRead(20769936 bytes read, 78482655 more expected))
-      downloading BIS WS_LBS_D_PUB (attempt 6/80, resume=273 MB)...
-        300 MB
-      downloading BIS WS_DER_OTC_TOV (attempt 1/80, resume=0 MB)...
-      downloading BIS WS_DEBT_SEC2_PUB (attempt 1/80, resume=0 MB)...
-        100 MB
-      BIS WS_DEBT_SEC2_PUB download interrupted: ('Connection broken: IncompleteRead(136921224 bytes read, 10322299 more expected)', IncompleteRead(136921224 bytes read, 10322299 more expected))
-      downloading BIS WS_DEBT_SEC2_PUB (attempt 2/80, resume=130 MB)...
-      [bis_fin       ]    6002 rows | 155 countries |   7 series / 7 expected
+      [bis_fin (cached)]    6002 rows | 155 countries |   7 series / 7 expected
 
 
 
@@ -1944,7 +1900,7 @@ def fetch_hdr():
 df_hdr = cached("hdr", fetch_hdr, refresh="hdr" in REFRESH)
 ```
 
-      [hdr           ]    9132 rows | 195 countries |   2 series
+      [hdr (cached)  ]    9132 rows | 195 countries |   2 series
 
 
 
@@ -2126,7 +2082,7 @@ def fetch_unctad():
 df_unctad = cached("unctad", fetch_unctad, refresh="unctad" in REFRESH, expected_series=1)
 ```
 
-      [unctad        ]    3726 rows | 187 countries |   1 series / 1 expected
+      [unctad (cached)]    3726 rows | 187 countries |   1 series / 1 expected
 
 
 
@@ -2325,8 +2281,8 @@ df_wb_debt = cached("wb_debt", fetch_wb_debt, refresh="wb_debt" in REFRESH)
 df_imf_fin = cached("imf_fin", fetch_imf_fin, refresh="imf_fin" in REFRESH)
 ```
 
-      [wb_debt       ]    2408 rows | 128 countries |   1 series
-      [imf_fin       ]   16109 rows | 169 countries |   7 series
+      [wb_debt (cached)]    2408 rows | 128 countries |   1 series
+      [imf_fin (cached)]   16109 rows | 169 countries |   7 series
 
 
 
@@ -2382,7 +2338,7 @@ def fetch_oecd_work():
 df_oecd_work = cached("oecd_work", fetch_oecd_work, refresh="oecd_work" in REFRESH, expected_series=2)
 ```
 
-      [oecd_work     ]    2407 rows |  52 countries |   2 series / 2 expected
+      [oecd_work (cached)]    2407 rows |  52 countries |   2 series / 2 expected
 
 
 
@@ -2449,7 +2405,7 @@ def fetch_owid_pisa():
 df_owid_pisa = cached("owid_pisa", fetch_owid_pisa, refresh="owid_pisa" in REFRESH, expected_series=3)
 ```
 
-      [owid_pisa     ]    1585 rows |  95 countries |   3 series / 3 expected
+      [owid_pisa (cached)]    1585 rows |  95 countries |   3 series / 3 expected
 
 
 
@@ -2474,7 +2430,7 @@ def fetch_uis():
 df_uis = cached("uis", fetch_uis, refresh="uis" in REFRESH, expected_series=1)
 ```
 
-      [uis           ]    1830 rows | 184 countries |   1 series / 1 expected
+      [uis (cached)  ]    1830 rows | 184 countries |   1 series / 1 expected
 
 
 
@@ -2540,7 +2496,7 @@ def fetch_emdat():
 df_emdat = cached("emdat", fetch_emdat, refresh="emdat" in REFRESH, expected_series=1)
 ```
 
-      [emdat         ]    5616 rows | 216 countries |   1 series / 1 expected
+      [emdat (cached)]    5616 rows | 216 countries |   1 series / 1 expected
 
 
 
@@ -2654,7 +2610,7 @@ def fetch_wb_bready():
 df_wb_bready = cached("wb_bready", fetch_wb_bready, refresh="wb_bready" in REFRESH)
 ```
 
-      [wb_bready     ]    3000 rows | 100 countries |  30 series
+      [wb_bready (cached)]    3000 rows | 100 countries |  30 series
 
 
 
@@ -2800,7 +2756,7 @@ def fetch_wipo_gii():
 df_wipo_gii = cached("wipo_gii", fetch_wipo_gii, refresh="wipo_gii" in REFRESH)
 ```
 
-      [wipo_gii      ]     544 rows | 139 countries |   2 series
+      [wipo_gii (cached)]     544 rows | 139 countries |   2 series
 
 
 
@@ -2809,19 +2765,15 @@ df_wipo_gii = cached("wipo_gii", fetch_wipo_gii, refresh="wipo_gii" in REFRESH)
 import duckdb
 from sklearn.impute import KNNImputer
 
-STALE_BEFORE = CURRENT_YEAR - 4
 MIN_CROSS_SECTION = 30
 OUT_DIR = Path("data/dalitest/out")
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 
-DALIO_24 = [
+DALIO_35 = [
     "USA", "CHN", "DEU", "JPN", "KOR", "IND", "GBR", "FRA", "RUS", "SGP",
     "AUS", "TUR", "CAN", "CHE", "BRA", "NLD", "IDN", "ITA", "ESP", "SAU",
-    "MEX", "ZAF", "ARG",
-]
-DALIO_35 = DALIO_24 + [
-    "ARE", "POL", "COL", "THA", "CHL", "SWE", "HUN", "CZE", "PRT", "BEL",
-    "NOR", "GRC",
+    "MEX", "ZAF", "ARG", "ARE", "POL", "COL", "THA", "CHL", "SWE", "HUN",
+    "CZE", "PRT", "BEL", "NOR", "GRC",
 ]
 
 DB_PATH = Path("data/etf.duckdb")
@@ -2834,7 +2786,7 @@ if DB_PATH.exists():
         df_obs = con.execute("SELECT * FROM silver.observations WHERE family = 'country'").df()
         con.close()
 
-        target_codes = df_obs[["metric", "code"]].dropna(subset=["code"]).drop_duplicates().copy()
+        target_codes = df_obs[["code"]].dropna(subset=["code"]).drop_duplicates().copy()
         if not target_codes.empty:
             target_codes["iso3"] = to_iso3(target_codes["code"])
             iso2_to_iso3 = target_codes.dropna(subset=["iso3"]).set_index("code")["iso3"].to_dict()
@@ -2874,8 +2826,8 @@ TARGET_SET = set(target_countries)
 # 3b. [prep] Euro Accession, XM Broadcast, UCDP Zero-Fill, Derived Series & Option A EUR Attribution
 def get_euro_area_accession(universe=UNIVERSE):
     """
-    Build {ISO3: accession_year} dynamically from country_converter EURO metadata
-    and ECB EXR legacy currency termination dates (last_year + 1), including BGR: 2026.
+    Build {ISO3: accession_year} from country_converter EURO metadata and known
+    sovereign Euro Area accession years (including BGR: 2026).
     """
     cc = _COCO if "_COCO" in globals() else coco.CountryConverter()
     cc_df = cc.data
@@ -2888,34 +2840,12 @@ def get_euro_area_accession(universe=UNIVERSE):
         "GRC": 2001, "SVN": 2007, "CYP": 2008, "MLT": 2008, "SVK": 2009,
         "EST": 2011, "LVA": 2014, "LTU": 2015, "HRV": 2023, "BGR": 2026,
     }
-    legacy_ccy_to_iso3 = {
-        "ATS": "AUT", "BEF": "BEL", "DEM": "DEU", "ESP": "ESP", "FIM": "FIN", "FRF": "FRA",
-        "IEP": "IRL", "ITL": "ITA", "LUF": "LUX", "NLG": "NLD", "PTE": "PRT",
-        "GRD": "GRC", "SIT": "SVN", "CYP": "CYP", "MTL": "MLT", "SKK": "SVK",
-        "EEK": "EST", "LVL": "LVA", "LTL": "LTU", "HRK": "HRV", "BGN": "BGR",
-    }
-    ecb_acc = {}
-    try:
-        resp = requests.get(
-            "https://data-api.ecb.europa.eu/service/data/EXR/A..EUR.SP00.A?format=csvdata",
-            timeout=20,
-        )
-        if resp.ok and resp.text:
-            exr = pd.read_csv(io.StringIO(resp.text), usecols=["CURRENCY", "TIME_PERIOD", "OBS_VALUE"])
-            exr["TIME_PERIOD"] = pd.to_numeric(exr["TIME_PERIOD"], errors="coerce")
-            exr = exr.dropna(subset=["CURRENCY", "TIME_PERIOD", "OBS_VALUE"])
-            last_yr = exr.groupby("CURRENCY")["TIME_PERIOD"].max()
-            for ccy, iso3 in legacy_ccy_to_iso3.items():
-                if ccy in last_yr.index:
-                    ly = int(last_yr.loc[ccy])
-                    if ly < int(CURRENT_YEAR):
-                        ecb_acc[iso3] = ly + 1
-    except Exception:
-        pass
-
+    unknown_euro = sorted((euro_iso3 & set(universe)) - set(known_acc))
+    if unknown_euro:
+        print(f"WARNING: EURO-flagged countries missing from known_acc (defaulting to 1999): {unknown_euro}")
     out = {}
-    for iso3 in sorted((euro_iso3 | set(known_acc) | set(ecb_acc)) & set(universe)):
-        out[iso3] = int(known_acc.get(iso3, ecb_acc.get(iso3, 1999)))
+    for iso3 in sorted((euro_iso3 | set(known_acc)) & set(universe)):
+        out[iso3] = int(known_acc.get(iso3, 1999))
     return out
 
 
@@ -3107,10 +3037,24 @@ def build_derived(df_base, proj_from=PROJ_FROM, universe=None, euro_accession=No
     if not disp.empty and not pop_pos.empty:
         _emit(disp / pop_pos * 100.0, "UNHCR.DISPLACED_PCT_POP", proj_flag=False)
 
-    # 7. PWT Weekly Hours
+    # 7. PWT Derived Series (Weekly Hours, Output per Worker, Capital Stock Growth)
     pwt_avh = wide("PWT.AVH")
     if not pwt_avh.empty:
         _emit(pwt_avh / 52.0, "DERIVED.PWT_HOURS_WEEKLY", proj_flag=False)
+
+    pwt_rgdpo = wide("PWT.RGDPO")
+    pwt_emp = wide("PWT.EMP")
+    if not pwt_rgdpo.empty and not pwt_emp.empty:
+        _emit(pwt_rgdpo / pwt_emp.where(pwt_emp > 0) * 1e6, "PWT.RGDPO_PER_WORKER", proj_flag=False)
+
+    pwt_rkna = wide("PWT.RKNA")
+    if not pwt_rkna.empty:
+        pwt_rkna_full = pwt_rkna.reindex(range(int(pwt_rkna.index.min()), int(pwt_rkna.index.max()) + 1))
+        _emit(
+            (pwt_rkna_full.pct_change(fill_method=None) * 100.0).replace([np.inf, -np.inf], np.nan),
+            "PWT.RKNA_GROWTH",
+            proj_flag=False,
+        )
 
     # 8. PISA Mean (with EdStats overlap parity check; prefer OWID PISA.* combined with EdStats LO.PISA.*)
     pisa_stack = []
@@ -3307,8 +3251,13 @@ EURO_ACCESSION = get_euro_area_accession(universe=UNIVERSE)
 print(f"EURO_ACCESSION ({len(EURO_ACCESSION)} sovereigns): BGR={EURO_ACCESSION.get('BGR')}, active in {TARGET_END_YEAR}={sum(TARGET_END_YEAR >= y for y in EURO_ACCESSION.values())}")
 
 _allowed_with_blocs = set(UNIVERSE) | BLOC_CODES
+_DERIVED_PWT_CODES = {"PWT.RGDPO_PER_WORKER", "PWT.RKNA_GROWTH"}
 frames_with_blocs = [
-    f[f["country_code"].isin(_allowed_with_blocs) & (f["year"] >= int(YEAR_FLOOR))].copy()
+    f[
+        f["country_code"].isin(_allowed_with_blocs)
+        & (f["year"] >= int(YEAR_FLOOR))
+        & (~f["indicator_code"].isin(_DERIVED_PWT_CODES))
+    ].copy()
     for f in all_raw_frames if f is not None and not f.empty
 ]
 df_raw_with_blocs = pd.concat(frames_with_blocs, ignore_index=True) if frames_with_blocs else pd.DataFrame(columns=STD_COLS)
@@ -3332,7 +3281,6 @@ df_full = df_full[df_full["country_code"].isin(UNIVERSE)].reset_index(drop=True)
 full_dups = df_full.duplicated(["country_code", "indicator_code", "year"])
 assert not full_dups.any(), f"Duplicate primary keys in df_full: {df_full.loc[full_dups].groupby('indicator_code').size().to_dict()}"
 assert not df_full["country_code"].isin(BLOC_CODES).any(), "BLOC_CODES leaked into df_full"
-AVAILABLE_CODES = set(df_full["indicator_code"].unique())
 
 print(f"Master table initial assembly: {len(df_full):,} observations across {df_full['country_code'].nunique()} countries and {df_full['indicator_code'].nunique()} series.")
 ```
@@ -3346,13 +3294,13 @@ print(f"Master table initial assembly: {len(df_full):,} observations across {df_
       Parity check PISA.SCI vs LO.PISA.SCI: median_abs_diff=0.0000 (n=314)
       Unit parity check IMF.NGDPD / NY.GDP.MKTP.CD: median=1.0000
       Unit parity check IMF.PCPIPCH vs FP.CPI.TOTL.ZG: median_abs_diff=0.0131 pp (n=4555)
-    Derived series built: 136,992 rows, 37 series.
+    Derived series built: 144,491 rows, 39 series.
     Master table initial assembly: 841,429 observations across 250 countries and 272 series.
 
 
 
 ```python
-# 5a. [prep] S-1 Coverage Panel (df_cov) & S-2 Dynamic Outlier / Recency Screen (df_screen)
+# 5a. [prep] S-2 Dynamic Outlier / Recency Screen (df_screen)
 LANDLOCKED = {
     "AFG", "AND", "ARM", "AUT", "AZE", "BLR", "BTN", "BOL", "BWA", "BFA", "BDI", "CAF", "TCD", "CZE",
     "ETH", "HUN", "KAZ", "KGZ", "LAO", "LSO", "LIE", "LUX", "MWI", "MLI", "MDA", "MNG", "NPL", "NER",
@@ -3441,33 +3389,6 @@ CANDIDATE_CODES = CORE_AND_PROBE_CANDIDATES | DERIVED_INPUTS | CARRIED_SERIES
 
 df_cand = df_full[df_full["indicator_code"].isin(CANDIDATE_CODES)].reset_index(drop=True)
 
-# --- S-1: Raw Coverage Panel df_cov (includes projections, no thresholds) ---
-cov_panel_rows = []
-for code, g in df_cand.groupby("indicator_code"):
-    excl = INELIGIBLE.get(code, set())
-    elig = [c for c in UNIVERSE if c not in excl]
-    elig_set = set(elig)
-    n_elig = len(elig)
-    elig_obs_total = float(OBS_WEIGHTS[elig].sum())
-    g_elig = g[g["country_code"].isin(elig_set)]
-    for yr, gy in g_elig.groupby("year"):
-        rep = set(gy["country_code"].unique())
-        n_rep = len(rep)
-        cov = n_rep / n_elig if n_elig else 0.0
-        cov_obs = float(OBS_WEIGHTS[list(rep)].sum()) / elig_obs_total if elig_obs_total > 0 else 0.0
-        cov_panel_rows.append({
-            "indicator_code": code,
-            "year": int(yr),
-            "n_eligible": n_elig,
-            "n_reporting": n_rep,
-            "cov": round(cov, 4),
-            "cov_obs": round(cov_obs, 4),
-            "is_projection": bool(gy["is_projection"].all()),
-        })
-
-df_cov = pd.DataFrame(cov_panel_rows).sort_values(["indicator_code", "year"]).reset_index(drop=True)
-print(f"S-1 df_cov built: {len(df_cov):,} indicator-years across {df_cov['indicator_code'].nunique()} series.")
-
 # --- S-2: Dynamic Outlier + Strict Single Recency Cutoff Screen (actuals only) ---
 screen_rows = []
 for code, g in df_cand.groupby("indicator_code"):
@@ -3525,7 +3446,6 @@ print(f"S-2 Screen fences (STALE_BEFORE={STALE_BEFORE}): weighted_cov_% fence={f
 print(f"S-2 Passing: {len(_S2_PASS_SET)} / {len(df_screen)} series | Flagged: {int(df_screen['flagged'].sum())} ({df_screen.loc[df_screen['flagged'], 'screen_reason'].value_counts().to_dict()})")
 ```
 
-    S-1 df_cov built: 5,355 indicator-years across 254 series.
     S-2 Screen fences (STALE_BEFORE=2022): weighted_cov_% fence=67.76 | weighted_recent_% fence=11.06
     S-2 Passing: 200 / 254 series | Flagged: 54 ({'LOW_COVERAGE': 40, 'DISCONTINUED': 14})
 
@@ -3929,7 +3849,6 @@ def check_tree_weights(tree_dict):
 TREE_CODES = {a.code for _, comps, _ in iter_leaves(RAY_DALIO_GAUGE_TREES) if isinstance(comps, list) for c in comps for a in c["alts"]}
 KEEP_CODES = TREE_CODES | DERIVED_INPUTS | CARRIED_SERIES
 df_master = df_full[df_full["indicator_code"].isin(KEEP_CODES)].reset_index(drop=True)
-df_master.attrs["retained"] = True
 print(f"Retention: kept {df_master['indicator_code'].nunique()} series ({len(df_master):,} rows).")
 print("Weight sums != 1.0:", check_tree_weights(RAY_DALIO_GAUGE_TREES) or "none")
 ```
@@ -4720,99 +4639,85 @@ df_quality_scores = quality_only_scores(df_comp_scores, RAY_DALIO_GAUGE_TREES, m
 df_empire_quality = empire_quality_scores(df_quality_scores, empire_raw=EMPIRE_RAW, min_cross_section=MIN_CROSS_SECTION)
 print("Empire Score Quality-only computed over 6 intensity-enabled determinants (reserve_currency is ResT-only; competitiveness excluded; single Z-score spine).")
 
-_resolved_kinded = [p for p, n, _ in iter_leaf_nodes(RAY_DALIO_GAUGE_TREES) if "size_share" in n]
-_tot = df_node_scores[df_node_scores["node_path"].isin(_resolved_kinded)].rename(
-    columns={"node_path": "gauge_path", "score": "total", "score_z": "total_z"}
+HEADLINE_GAUGES = {
+    "strength_determinants": "empire_total",
+    "productivity_gauge": "productivity",
+    "indebtedness_gauge": "indebtedness",
+    "future_growth": "future_growth",
+    "health_index": "health",
+    "happiness_index": "happiness",
+}
+_hl_node = df_node_scores[
+    (df_node_scores["year"] == TARGET_END_YEAR)
+    & df_node_scores["country_code"].isin(DALIO_35)
+    & df_node_scores["node_path"].isin(HEADLINE_GAUGES)
+].assign(gauge=lambda d: d["node_path"].map(HEADLINE_GAUGES))
+_hl_eq = df_empire_quality[
+    (df_empire_quality["year"] == TARGET_END_YEAR)
+    & df_empire_quality["country_code"].isin(DALIO_35)
+].assign(gauge="empire_quality")
+_hl = pd.concat([
+    _hl_node[["country_code", "gauge", "score"]],
+    _hl_eq[["country_code", "gauge", "score"]],
+], ignore_index=True)
+print(f"Headline gauge percentile ranks (0-100) at {TARGET_END_YEAR} (Dalio-35):")
+display(
+    _hl.pivot(index="country_code", columns="gauge", values="score")
+    [["empire_total", "empire_quality", "productivity", "indebtedness", "future_growth", "health", "happiness"]]
+    .sort_values("empire_total", ascending=False)
+    .round(0)
 )
-df_views = _tot.merge(
-    df_quality_scores.rename(
-        columns={
-            "score": "quality_only",
-            "score_z": "quality_only_z",
-            "weight_present": "wp_quality",
-            "imputed_share": "imp_quality",
-        }
-    ),
-    on=["country_code", "year", "gauge_path"], how="left",
-)
-_v = df_views[(df_views["year"] == TARGET_END_YEAR) & df_views["country_code"].isin(DALIO_24)].copy()
-_v = _v.assign(gauge=_v["gauge_path"].str.split("/").str[-1])
-print(f"Total vs Quality-only at {TARGET_END_YEAR} (Dalio-24), 0-100 percentile ranks:")
-display(_v.pivot_table(index="country_code", columns="gauge", values=["total", "quality_only"]).round(0))
-print(f"Total vs Quality-only at {TARGET_END_YEAR} (Dalio-24), Z-scores:")
-display(_v.pivot_table(index="country_code", columns="gauge", values=["total_z", "quality_only_z"]).round(2))
 ```
 
     Empire Score Quality-only computed over 6 intensity-enabled determinants (reserve_currency is ResT-only; competitiveness excluded; single Z-score spine).
-    Total vs Quality-only at 2026 (Dalio-24), 0-100 percentile ranks:
+    Headline gauge percentile ranks (0-100) at 2026 (Dalio-35):
 
 
 
 ```csv
-gauge.country_code,quality_only.economic_output,quality_only.education,quality_only.financial_center,quality_only.geology,quality_only.infrastructure_and_investment,quality_only.innovation_and_technology,quality_only.military,quality_only.trade,total.economic_output,total.education,total.financial_center,total.geology,total.infrastructure_and_investment,total.innovation_and_technology,total.military,total.trade
-ARG,59.0,77.0,72.0,77.0,39.0,55.0,44.0,41.0,85.0,87.0,73.0,89.0,77.0,77.0,68.0,80.0
-AUS,85.0,99.0,96.0,93.0,82.0,93.0,93.0,76.0,93.0,100.0,96.0,99.0,92.0,93.0,93.0,90.0
-BRA,49.0,59.0,92.0,86.0,49.0,69.0,53.0,35.0,91.0,90.0,91.0,97.0,88.0,86.0,80.0,90.0
-CAN,83.0,95.0,98.0,83.0,78.0,90.0,88.0,80.0,94.0,98.0,98.0,98.0,94.0,94.0,91.0,93.0
-CHE,96.0,99.0,97.0,53.0,95.0,96.0,88.0,98.0,92.0,96.0,97.0,45.0,93.0,97.0,86.0,94.0
-CHN,56.0,73.0,97.0,44.0,100.0,99.0,73.0,44.0,100.0,99.0,99.0,95.0,100.0,99.0,98.0,100.0
-DEU,87.0,93.0,90.0,46.0,86.0,98.0,95.0,85.0,99.0,98.0,96.0,72.0,97.0,98.0,95.0,99.0
-ESP,78.0,80.0,91.0,54.0,87.0,83.0,87.0,74.0,93.0,93.0,94.0,69.0,93.0,91.0,91.0,93.0
-FRA,82.0,89.0,89.0,57.0,79.0,93.0,90.0,78.0,97.0,97.0,95.0,78.0,94.0,97.0,98.0,98.0
-GBR,82.0,95.0,90.0,51.0,74.0,94.0,94.0,81.0,96.0,99.0,97.0,73.0,93.0,98.0,99.0,98.0
-IDN,40.0,19.0,88.0,82.0,94.0,51.0,30.0,28.0,91.0,71.0,85.0,97.0,96.0,72.0,72.0,88.0
-IND,31.0,27.0,99.0,49.0,97.0,65.0,35.0,18.0,98.0,85.0,97.0,90.0,99.0,87.0,97.0,94.0
-ITA,81.0,78.0,83.0,40.0,83.0,84.0,87.0,73.0,95.0,93.0,88.0,59.0,91.0,93.0,92.0,96.0
-JPN,77.0,90.0,99.0,34.0,96.0,99.0,80.0,61.0,98.0,97.0,99.0,61.0,98.0,100.0,90.0,97.0
-KOR,83.0,94.0,100.0,32.0,100.0,100.0,90.0,79.0,95.0,97.0,98.0,54.0,99.0,99.0,92.0,96.0
-MEX,51.0,41.0,83.0,62.0,67.0,38.0,50.0,56.0,90.0,84.0,84.0,80.0,90.0,72.0,76.0,95.0
-NLD,92.0,94.0,89.0,76.0,90.0,93.0,97.0,96.0,92.0,95.0,93.0,69.0,92.0,97.0,93.0,99.0
-RUS,72.0,81.0,86.0,76.0,87.0,75.0,95.0,45.0,97.0,90.0,83.0,99.0,96.0,90.0,100.0,91.0
-SAU,85.0,79.0,95.0,83.0,96.0,66.0,98.0,65.0,94.0,91.0,92.0,94.0,97.0,84.0,96.0,89.0
-SGP,98.0,100.0,93.0,38.0,98.0,97.0,99.0,100.0,99.0,92.0,95.0,32.0,95.0,96.0,94.0,97.0
-TUR,68.0,79.0,92.0,43.0,97.0,80.0,77.0,52.0,93.0,86.0,92.0,69.0,98.0,90.0,87.0,88.0
-USA,93.0,97.0,98.0,68.0,81.0,100.0,99.0,65.0,100.0,100.0,100.0,98.0,100.0,100.0,100.0,100.0
-ZAF,38.0,52.0,97.0,84.0,23.0,57.0,29.0,38.0,77.0,86.0,94.0,91.0,74.0,69.0,65.0,83.0
-```
-
-
-
-    Total vs Quality-only at 2026 (Dalio-24), Z-scores:
-
-
-
-```csv
-gauge.country_code,quality_only_z.economic_output,quality_only_z.education,quality_only_z.financial_center,quality_only_z.geology,quality_only_z.infrastructure_and_investment,quality_only_z.innovation_and_technology,quality_only_z.military,quality_only_z.trade,total_z.economic_output,total_z.education,total_z.financial_center,total_z.geology,total_z.infrastructure_and_investment,total_z.innovation_and_technology,total_z.military,total_z.trade
-ARG,-0.14,0.67,0.13,0.69,-0.23,-0.16,-0.17,-0.24,1.09,1.21,0.13,1.29,0.76,0.46,0.20,0.92
-AUS,0.95,2.37,2.29,1.53,0.90,1.58,1.60,0.81,1.54,3.06,2.48,2.16,1.65,1.80,1.24,1.45
-BRA,-0.36,0.19,1.84,1.15,-0.09,0.32,0.02,-0.34,1.49,1.49,1.64,1.91,1.39,0.98,0.60,1.44
-CAN,0.83,1.79,2.96,0.96,0.80,1.44,1.37,0.87,1.62,2.58,3.13,1.94,1.77,1.82,1.17,1.65
-CHE,1.77,2.43,2.84,-0.12,1.70,2.21,1.33,1.77,1.49,2.35,2.82,-0.02,1.72,2.58,0.86,1.68
-CHN,-0.17,0.54,2.92,-0.23,3.48,2.82,0.51,-0.10,2.37,3.03,3.22,1.71,3.70,3.53,3.77,2.36
-DEU,1.04,1.46,1.62,-0.22,1.05,2.65,1.64,1.06,2.00,2.80,2.54,0.57,2.03,3.46,1.47,2.07
-ESP,0.56,0.76,1.67,-0.09,1.11,0.91,1.31,0.76,1.56,1.90,2.10,0.46,1.75,1.47,1.16,1.61
-FRA,0.79,1.25,1.52,-0.02,0.81,1.76,1.44,0.84,1.80,2.42,2.35,0.81,1.82,2.48,3.81,1.78
-GBR,0.78,1.82,1.55,-0.15,0.66,1.96,1.60,0.88,1.80,3.06,2.67,0.59,1.75,2.89,3.92,1.77
-IDN,-0.50,-1.01,1.28,0.94,1.54,-0.25,-0.47,-0.63,1.46,0.32,1.07,1.79,1.93,0.35,0.34,1.36
-IND,-0.66,-0.57,3.24,-0.19,1.81,0.24,-0.36,-0.98,1.90,0.95,2.66,1.34,2.42,1.05,3.23,1.65
-ITA,0.72,0.68,0.67,-0.34,0.91,1.11,1.31,0.75,1.70,1.98,1.28,0.24,1.55,1.69,1.19,1.72
-JPN,0.55,1.31,3.14,-0.49,1.74,3.13,1.00,0.44,1.90,2.39,3.43,0.29,2.39,3.87,1.12,1.76
-KOR,0.83,1.75,3.28,-0.53,2.29,3.63,1.39,0.85,1.71,2.42,2.84,0.14,2.47,3.47,1.22,1.73
-MEX,-0.30,-0.16,0.76,0.05,0.48,-0.49,-0.03,0.24,1.36,0.94,1.01,0.97,1.51,0.36,0.48,1.68
-NLD,1.29,1.66,1.34,0.67,1.19,1.74,1.75,1.55,1.53,2.22,1.90,0.46,1.67,2.52,1.25,1.83
-RUS,0.37,0.79,0.92,0.66,1.13,0.53,1.63,-0.05,1.85,1.44,0.97,2.11,1.95,1.38,4.07,1.51
-SAU,0.93,0.75,2.21,0.97,1.78,0.26,1.97,0.58,1.63,1.61,1.83,1.67,1.99,0.83,1.53,1.41
-SGP,3.58,2.47,1.99,-0.39,2.00,2.33,2.13,2.14,2.09,1.75,2.42,-0.50,1.92,2.25,1.29,1.74
-TUR,0.22,0.69,1.79,-0.28,1.79,0.81,0.76,0.14,1.56,1.09,1.65,0.47,2.23,1.41,0.91,1.40
-USA,1.47,1.94,3.10,0.28,0.87,3.33,2.11,0.57,2.75,3.56,3.86,1.96,2.66,4.04,4.50,2.22
-ZAF,-0.56,0.08,2.95,1.00,-0.57,-0.11,-0.52,-0.29,0.82,1.18,2.10,1.39,0.53,0.17,0.04,1.02
+gauge.country_code,empire_total,empire_quality,productivity,indebtedness,future_growth,health,happiness
+USA,100.0,100.0,33.0,1.0,9.0,82.0,85.0
+CHN,100.0,88.0,75.0,17.0,48.0,77.0,56.0
+GBR,99.0,93.0,28.0,7.0,18.0,90.0,81.0
+FRA,99.0,91.0,23.0,1.0,5.0,90.0,77.0
+JPN,98.0,97.0,65.0,0.0,15.0,99.0,59.0
+DEU,98.0,96.0,24.0,47.0,24.0,88.0,89.0
+CAN,97.0,96.0,39.0,13.0,30.0,94.0,84.0
+AUS,97.0,97.0,45.0,61.0,49.0,98.0,90.0
+KOR,97.0,98.0,67.0,92.0,65.0,96.0,54.0
+IND,96.0,68.0,98.0,26.0,95.0,32.0,21.0
+CHE,96.0,99.0,53.0,93.0,62.0,100.0,94.0
+ITA,95.0,84.0,9.0,2.0,1.0,95.0,75.0
+ESP,95.0,87.0,13.0,10.0,7.0,96.0,73.0
+NLD,94.0,95.0,14.0,79.0,28.0,91.0,96.0
+SGP,94.0,100.0,47.0,64.0,46.0,99.0,76.0
+RUS,93.0,80.0,20.0,100.0,63.0,57.0,47.0
+BEL,92.0,92.0,28.0,3.0,8.0,94.0,91.0
+SWE,92.0,95.0,51.0,94.0,66.0,97.0,97.0
+SAU,91.0,89.0,68.0,97.0,85.0,67.0,86.0
+TUR,91.0,83.0,47.0,98.0,76.0,64.0,36.0
+NOR,90.0,98.0,29.0,100.0,73.0,98.0,97.0
+POL,89.0,86.0,44.0,73.0,46.0,81.0,84.0
+ARE,88.0,91.0,90.0,86.0,91.0,84.0,87.0
+BRA,88.0,70.0,28.0,34.0,28.0,61.0,79.0
+MEX,87.0,58.0,32.0,89.0,55.0,48.0,92.0
+ZAF,86.0,71.0,66.0,45.0,58.0,25.0,32.0
+THA,85.0,72.0,58.0,57.0,45.0,59.0,65.0
+IDN,84.0,46.0,78.0,97.0,88.0,33.0,41.0
+GRC,84.0,86.0,15.0,3.0,3.0,86.0,42.0
+CHL,83.0,80.0,69.0,87.0,70.0,81.0,66.0
+CZE,82.0,81.0,40.0,93.0,57.0,86.0,87.0
+PRT,82.0,78.0,21.0,17.0,14.0,89.0,53.0
+HUN,79.0,79.0,19.0,41.0,21.0,79.0,50.0
+ARG,79.0,57.0,23.0,43.0,31.0,70.0,71.0
+COL,77.0,51.0,52.0,86.0,61.0,45.0,54.0
 ```
 
 
 
 
 ```python
-# 7a. [qa / audit] Appendix Audit Ledger, Per-Year S-3 Summary & Diagnostic QA Reports
+# 7a. [qa / audit] Appendix Audit Ledger, Unified Tree Spec & Diagnostic QA Reports
 from IPython.display import display
 from scipy.stats import spearmanr
 
@@ -4991,23 +4896,6 @@ APPENDIX_GAUGE_MAP = {
     "Happiness Index": "happiness_index",
 }
 
-EXCLUDED_COMPONENTS = {
-    "external_order_cycle (whole tree)": "External Conflict is pairwise; descoped (OWNER_SKIP)",
-    "economic_financial_cycle, internal_order_cycle, additional_measures wrappers": "not Appendix gauges; children promoted to top-level trees",
-    "governance_rule_of_law: WGI government effectiveness, regulatory quality": "no Appendix counterpart (moved GE.EST to productivity_gauge/culture/bureaucracy)",
-    "internal_conflict: WGI political stability (PV.EST)": "no Appendix counterpart",
-    "geology: OWID oil, gas, coal production": "uncited sources; EIA total energy production covers 'energy production'",
-    "economic_output: nominal GDP and nominal GDP per capita": "Appendix specifies GDP 'adjusted for price differences'",
-    "financial_center: domestic credit to private sector": "not cited as a financial-center measure",
-    "capital_stock_growth: perpetual-inventory alternative": "no builder and not cited",
-    "education_cost_quality_adj & labor_productivity_cost_adj: linear cost_proxy / cost_value_z": "replaced by cost_ratio_log: ln(metric) - ln(NGDPDPC)",
-    "indebtedness_gauge/monetary_policy: policy_rate, lending_rate & money_growth": "policy_rate removed to avoid algebraic cancellation with real_policy_rate (+1); lending_rate & money_growth pruned (<S-2 coverage fence); indebtedness_gauge rebalanced 75/25",
-    "productivity_gauge/culture/savoring_life_vs_achieving": "removed to eliminate triple-counting ILO.HOURS_WEEKLY_MALE; culture equally weighted across 5 remaining sub-pillars (0.20 each)",
-    "strength_determinants/reserve_currency: ResQ (DERIVED.RES_*_PCT_GDP)": "ResQ dropped; reserve_currency is ResT-only (skipped by quality_only_scores; Empire Quality aggregates 6 intensity-enabled determinants)",
-    "culture/rule_of_law: VDEM.v2xcl_prpty (property_rights)": "V-Dem civil-liberties property index correlates negatively (resid rho=-0.387) with p.176 Rule of Law; RL.EST & VDEM.v2cltrnslw remain active",
-    "wb_bready (B-READY Round 1/2)": "actively ingested & S-2-monitored as exact-tier alternatives in bureaucracy & rule_of_law; per-year S-3 activates automatically from release year once coverage passes S-2",
-}
-
 # --- Summarize per-year S-3 resolution table across YEAR_FLOOR..TARGET_END_YEAR ---
 _TIER_STATUS = {"exact": "live", "substitute_source": "substitute", "proxy_concept": "proxy"}
 _TIER_ORDER = {"exact": 0, "substitute_source": 1, "proxy_concept": 2}
@@ -5053,21 +4941,6 @@ def _summarize_resolution(df_res):
 
 df_resolution_summary = _summarize_resolution(df_resolution)
 
-# --- Agreement check: HDR.MYS / HDR.EYS vs BAR.SCHL.25UP ---
-if not df_hdr.empty and not df_wb_edstats.empty:
-    _bl = df_wb_edstats[df_wb_edstats["indicator_code"] == "BAR.SCHL.25UP"]
-    for _hdr_code in ("HDR.MYS", "HDR.EYS"):
-        _hd = df_hdr[df_hdr["indicator_code"] == _hdr_code]
-        ag_strs = []
-        for _y in (2000, 2005, 2010):
-            _m = _bl[_bl["year"] == _y][["country_code", "value"]].merge(
-                _hd[_hd["year"] == _y][["country_code", "value"]], on="country_code", suffixes=("_bl", "_hdr")
-            ).dropna()
-            if len(_m) >= 10:
-                _rho = spearmanr(_m["value_bl"], _m["value_hdr"])[0]
-                ag_strs.append(f"{_y}: rho={_rho:.3f} (n={len(_m)})")
-        print(f"Agreement {_hdr_code} vs BAR.SCHL.25UP -> " + (", ".join(ag_strs) or "insufficient overlap"))
-
 # --- Audit Ledger ---
 _res_lookup = df_resolution_summary.set_index(["leaf_path", "component"]).to_dict("index")
 _cov_stats = df_master[~df_master["is_projection"]].groupby("indicator_code").agg(
@@ -5077,9 +4950,8 @@ _consumers = defaultdict(list)
 for _lp, _comps, _ in iter_leaves(RAY_DALIO_GAUGE_TREES):
     if isinstance(_comps, list):
         for _c in _comps:
-            for _i in _c["alts"]:
-                for _cite in _c["cites"]:
-                    _consumers[_cite].append((_lp, _c))
+            for _cite in _c["cites"]:
+                _consumers[_cite].append((_lp, _c))
 
 def build_ledger():
     rows = []
@@ -5119,30 +4991,29 @@ def build_ledger():
         })
     return pd.DataFrame(rows)
 
+def show(title, df, n=999):
+    print(f"=== {title} ({len(df)} rows) ===")
+    display(df.head(n) if n else df)
+
 df_ledger = build_ledger()
 assert not (df_ledger["reason"] == "NO_CONSUMER").any(), f"Unclassified NO_CONSUMER items: {df_ledger.loc[df_ledger['reason'] == 'NO_CONSUMER', 'id'].tolist()}"
 print("Ledger status counts:", df_ledger["status"].value_counts().to_dict())
 print("Ledger reasons:", df_ledger.loc[df_ledger["reason"] != "", "reason"].value_counts().to_dict())
-display(df_ledger)
-
-def show(title, df, n=60):
-    print(f"=== {title} ({len(df)} rows) ===")
-    display(df.head(n) if n else df)
+show("Appendix ledger: non-live / unmapped items", df_ledger[df_ledger["status"].isin(["gap", "dropped", "skipped"])], None)
 
 wide_map = {code: g.set_index(["year", "country_code"])["value"] for code, g in df_master.groupby("indicator_code")}
-code_leaf_map, _tier_sets = defaultdict(list), defaultdict(set)
+code_leaf_map = defaultdict(list)
 for _lp, _comps, _ in iter_leaves(RAY_DALIO_GAUGE_TREES):
     if isinstance(_comps, list):
         for _c in _comps:
             for _a in _c["alts"]:
                 code_leaf_map[_a.code].append(_lp)
-                _tier_sets[_a.code].add(_a.tier)
 
 def _gauge(leaf_path):
     p = leaf_path.split("/")
     return p[1] if p[0] == "strength_determinants" else p[0]
 
-# 1. Series health (df_cov + S-2)
+# 1. Series health exceptions (S-2)
 _src_map = df_full.groupby("indicator_code")["source"].first().to_dict()
 _proj_map = df_full.groupby("indicator_code")["is_projection"].any().to_dict()
 _deg_map = df_full.groupby("indicator_code")["value"].nunique().lt(5).to_dict()
@@ -5158,25 +5029,17 @@ df_health = df_health[[
     "weighted_cov_%", "weighted_recent_%", "latest_actual_year", "rankable_recent",
     "flagged", "screen_reason", "degenerate", "has_projection",
 ]].sort_values(["gauge", "weighted_cov_%"], ascending=[True, False])
-show("1. Series health (df_cov + S-2)", df_health, None)
 
-# 2. Registry
-def classify_series(code):
-    if code in code_leaf_map:
-        return "stand_in" if _tier_sets[code] == {"proxy_concept"} else "wired"
-    if code in CARRIED_SERIES:
-        return "carried"
-    return "derived_input" if code in DERIVED_INPUTS else "no_consumer"
+_unassigned_bready = (df_health["gauge"] == "unassigned") & df_health["indicator_code"].str.startswith("IC.BRE.")
+_health_exc = df_health[(df_health["flagged"] | df_health["degenerate"]) & ~_unassigned_bready]
+print(
+    f"S-2 Series health: {int((~df_health['flagged']).sum())}/{len(df_health)} pass | "
+    f"{int(df_health['flagged'].sum())} flagged ({int(_unassigned_bready.sum())} unassigned IC.BRE.* omitted) | "
+    f"{int(df_health['degenerate'].sum())} degenerate"
+)
+show("Series health exceptions (flagged or degenerate)", _health_exc, None)
 
-df_registry = (df_master.groupby("indicator_code").agg(
-    source=("source", "first"), n_countries=("country_code", "nunique"),
-    first_year=("year", "min"), last_year=("year", "max")
-).reset_index().rename(columns={"indicator_code": "code"}))
-df_registry["status"] = df_registry["code"].map(classify_series)
-df_registry["leaves"] = df_registry["code"].map(lambda c: "; ".join(sorted(set(code_leaf_map.get(c, [])))))
-print("2. Registry status counts:", df_registry["status"].value_counts().to_dict())
-
-# 3. Dead candidates
+# 2. Dead candidates check
 cov_rows = []
 for _lp, _comps, _ in iter_leaves(RAY_DALIO_GAUGE_TREES):
     if isinstance(_comps, list):
@@ -5191,41 +5054,38 @@ for _lp, _comps, _ in iter_leaves(RAY_DALIO_GAUGE_TREES):
                     "dead": not rep,
                 })
 df_alt_cov = pd.DataFrame(cov_rows)
-show("3. Dead candidates (in live tree, 0 rows)", df_alt_cov[df_alt_cov["dead"]], None)
+if df_alt_cov["dead"].any():
+    show("Dead candidates (in live tree, 0 rows)", df_alt_cov[df_alt_cov["dead"]], None)
+else:
+    print("OK: 0 dead candidates in live tree.")
 
-# 4. Effective-weights tree export
+# 3. Unified tree specification & per-year S-3 resolution
 eff_rows = []
 for _lp, _node, _lw in iter_leaf_nodes(RAY_DALIO_GAUGE_TREES):
     for _c in _node["components"]:
-        rinfo = _res_lookup.get((_lp, _c["name"]), {})
         eff_prov = "appendix" if (_node.get("provenance") == "appendix" and _c["basis"] == "appendix") else "heuristic"
         eff_rows.append({
             "gauge": _gauge(_lp), "leaf_path": _lp, "component": _c["name"], "kind": _c.get("kind", ""),
             "basis": _c["basis"], "page": _c["page"], "cites": _c["cites"],
-            "nominal_weight": _c["weight"], "effective_weight": _lw * _c["weight"],
+            "effective_weight": _lw * _c["weight"],
             "effective_provenance": eff_prov,
-            "n_years_live": rinfo.get("n_years_live", 0),
-            "live_span": rinfo.get("live_span", ""),
-            "resolved_code": rinfo.get("resolved_code", ""),
-            "resolved_tier": rinfo.get("resolved_tier", "") or "none",
-            "state": rinfo.get("state", "dead"),
             "alts": " > ".join(f"{a.code}[{a.tier[:3]},{a.direction:+d}]" for a in _c["alts"]),
         })
 df_eff = pd.DataFrame(eff_rows)
-show("4. Tree export / effective weights", df_eff, 25)
+df_tree_spec = df_eff[
+    ["gauge", "leaf_path", "component", "kind", "basis", "page", "cites",
+     "effective_weight", "effective_provenance", "alts"]
+].merge(
+    df_resolution_summary[
+        ["gauge", "leaf_path", "component", "nominal_weight", "n_years_live", "live_span",
+         "codes_used", "resolved_code", "resolved_tier", "latest_year_state", "state", "reason", "rejected"]
+    ],
+    on=["gauge", "leaf_path", "component"],
+    how="left",
+)
+show("Unified tree specification & per-year S-3 resolution", df_tree_spec, None)
 
-# 5. Direction map (ambiguous signs)
-dir_rows = []
-for _lp, _comps, _ in iter_leaves(RAY_DALIO_GAUGE_TREES):
-    if isinstance(_comps, list):
-        for _c in _comps:
-            for a in _c["alts"]:
-                amb = any(k in a.code for k in ["CPI", "PCPIPCH", "INFLATION", "CBPOL", "REAL_POLICY", "TRFT", "TOTL.GD.ZS", "EPL", "COLLECTIVE"])
-                dir_rows.append({"code": a.code, "leaf_path": _lp, "direction": a.direction, "ambiguous": amb, "tier": a.tier})
-df_dir = pd.DataFrame(dir_rows).drop_duplicates(["code", "leaf_path"])
-show("5. Direction map: ambiguous signs", df_dir[df_dir["ambiguous"]], None)
-
-# 6. Agreement between alternatives (direction-signed)
+# 4. Deduplicated low-agreement alternative pairs (direction-signed)
 agree = []
 for _lp, _comps, _ in iter_leaves(RAY_DALIO_GAUGE_TREES):
     if isinstance(_comps, list):
@@ -5246,778 +5106,280 @@ for _lp, _comps, _ in iter_leaves(RAY_DALIO_GAUGE_TREES):
                             "spearman_target": round(spearmanr(tg["v1"], tg["v2"])[0], 3) if len(tg) >= 5 else np.nan,
                         })
 df_agreement = pd.DataFrame(agree)
-show("6. Agreement between alternatives (direction-signed)", df_agreement, None)
-
-# 7. Per-Year S-3 Resolution Summary & Non-Live Year Rows
-show("7. Per-year S-3 resolution summary", df_resolution_summary, None)
-show("7b. Per-year S-3 non-live component-years", df_resolution[df_resolution["state"] != "live"], 50)
+df_agree_uniq = (
+    df_agreement.groupby(["alt_1", "alt_2"], as_index=False, sort=False)
+    .agg(
+        leaves=("leaf_path", lambda s: ", ".join(dict.fromkeys(s))),
+        overlap=("overlap", "first"),
+        target_overlap=("target_overlap", "first"),
+        spearman_global=("spearman_global", "first"),
+        spearman_target=("spearman_target", "first"),
+    )
+)
+df_agree_low = df_agree_uniq[(df_agree_uniq["spearman_global"] < 0.70) | (df_agree_uniq["spearman_target"] < 0.70)]
+show(f"Low-agreement alternative pairs (<0.70 of {len(df_agree_uniq)} unique pairs)", df_agree_low, None)
 ```
 
-    Agreement HDR.MYS vs BAR.SCHL.25UP -> 2000: rho=0.954 (n=143), 2005: rho=0.961 (n=143), 2010: rho=0.969 (n=143)
-    Agreement HDR.EYS vs BAR.SCHL.25UP -> 2000: rho=0.819 (n=142), 2005: rho=0.830 (n=143), 2010: rho=0.821 (n=143)
     Ledger status counts: {'live': 59, 'gap': 21, 'substitute': 9, 'proxy': 6, 'dropped': 6, 'skipped': 5}
     Ledger reasons: {'OWNER_SKIP': 7, 'DISCONTINUED': 7, 'NO_PUBLIC_ROUTE': 6, 'PROPRIETARY': 5, 'MANUAL_DOWNLOAD': 3, 'HEAVY': 3, 'LOW_COVERAGE': 1}
+    === Appendix ledger: non-live / unmapped items (32 rows) ===
 
 
 
 ```csv
 ,id,indicator,source,page,components,codes_with_data,n_countries,latest_year,status,reason
-0,1,Access to essential health services,Social Progress Imperative,183,1,SH.UHC.SRVS.CV.XD,195,2023.0,substitute,
 1,2,Aerospace and defense sector returns,Thomson Reuters,183,0,,0,NaN,gap,PROPRIETARY
 2,3,"Agriculture, forestry, fishing value added",WDI,183,0,,0,NaN,skipped,OWNER_SKIP
 3,4,"AI: new companies, patents, citations",CSET,183,0,,0,NaN,gap,OWNER_SKIP
-4,5,Banking claims by currency and source country,BIS,183,1,BIS.LBS.CROSSBORDER_CLAIMS,48,2025.0,live,
 5,6,Bloomberg Innovation Index,Bloomberg,183,0,,0,NaN,gap,PROPRIETARY
 6,7,Book titles per capita,CLIO Infra,183,0,,0,NaN,gap,NO_PUBLIC_ROUTE
-7,8,Child mortality rate,Social Progress Imperative,183,1,SH.DYN.MORT,196,2024.0,substitute,
-8,9,"Climate vulnerability and preparedness, subcomponents",ND-GAIN,183,2,"NDGAIN.READINESS, NDGAIN.VULNERABILITY",192,2024.0,substitute,
 9,10,CO2 emissions,CLIO Infra,183,0,,0,NaN,skipped,OWNER_SKIP
 10,11,Conflict intensity and count per capita,Cline Center,183,0,,0,NaN,gap,MANUAL_DOWNLOAD
-11,12,Construction permits score,WB Doing Business,183,1,GE.EST,213,2025.0,proxy,
-12,13,Days lost to labor disputes,CLIO Infra,183,1,DERIVED.PER_CAPITA.ILO_STRIKES_DAYS,94,2024.0,live,
 13,14,"Discontent, populism, conflict terms in media",GDELT,183,0,,0,NaN,gap,HEAVY
-14,15,Education spending,WDI,183,1,SE.XPD.TOTL.GD.ZS,200,2025.0,live,
-15,16,Educational attainment,Barro-Lee,183,3,"HDR.MYS, SE.SEC.CUAT.UP.ZS",195,2025.0,live,
-16,17,Electricity production,NBER CHAT,183,1,OWID.ELECTRICITY_GEN_TWH,214,2025.0,live,
-17,18,Energy production and consumption,EIA,183,2,"EIA.ENERGY.PRODUCTION_QBTU, EIA.ENERGY.SELF_SUFF",218,2024.0,live,
-18,19,Enforcing contracts score,WB Doing Business,183,1,RL.EST,215,2025.0,proxy,
-19,20,GINI coefficient,WDI,183,1,SI.POV.GINI,168,2025.0,live,
 20,21,Google searches for political conflict terms,Google Trends,183,0,,0,NaN,skipped,OWNER_SKIP
 21,22,Google searches indicating discontent,Google Trends,183,0,,0,NaN,skipped,OWNER_SKIP
 22,23,"Government disapproval, verbal opposition in news",GDELT,183,0,,0,NaN,gap,HEAVY
-23,24,Gross expenditure on R&D,WIPO GII,183,3,"DERIVED.ABS.RD_SPEND_USD, GB.XPD.RSDV.GD.ZS",155,2024.0,live,
-24,25,Historical aviation passengers and cargo,NBER CHAT,183,2,"IS.AIR.GOOD.MT.K1, IS.AIR.PSGR",177,2023.0,live,
 25,26,Historical technology adoption,NBER CHAT,183,0,,0,NaN,gap,DISCONTINUED
-26,27,Homicide rate,Social Progress Imperative,183,1,VC.IHR.PSRC.P5,194,2023.0,substitute,
-27,28,Hours worked per week,World Inequality Database,183,3,ILO.HOURS_WEEKLY_MALE,179,2025.0,live,
-28,29,Human Capital Index,World Bank,183,2,DERIVED.PISA_MEAN,98,2025.0,live,
-29,30,Income distributions,World Bank,183,1,WID.TOP10_INCOME,215,2025.0,live,
-30,31,Internal armed conflict,CLIO Infra,183,1,DERIVED.PER_CAPITA.UCDP_CONFLICT_DEATHS,250,2026.0,substitute,
-31,32,Internet users,NBER CHAT,183,1,IT.NET.USER.ZS,210,2025.0,live,
-32,33,Male labor force participation,World Bank,183,2,SL.TLF.CACT.MA.ZS,186,2025.0,live,
 33,34,Metals and ores production,CLIO Infra,183,0,,0,NaN,gap,NO_PUBLIC_ROUTE
-34,35,Nuclear weapon stockpile,Federation of American Scientists,183,1,FAS.NUCLEAR_STOCKPILE,250,2026.0,live,
-35,36,Number of new patents,WIPO GII,184,3,"DERIVED.PER_CAPITA.IP.PAT.RESD, IP.PAT.RESD",154,2024.0,live,
 36,37,Numeracy,CLIO Infra,184,0,,0,NaN,gap,DISCONTINUED
-37,38,OTC FX turnover,BIS,184,1,BIS.FX_TURNOVER_VALUE,56,2025.0,live,
-38,39,Particulate matter pollution,Social Progress Imperative,184,1,EN.ATM.PM25.MC.M3,200,2023.0,substitute,
-39,40,Patent applications,WDI,184,3,"DERIVED.PER_CAPITA.IP.PAT.RESD, IP.PAT.RESD",154,2024.0,live,
-40,41,People displaced by conflict and violence,WDI,184,1,UNHCR.DISPLACED_PCT_POP,206,2026.0,substitute,
-41,42,People using safely managed drinking water,World Bank,184,1,SH.H2O.SMDW.ZS,151,2024.0,live,
-42,43,Prevalence of undernourishment,World Bank,184,1,SN.ITK.DEFC.ZS,168,2024.0,live,
-43,44,Protecting investors value score,WB Doing Business,184,1,RL.EST,215,2025.0,proxy,
 44,45,Protest intensity index,GDELT,184,0,,0,NaN,gap,HEAVY
-45,46,Public sector corruption and theft,V-Dem,184,3,"VDEM.v2excrptps, VDEM.v2exthftps, VDEM.v2x_corr",176,2025.0,live,
 46,47,Rail lines opened and rail cargo,NBER CHAT,184,0,,0,NaN,dropped,DISCONTINUED
-47,48,Real GDP per worker,Penn World Table,184,1,PWT.RGDPO_PER_WORKER,184,2023.0,live,
-48,49,Real growth rate,World Bank,184,1,DERIVED.GDP_GROWTH_VOL10,210,2025.0,live,
-49,50,Renewable freshwater resources,WDI,184,1,ER.H2O.INTR.K3,183,2022.0,live,
-50,51,Rigorous and impartial government score,V-Dem,184,1,VDEM.v2clrspct,176,2025.0,live,
-51,52,Royalty and license fees,WIPO GII,184,2,"BX.GSR.ROYL.CD, DERIVED.ROYL_PAY_PCT_GDP",178,2025.0,live,
-52,53,Share of universities in top 500,Shanghai Ranking,184,2,"ARWU.TOP500_COUNT, DERIVED.PER_CAPITA.ARWU.TOP100_COUNT",250,2026.0,live,
-53,54,"Shipping tonnage by sail, steam, motor and total",NBER CHAT,184,1,UNCTAD.LSCI,187,2026.0,substitute,
-54,55,Starting a business score,WB Doing Business,184,1,GE.EST,213,2025.0,proxy,
 55,56,Suicide mortality rate,World Bank,184,0,,0,NaN,dropped,DISCONTINUED
 56,57,Tariff rate,World Bank,184,0,,0,NaN,skipped,OWNER_SKIP
-57,58,Top 1% and top 10% income shares,World Inequality Database,184,2,"WID.TOP10_INCOME, WID.TOP1_INCOME",215,2025.0,live,
-58,59,Top 1% and top 10% wealth shares,World Inequality Database,184,2,"WID.TOP10_WEALTH, WID.TOP1_WEALTH",215,2024.0,live,
-59,60,Total labor disputes,CLIO Infra,184,1,DERIVED.PER_CAPITA.ILO_STRIKES_COUNT,102,2024.0,live,
-60,61,Transparent laws with predictable enforcement,V-Dem,184,2,"VDEM.v2cltrnslw, VDEM.v2x_rule",176,2025.0,live,
 61,62,Universities founded,CLIO Infra,184,0,,0,NaN,gap,DISCONTINUED
-62,63,"Number of new businesses, people creating businesses",WIPO GII,184,2,"DERIVED.PER_CAPITA.IC_BUS_NREG, IC.BUS.NDNS.ZS",183,2024.0,substitute,
-63,64,Number of new major websites,WIPO GII,184,1,WIPO.NEW_MAJOR_WEBSITES,139,2025.0,live,
 64,WVS,World Values Survey items (8),World Values Survey,177,0,,0,NaN,gap,MANUAL_DOWNLOAD
 65,GEM,GEM fear of failure & entrepreneurship,GEM,179,0,,0,NaN,gap,MANUAL_DOWNLOAD
 66,GFCI,Financial Center Index,Z/Yen,132,0,,0,NaN,gap,NO_PUBLIC_ROUTE
 67,VACATION,Vacation days,ILO / National,181,0,,0,NaN,gap,NO_PUBLIC_ROUTE
-68,RETIRE,Effective retirement age,OECD,181,2,OECD.EFFECTIVE_RETIREMENT_AGE,51,2024.0,live,
-69,EPL,Employment protection / hiring-firing rigidity,OECD,181,2,OECD.EPL,71,2025.0,live,
 70,WAGE,Wages by education cohort,ILO / OECD,162,0,,0,NaN,dropped,NO_PUBLIC_ROUTE
 71,RATING,Sovereign credit rating,Rating agencies,133,0,,0,NaN,gap,PROPRIETARY
 72,DEBT_FOR,Foreign-held debt share,IMF / National,133,0,,0,NaN,gap,NO_PUBLIC_ROUTE
 73,VC,Venture capital funding,VentureSource,132,0,,0,NaN,gap,PROPRIETARY
 74,INFRA,Infrastructure quality index,WEF,132,0,,0,NaN,gap,PROPRIETARY
-75,BIS_FX,FX / debt-securities currency shares,BIS,133,3,"BIS.DEBT_SEC.OUTSTANDING, DERIVED.RES_DEBT_SHARE, DERIVED.RES_FX_SHARE",250,2025.0,live,
-76,WIPO_GII,WIPO GII overall score,WIPO,132,1,WIPO.GII_SCORE,139,2025.0,live,
-77,OECD_SAV,Household savings rate,OECD,158,1,NY.GNS.ICTR.ZS,178,2025.0,live,
 78,ILO_CB,Collective bargaining coverage,ILO,181,0,,0,NaN,dropped,DISCONTINUED
 79,ILO_MINW,Minimum wage relative to median wage,OECD,181,0,,0,NaN,dropped,LOW_COVERAGE
-80,COFER,Currency share of official reserves,IMF COFER,133,1,DERIVED.RES_COFER_SHARE,250,2026.0,live,
-81,WHR_AFF,Social support & positive affect surveys,World Happiness Report,136,1,WHR.LIFE_LADDER,165,2025.0,live,
 82,COVID,COVID outcomes (acts of nature),OWID,133,0,,0,NaN,dropped,DISCONTINUED
-83,EMDAT,Natural disaster mortality (EM-DAT 5y avg),EM-DAT / OWID,133,1,DERIVED.EMDAT_DISASTER_MORT_5Y_PC,203,2025.0,live,
 84,GFP,Global Firepower Index,Global Firepower,132,0,,0,NaN,gap,OWNER_SKIP
-85,W01,Life expectancy at birth,World Bank,136,1,SP.DYN.LE00.IN,216,2024.0,live,
-86,W02,Basic sanitation access,World Bank,136,1,SH.STA.BASS.ZS,214,2024.0,live,
-87,W03,Reported life satisfaction (1-10),World Happiness Report,136,1,WHR.LIFE_LADDER,165,2025.0,live,
-88,W04,"Change in dependency ratio, 10y fwd",World Bank,158,1,DERIVED.DEPENDENCY_RATIO_CHG_FWD10,216,2026.0,live,
-89,W05,Investment % (non-residential fixed),World Bank,158,1,NE.GDI.FTOT.ZS,180,2025.0,live,
-90,W06,Income volatility,World Bank,158,1,DERIVED.GDP_GROWTH_VOL10,210,2025.0,live,
-91,W07,Inflation volatility,World Bank,158,1,DERIVED.INFLATION_VOL10,188,2025.0,live,
-92,W08,Productivity of capital investments,World Bank,158,1,DERIVED.CAPITAL_PRODUCTIVITY,174,2025.0,live,
-93,W09,Growth in capital stock,Penn World Table,158,1,PWT.RKNA_GROWTH,139,2023.0,live,
-94,W10,Transparency index,Transparency International,171,1,"CC.EST, TI.CPI",215,2025.0,live,
-95,W11,WEF: diversion of public funds,V-Dem,171,1,VDEM.v2exthftps,176,2025.0,live,
-96,W12,WEF: irregular payments and bribes,V-Dem,171,1,VDEM.v2excrptps,176,2025.0,live,
-97,W13,WEF: favoritism in govt decisions,V-Dem,171,1,VDEM.v2clrspct,176,2025.0,live,
-98,W14,WEF: burden of govt regulation,World Bank WGI,173,2,"GE.EST, RQ.EST",213,2025.0,proxy,
-99,W15,WEF: legal framework efficiency,V-Dem,175,1,VDEM.v2cltrnslw,176,2025.0,live,
-100,W16,WEF: property rights,V-Dem,175,1,RL.EST,215,2025.0,proxy,
-101,W17,Researchers,WDI,179,1,SP.POP.SCIE.RD.P6,144,2024.0,live,
-102,W18,New trademark creation,WDI,179,1,DERIVED.PER_CAPITA.IP_TMK_RSCT,161,2024.0,live,
-103,W19,Transfer payments to households,WDI,181,2,GC.XPN.TRFT.ZS,152,2024.0,live,
-104,W20,Government outlays,WDI,181,1,GC.XPN.TOTL.GD.ZS,157,2024.0,live,
-105,W21,"Working-age population growth, 10y fwd",World Bank,148,1,DERIVED.WORKING_AGE_GROWTH_FWD10,216,2026.0,live,
 ```
 
 
 
-    === 1. Series health (df_cov + S-2) (254 rows) ===
+    S-2 Series health: 200/254 pass | 54 flagged (25 unassigned IC.BRE.* omitted) | 0 degenerate
+    === Series health exceptions (flagged or degenerate) (29 rows) ===
 
 
 
 ```csv
 ,gauge,indicator_code,source,n_eligible,n_countries,eligible_cov_%,weighted_cov_%,weighted_recent_%,latest_actual_year,rankable_recent,flagged,screen_reason,degenerate,has_projection
-29,acts_of_nature,DERIVED.EMDAT_DISASTER_MORT_5Y_PC,DERIVED,250,203,81.2,96.31,96.31,2025,True,False,,False,False
-153,acts_of_nature,NDGAIN.READINESS,ND-GAIN,250,192,76.8,91.54,91.54,2024,True,False,,False,False
-154,acts_of_nature,NDGAIN.VULNERABILITY,ND-GAIN,250,190,76.0,91.54,91.54,2024,True,False,,False,False
-162,economic_output,NY.GDP.MKTP.PP.KD,WB-WDI,250,199,79.6,97.45,97.45,2025,True,False,,False,False
-164,economic_output,NY.GDP.PCAP.PP.KD,WB-WDI,250,199,79.6,97.45,97.45,2025,True,False,,False,False
-137,economic_output,IMF.PPPGDP,IMF-WEO,250,195,78.0,95.32,95.32,2026,True,False,,False,True
-138,economic_output,IMF.PPPPC,IMF-WEO,250,195,78.0,95.32,95.32,2026,True,False,,False,True
-3,education,ARWU.TOP500_COUNT,ARWU,250,250,100.0,100.00,100.00,2026,True,False,,False,False
-37,education,DERIVED.PER_CAPITA.ARWU.TOP100_COUNT,DERIVED,250,217,86.8,99.36,99.36,2026,True,False,,False,False
-188,education,SE.PRM.ENRL,WB-WDI,250,205,82.0,97.54,97.51,2025,True,False,,False,False
-190,education,SE.SEC.ENRL,WB-WDI,250,204,81.6,97.54,97.45,2025,True,False,,False,False
-193,education,SE.XPD.TOTL.GD.ZS,WB-WDI,250,200,80.0,97.54,66.52,2025,True,False,,False,False
-192,education,SE.TER.ENRR,WB-WDI,250,195,78.0,97.49,95.75,2025,True,False,,False,False
-189,education,SE.SEC.CUAT.UP.ZS,WB-WDI,250,195,78.0,97.42,77.54,2025,True,False,,False,False
-7,financial_center,BIS.DEBT_SEC.OUTSTANDING,BIS,250,151,60.4,98.61,98.61,2025,True,False,,False,False
-22,financial_center,CM.MKT.TRAD.CD,WB-WDI,250,103,41.2,95.92,66.66,2025,True,False,,False,False
-20,financial_center,CM.MKT.LCAP.CD,WB-WDI,250,99,39.6,95.91,69.60,2025,True,False,,False,False
-21,financial_center,CM.MKT.LCAP.GD.ZS,WB-WDI,250,99,39.6,95.91,69.60,2025,True,False,,False,False
-23,financial_center,CM.MKT.TRNR,WB-WDI,250,98,39.2,95.91,66.66,2024,True,False,,False,False
-11,financial_center,BIS.LBS.CROSSBORDER_CLAIMS,BIS,250,48,19.2,95.43,95.42,2025,True,False,,False,False
-9,financial_center,BIS.FX_TURNOVER_VALUE,BIS,250,56,22.4,93.37,88.33,2025,True,False,,False,False
-57,future_growth,DERIVED.WORKING_AGE_GROWTH_FWD10,DERIVED,250,216,86.4,97.66,97.66,2026,True,False,,False,False
-64,geology,EIA.ENERGY.PRODUCTION_QBTU,EIA,250,218,87.2,99.27,99.27,2024,True,False,,False,False
-65,geology,EIA.ENERGY.SELF_SUFF,DERIVED,250,216,86.4,99.27,99.27,2024,True,False,,False,False
-0,geology,AG.LND.TOTL.K2,WB-WDI,250,215,86.0,97.66,97.66,2024,True,False,,False,False
-33,geology,DERIVED.NET_EXPORTS_AGRI_PCT_GDP,DERIVED,250,191,76.4,96.92,96.89,2025,True,False,,False,False
-34,geology,DERIVED.NET_EXPORTS_FOOD_PCT_GDP,DERIVED,250,192,76.8,96.92,96.89,2025,True,False,,False,False
-35,geology,DERIVED.NET_EXPORTS_FUEL_PCT_GDP,DERIVED,250,191,76.4,96.92,96.89,2025,True,False,,False,False
-36,geology,DERIVED.NET_EXPORTS_MMTL_PCT_GDP,DERIVED,250,191,76.4,96.92,96.89,2025,True,False,,False,False
-61,geology,EG.IMP.CONS.ZS,WB-WDI,250,145,58.0,92.91,92.91,2024,True,False,,False,False
-67,geology,ER.H2O.INTR.K3,WB-WDI,250,183,73.2,91.96,91.15,2022,True,False,,False,False
-1,geology,AG.PRD.CREL.MT,WB-WDI,250,181,72.4,90.54,90.54,2024,True,False,,False,False
-239,governance_rule_of_law,VDEM.v2x_corr,VDEM,250,176,70.4,94.63,94.63,2025,True,False,,False,False
-243,governance_rule_of_law,VDEM.v2x_rule,VDEM,250,176,70.4,94.63,94.63,2025,True,False,,False,False
-246,happiness_index,WHR.CANTRIL_LADDER,OWID,250,164,65.6,95.11,94.57,2025,True,False,,False,False
-247,happiness_index,WHR.LIFE_LADDER,WHR,250,165,66.0,95.11,94.57,2025,True,False,,False,False
-195,health_index,SH.H2O.BASW.ZS,WB-WDI,250,214,85.6,97.66,97.52,2024,True,False,,False,False
-197,health_index,SH.STA.BASS.ZS,WB-WDI,250,214,85.6,97.66,97.46,2024,True,False,,False,False
-208,health_index,SP.DYN.LE00.IN,WB-WDI,250,216,86.4,97.66,97.66,2024,True,False,,False,False
-229,health_index,VC.IHR.PSRC.P5,WB-WDI,250,194,77.6,97.62,83.22,2023,True,False,,False,False
-227,health_index,UNHCR.DISPLACED_PCT_POP,DERIVED,250,206,82.4,97.54,97.46,2026,True,False,,False,False
-66,health_index,EN.ATM.PM25.MC.M3,WB-WDI,250,200,80.0,94.44,94.44,2023,True,False,,False,False
-198,health_index,SH.STA.SMSS.ZS,WB-WDI,250,146,58.4,92.39,92.30,2024,True,False,,False,False
-194,health_index,SH.DYN.MORT,WB-WDI,250,196,78.4,91.58,91.58,2024,True,False,,False,False
-200,health_index,SH.UHC.SRVS.CV.XD,WHO-GHO,250,195,78.0,91.54,91.54,2023,True,False,,False,False
-206,health_index,SN.ITK.DEFC.ZS,WB-WDI,250,168,67.2,88.40,88.40,2024,True,False,,False,False
-207,health_index,SN.ITK.MSFI.ZS,WB-WDI,250,157,62.8,86.93,86.93,2024,True,False,,False,False
-196,health_index,SH.H2O.SMDW.ZS,WB-WDI,250,151,60.4,85.72,85.72,2024,True,False,,False,False
-16,indebtedness_gauge,BN.CAB.XOKA.GD.ZS,WB-WDI,250,197,78.8,96.92,96.89,2025,True,False,,False,False
-123,indebtedness_gauge,IMF.GGXCNL_NGDP,IMF-WEO,250,195,78.0,95.32,95.32,2026,True,False,,False,True
-136,indebtedness_gauge,IMF.PCPIPCH,IMF-WEO,250,195,78.0,95.32,95.32,2026,True,False,,False,True
-124,indebtedness_gauge,IMF.GGXWDG_NGDP,IMF-WEO,250,191,76.4,95.18,95.18,2026,True,False,,False,True
-121,indebtedness_gauge,IMF.BCA_NGDPD,IMF-WEO,250,194,77.6,94.82,94.82,2026,True,False,,False,True
-69,indebtedness_gauge,FP.CPI.TOTL.ZG,WB-WDI,250,193,77.2,94.62,93.10,2025,True,False,,False,False
-71,indebtedness_gauge,FS.AST.PRVT.GD.ZS,WB-WDI,250,186,74.4,93.11,83.06,2025,True,False,,False,False
-27,indebtedness_gauge,DERIVED.DEBT_GROWTH_MINUS_INCOME_GROWTH,DERIVED,250,180,72.0,92.98,92.89,2026,True,False,,False,False
-50,indebtedness_gauge,DERIVED.QEDS_EXT_DEBT_PCT_GDP,DERIVED,250,128,51.2,92.50,92.42,2025,True,False,,False,False
-12,indebtedness_gauge,BIS.TC.G.PCT_GDP,BIS,250,43,17.2,90.87,90.87,2026,True,False,,False,False
-13,indebtedness_gauge,BIS.TC.N.PCT_GDP,BIS,250,43,17.2,90.87,90.87,2026,True,False,,False,False
-14,indebtedness_gauge,BIS.TC.P.PCT_GDP,BIS,250,43,17.2,90.87,90.87,2026,True,False,,False,False
-51,indebtedness_gauge,DERIVED.REAL_POLICY_RATE,DERIVED,250,59,23.6,88.48,88.48,2026,True,False,,False,False
-75,indebtedness_gauge,GC.XPN.INTP.RV.ZS,WB-WDI,250,154,61.6,86.85,83.71,2024,True,False,,False,False
-125,indebtedness_gauge,IMF.GGXWDN_NGDP,IMF-WEO,250,90,36.0,84.97,84.97,2026,True,False,,False,True
-74,indebtedness_gauge,GC.NLD.TOTL.GD.ZS,WB-WDI,250,154,61.6,84.42,83.83,2024,True,False,,False,False
-76,indebtedness_gauge,GC.XPN.INTP.ZS,WB-WDI,250,152,60.8,84.33,83.64,2024,True,False,,False,False
-70,indebtedness_gauge,FR.INR.RINR,WB-WDI,250,147,58.8,68.39,21.34,2025,True,False,,False,False
 32,indebtedness_gauge,DERIVED.MFS_REAL_RATE,DERIVED,250,144,57.6,64.35,47.21,2026,True,True,LOW_COVERAGE,False,False
 73,indebtedness_gauge,GC.DOD.TOTL.GD.ZS,WB-WDI,250,87,34.8,50.79,48.26,2024,True,True,LOW_COVERAGE,False,False
 59,indebtedness_gauge,DT.DOD.DECT.GN.ZS,WB-WDI,250,122,48.8,8.16,8.16,2025,True,True,LOW_COVERAGE,False,False
 60,indebtedness_gauge,DT.TDS.DECT.EX.ZS,WB-WDI,250,121,48.4,8.16,8.15,2025,True,True,LOW_COVERAGE,False,False
-62,infrastructure_and_investment,EIA.ELECTRICITY.GENERATION.BKWH,EIA,250,215,86.0,99.27,99.27,2025,True,False,,False,False
-174,infrastructure_and_investment,OWID.ELECTRICITY_GEN_TWH,OWID,250,214,85.6,99.27,99.27,2025,True,False,,False,False
-226,infrastructure_and_investment,UNCTAD.LSCI,UNCTAD,206,185,89.8,97.94,97.94,2026,True,False,,False,False
-146,infrastructure_and_investment,IT.NET.USER.ZS,WB-WDI,250,210,84.0,97.66,93.70,2025,True,False,,False,False
-158,infrastructure_and_investment,NE.GDI.TOTL.CD,WB-WDI,250,185,74.0,95.88,95.87,2025,True,False,,False,False
-156,infrastructure_and_investment,NE.GDI.FTOT.CD,WB-WDI,250,180,72.0,95.83,95.51,2025,True,False,,False,False
-141,infrastructure_and_investment,IS.AIR.GOOD.MT.K1,WB-WDI,250,175,70.0,93.24,90.81,2023,True,False,,False,False
-142,infrastructure_and_investment,IS.AIR.PSGR,WB-WDI,250,177,70.8,93.24,90.73,2023,True,False,,False,False
-150,infrastructure_and_investment,LP.LPI.OVRL.XQ,WB-WDI,250,169,67.6,92.97,92.91,2022,True,False,,False,False
 145,infrastructure_and_investment,IS.SHP.GCNW.XQ,WB-WDI,250,169,67.6,90.09,0.00,2021,False,True,DISCONTINUED,False,False
-18,innovation_and_technology,BX.GSR.ROYL.CD,WB-WDI,250,170,68.0,96.70,96.67,2025,True,False,,False,False
-24,innovation_and_technology,DERIVED.ABS.RD_SPEND_USD,DERIVED,250,155,62.0,95.96,87.02,2024,True,False,,False,False
-139,innovation_and_technology,IP.PAT.RESD,WB-WDI,250,154,61.6,93.19,93.07,2024,True,False,,False,False
-252,innovation_and_technology,WIPO.GII_SCORE,WIPO-GII,250,139,55.6,92.93,92.93,2025,True,False,,False,False
-25,innovation_and_technology,DERIVED.ABS.RESEARCHERS,DERIVED,250,144,57.6,92.74,77.05,2024,True,False,,False,False
-47,internal_conflict,DERIVED.PER_CAPITA.UCDP_CONFLICT_DEATHS,DERIVED,250,250,100.0,100.00,100.00,2026,True,False,,False,False
-231,internal_conflict,VDEM.v2cademmob,VDEM,250,176,70.4,94.63,94.63,2025,True,False,,False,False
-232,internal_conflict,VDEM.v2cagenmob,VDEM,250,176,70.4,94.63,94.63,2025,True,False,,False,False
-238,internal_conflict,VDEM.v2x_clphy,VDEM,250,176,70.4,94.63,94.63,2025,True,False,,False,False
-40,internal_conflict,DERIVED.PER_CAPITA.ILO_STRIKES_COUNT,DERIVED,250,102,40.8,89.14,73.34,2024,True,False,,False,False
-41,internal_conflict,DERIVED.PER_CAPITA.ILO_STRIKES_DAYS,DERIVED,250,94,37.6,88.86,79.25,2024,True,False,,False,False
-68,military,FAS.NUCLEAR_STOCKPILE,OWID,250,250,100.0,100.00,100.00,2026,True,False,,False,False
-45,military,DERIVED.PER_CAPITA.MS.MIL.XPND.CD,DERIVED,250,166,66.4,91.38,91.05,2025,True,False,,False,False
-152,military,MS.MIL.XPND.CD,WB-WDI,250,166,66.4,91.38,91.05,2025,True,False,,False,False
-19,productivity_gauge,CC.EST,WB-WGI,250,215,86.0,99.70,99.70,2025,True,False,,False,False
-79,productivity_gauge,GE.EST,WB-WGI,250,213,85.2,99.70,99.70,2025,True,False,,False,False
-186,productivity_gauge,RL.EST,WB-WGI,250,215,86.0,99.70,99.70,2025,True,False,,False,False
-187,productivity_gauge,RQ.EST,WB-WGI,250,213,85.2,99.70,99.70,2025,True,False,,False,False
-184,productivity_gauge,PWT.RGDPO_PER_WORKER,PWT,250,184,73.6,98.65,98.65,2023,True,False,,False,False
-185,productivity_gauge,PWT.RKNA_GROWTH,PWT,250,139,55.6,98.31,98.31,2023,True,False,,False,False
-28,productivity_gauge,DERIVED.DEPENDENCY_RATIO_CHG_FWD10,DERIVED,250,216,86.4,97.66,97.66,2026,True,False,,False,False
-30,productivity_gauge,DERIVED.GDP_GROWTH_VOL10,DERIVED,250,210,84.0,97.62,97.61,2025,True,False,,False,False
-55,productivity_gauge,DERIVED.ROYL_PAY_PCT_GDP,DERIVED,250,178,71.2,96.80,96.78,2025,True,False,,False,False
-56,productivity_gauge,DERIVED.ROYL_REC_PCT_GDP,DERIVED,250,170,68.0,96.70,96.67,2025,True,False,,False,False
-72,productivity_gauge,GB.XPD.RSDV.GD.ZS,WB-WDI,250,155,62.0,95.96,87.02,2024,True,False,,False,False
-166,productivity_gauge,NY.GDS.TOTL.ZS,WB-WDI,250,187,74.8,95.91,95.91,2025,True,False,,False,False
-159,productivity_gauge,NE.GDI.TOTL.ZS,WB-WDI,250,185,74.0,95.88,95.87,2025,True,False,,False,False
-26,productivity_gauge,DERIVED.CAPITAL_PRODUCTIVITY,DERIVED,250,174,69.6,95.83,95.51,2025,True,False,,False,False
-157,productivity_gauge,NE.GDI.FTOT.ZS,WB-WDI,250,180,72.0,95.83,95.51,2025,True,False,,False,False
-191,productivity_gauge,SE.TER.CUAT.BA.ZS,WB-WDI,250,188,75.2,95.60,75.41,2024,True,False,,False,False
-167,productivity_gauge,NY.GNS.ICTR.ZS,WB-WDI,250,178,71.2,95.37,95.36,2025,True,False,,False,False
-126,productivity_gauge,IMF.GGX_NGDP,IMF-WEO,250,195,78.0,95.32,95.32,2026,True,False,,False,True
-135,productivity_gauge,IMF.NID_NGDP,IMF-WEO,250,172,68.8,95.27,95.26,2026,True,False,,False,True
-213,productivity_gauge,TI.CPI,OWID,250,181,72.4,95.19,94.69,2024,True,False,,False,False
-117,productivity_gauge,ILO.HOURS_WEEKLY_MALE,ILO,250,179,71.6,94.75,77.01,2025,True,False,,False,False
-118,productivity_gauge,ILO.HOURS_WEEKLY_TOTAL,ILO,250,181,72.4,94.75,77.01,2025,True,False,,False,False
-134,productivity_gauge,IMF.NGSD_NGDP,IMF-WEO,250,171,68.4,94.69,94.68,2026,True,False,,False,True
-233,productivity_gauge,VDEM.v2clrspct,VDEM,250,176,70.4,94.63,94.63,2025,True,False,,False,False
-234,productivity_gauge,VDEM.v2cltrnslw,VDEM,250,176,70.4,94.63,94.63,2025,True,False,,False,False
-235,productivity_gauge,VDEM.v2excrptps,VDEM,250,176,70.4,94.63,94.63,2025,True,False,,False,False
-236,productivity_gauge,VDEM.v2exthftps,VDEM,250,176,70.4,94.63,94.63,2025,True,False,,False,False
-240,productivity_gauge,VDEM.v2x_execorr,VDEM,250,176,70.4,94.63,94.63,2025,True,False,,False,False
-241,productivity_gauge,VDEM.v2x_jucon,VDEM,250,176,70.4,94.63,94.63,2025,True,False,,False,False
-242,productivity_gauge,VDEM.v2x_pubcorr,VDEM,250,176,70.4,94.63,94.63,2025,True,False,,False,False
-49,productivity_gauge,DERIVED.PWT_HOURS_WEEKLY,DERIVED,250,130,52.0,94.55,94.55,2023,True,False,,False,False
-204,productivity_gauge,SL.TLF.CACT.MA.ZS,WB-WDI,250,186,74.4,93.72,93.72,2025,True,False,,False,False
-203,productivity_gauge,SL.GDP.PCAP.EM.KD,WB-WDI,250,177,70.8,93.64,93.64,2025,True,False,,False,False
-42,productivity_gauge,DERIVED.PER_CAPITA.IP.PAT.RESD,DERIVED,250,154,61.6,93.19,93.07,2024,True,False,,False,False
-82,productivity_gauge,HDR.EYS,UNDP-HDR,250,195,78.0,93.08,93.08,2023,True,False,,False,False
-31,productivity_gauge,DERIVED.INFLATION_VOL10,DERIVED,250,188,75.2,93.03,93.00,2025,True,False,,False,False
 80,productivity_gauge,HD.HCI.EYRS,WB-HCI,250,174,69.6,93.03,0.00,2020,False,True,DISCONTINUED,False,False
 81,productivity_gauge,HD.HCI.HLOS,WB-HCI,250,174,69.6,93.03,0.00,2020,False,True,DISCONTINUED,False,False
 4,productivity_gauge,BAR.SCHL.25UP,WB-EDSTATS,250,144,57.6,93.01,0.00,2010,False,True,DISCONTINUED,False,False
-83,productivity_gauge,HDR.MYS,UNDP-HDR,250,193,77.2,93.00,93.00,2023,True,False,,False,False
-253,productivity_gauge,WIPO.NEW_MAJOR_WEBSITES,WIPO-GII,250,139,55.6,92.93,92.93,2025,True,False,,False,False
-48,productivity_gauge,DERIVED.PISA_MEAN,DERIVED,250,98,39.2,92.83,90.27,2025,True,False,,False,False
-211,productivity_gauge,SP.POP.SCIE.RD.P6,WB-WDI,250,144,57.6,92.74,77.05,2024,True,False,,False,False
-77,productivity_gauge,GC.XPN.TOTL.GD.ZS,WB-WDI,250,157,62.8,88.91,88.22,2024,True,False,,False,False
-169,productivity_gauge,OECD.EPL,OECD,250,71,28.4,87.59,79.87,2025,True,False,,False,False
-225,productivity_gauge,UIS.CR3,UNESCO-UIS,250,184,73.6,86.33,68.06,2026,True,False,,False,False
-168,productivity_gauge,OECD.EFFECTIVE_RETIREMENT_AGE,OECD,250,51,20.4,85.99,83.00,2024,True,False,,False,False
-78,productivity_gauge,GC.XPN.TRFT.ZS,WB-WDI,250,152,60.8,84.45,83.76,2024,True,False,,False,False
-39,productivity_gauge,DERIVED.PER_CAPITA.IC_BUS_NREG,DERIVED,250,183,73.2,82.17,81.22,2024,True,False,,False,False
-114,productivity_gauge,IC.BUS.NDNS.ZS,WB-WDI,250,183,73.2,82.17,81.22,2024,True,False,,False,False
-171,productivity_gauge,OECD.HOURS_WEEKLY,OECD,250,45,18.0,80.02,79.77,2025,True,False,,False,False
-43,productivity_gauge,DERIVED.PER_CAPITA.IP_TMK_RSCT,DERIVED,250,161,64.4,79.47,79.39,2024,True,False,,False,False
-170,productivity_gauge,OECD.HH_SAVINGS_RATE,OECD,250,35,14.0,76.38,76.36,2025,True,False,,False,False
 84,productivity_gauge,IC.BRE.BE.OS,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
 93,productivity_gauge,IC.BRE.DR.OS,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
 106,productivity_gauge,IC.BRE.P1.RF,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
 107,productivity_gauge,IC.BRE.P2.PS,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
 108,productivity_gauge,IC.BRE.P3.OE,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-52,reserve_currency,DERIVED.RES_COFER_SHARE,DERIVED,250,250,100.0,100.00,100.00,2026,True,False,,False,False
-53,reserve_currency,DERIVED.RES_DEBT_SHARE,DERIVED,250,250,100.0,100.00,100.00,2025,True,False,,False,False
-54,reserve_currency,DERIVED.RES_FX_SHARE,DERIVED,250,250,100.0,100.00,100.00,2025,True,False,,False,False
-128,resource_allocation_efficiency,IMF.LUR,IMF-WEO,250,116,46.4,94.86,94.83,2026,True,False,,False,True
-205,resource_allocation_efficiency,SL.UEM.TOTL.ZS,WB-WDI,250,186,74.4,93.72,93.72,2025,True,False,,False,False
-173,resource_allocation_efficiency,OECD.UNEMP_LONGTERM_SHARE,OECD,250,47,18.8,80.48,80.48,2025,True,False,,False,False
-46,trade,DERIVED.PER_CAPITA.NE.EXP.GNFS.CD,DERIVED,250,193,77.2,97.48,95.98,2025,True,False,,False,False
-155,trade,NE.EXP.GNFS.CD,WB-WDI,250,193,77.2,97.48,95.98,2025,True,False,,False,False
-223,trade,TX.VAL.MRCH.CD.WT,WB-WDI,250,207,82.8,96.99,96.99,2025,True,False,,False,False
-17,trade,BX.GSR.GNFS.CD,WB-WDI,250,197,78.8,96.92,96.89,2025,True,False,,False,False
-38,trade,DERIVED.PER_CAPITA.BX.GSR.GNFS.CD,DERIVED,250,197,78.8,96.92,96.89,2025,True,False,,False,False
-2,unassigned,ARWU.TOP100_COUNT,ARWU,250,250,100.0,100.00,100.00,2026,True,False,,False,False
-224,unassigned,UCDP.INTERNAL_CONFLICT_DEATHS,OWID,250,250,100.0,100.00,100.00,2025,True,False,,False,False
-63,unassigned,EIA.ENERGY.CONSUMPTION_QBTU,EIA,250,218,87.2,99.27,99.27,2024,True,False,,False,False
-58,unassigned,DERIVED.WORKING_AGE_GROWTH_YOY,DERIVED,250,216,86.4,97.66,97.66,2026,True,False,,False,True
-181,unassigned,PROJ.SP.POP.1564.TO,WB-PROJ,250,216,86.4,97.66,97.66,2036,True,False,,False,True
-182,unassigned,PROJ.SP.POP.DPND,WB-PROJ,250,216,86.4,97.66,97.66,2036,True,False,,False,True
-209,unassigned,SP.POP.1564.TO,WB-WDI,250,216,86.4,97.66,97.66,2025,True,False,,False,False
-210,unassigned,SP.POP.DPND,WB-WDI,250,216,86.4,97.66,97.66,2025,True,False,,False,False
-212,unassigned,SP.POP.TOTL,WB-WDI,250,216,86.4,97.66,97.66,2025,True,False,,False,False
-160,unassigned,NY.GDP.MKTP.CD,WB-WDI,250,213,85.2,97.62,97.62,2025,True,False,,False,False
-161,unassigned,NY.GDP.MKTP.KD.ZG,WB-WDI,250,213,85.2,97.62,97.61,2025,True,False,,False,False
-163,unassigned,NY.GDP.PCAP.CD,WB-WDI,250,213,85.2,97.62,97.62,2025,True,False,,False,False
 165,unassigned,NY.GDP.TOTL.RT.ZS,WB-WDI,250,213,85.2,97.62,0.00,2021,False,True,DISCONTINUED,False,False
-228,unassigned,UNHCR.DISPLACED_TOTAL,UNHCR,250,214,85.6,97.54,97.46,2026,True,False,,False,False
-218,unassigned,TM.VAL.MRCH.CD.WT,WB-WDI,250,207,82.8,96.99,96.99,2025,True,False,,False,False
-214,unassigned,TM.VAL.AGRI.ZS.UN,WB-WDI,250,194,77.6,96.92,96.90,2025,True,False,,False,False
-215,unassigned,TM.VAL.FOOD.ZS.UN,WB-WDI,250,194,77.6,96.92,96.90,2025,True,False,,False,False
-216,unassigned,TM.VAL.FUEL.ZS.UN,WB-WDI,250,194,77.6,96.92,96.90,2025,True,False,,False,False
-217,unassigned,TM.VAL.MMTL.ZS.UN,WB-WDI,250,194,77.6,96.92,96.90,2025,True,False,,False,False
-219,unassigned,TX.VAL.AGRI.ZS.UN,WB-WDI,250,193,77.2,96.92,96.90,2025,True,False,,False,False
-220,unassigned,TX.VAL.FOOD.ZS.UN,WB-WDI,250,194,77.6,96.92,96.90,2025,True,False,,False,False
-221,unassigned,TX.VAL.FUEL.ZS.UN,WB-WDI,250,193,77.2,96.92,96.90,2025,True,False,,False,False
-222,unassigned,TX.VAL.MMTL.ZS.UN,WB-WDI,250,193,77.2,96.92,96.90,2025,True,False,,False,False
-15,unassigned,BM.GSR.ROYL.CD,WB-WDI,250,178,71.2,96.80,96.78,2025,True,False,,False,False
-175,unassigned,OWID.EMDAT_DISASTER_DEATHS,OWID-EMDAT,250,216,86.4,96.31,96.31,2025,True,False,,False,False
-127,unassigned,IMF.LP,IMF-WEO,250,195,78.0,95.32,95.32,2026,True,False,,False,True
-132,unassigned,IMF.NGDPD,IMF-WEO,250,195,78.0,95.32,95.32,2026,True,False,,False,True
-133,unassigned,IMF.NGDPDPC,IMF-WEO,250,195,78.0,95.32,95.32,2026,True,False,,False,True
-183,unassigned,PWT.AVH,PWT,250,130,52.0,94.55,94.55,2023,True,False,,False,False
-245,unassigned,WB.QEDS.EXT_DEBT_USD,WB-QEDS-SDDS,250,128,51.2,92.50,92.42,2026,True,False,,False,False
 199,unassigned,SH.STA.SUIC.P5,WB-WDI,250,185,74.0,91.96,0.00,2021,False,True,DISCONTINUED,False,False
 44,unassigned,DERIVED.PER_CAPITA.MS.MIL.TOTL.P1,DERIVED,250,172,68.8,91.46,0.00,2020,False,True,DISCONTINUED,False,False
 151,unassigned,MS.MIL.TOTL.P1,WB-WDI,250,172,68.8,91.46,0.00,2020,False,True,DISCONTINUED,False,False
 147,unassigned,LO.PISA.MAT,WB-EDSTATS,250,84,33.6,91.11,0.00,2018,False,True,DISCONTINUED,False,False
 148,unassigned,LO.PISA.REA,WB-EDSTATS,250,84,33.6,91.11,0.00,2018,False,True,DISCONTINUED,False,False
 149,unassigned,LO.PISA.SCI,WB-EDSTATS,250,84,33.6,91.11,0.00,2018,False,True,DISCONTINUED,False,False
-178,unassigned,PISA.MAT,OWID-PISA,250,95,38.0,90.27,90.27,2025,True,False,,False,False
-179,unassigned,PISA.REA,OWID-PISA,250,95,38.0,90.27,90.27,2025,True,False,,False,False
-180,unassigned,PISA.SCI,OWID-PISA,250,95,38.0,90.27,90.27,2025,True,False,,False,False
 116,unassigned,ILO.COLLECTIVE_BARGAINING_COVERAGE,ILO,250,99,39.6,89.31,0.00,2020,False,True,DISCONTINUED,False,False
-119,unassigned,ILO.STRIKES_COUNT,ILO,250,103,41.2,89.14,73.34,2024,True,False,,False,False
-120,unassigned,ILO.STRIKES_DAYS_NOT_WORKED,ILO,250,95,38.0,88.86,79.25,2024,True,False,,False,False
-5,unassigned,BIS.CBPOL.POLICY_RATE_AVG,BIS,250,59,23.6,88.48,88.48,2026,True,False,,False,False
-6,unassigned,BIS.CBPOL.POLICY_RATE_END,BIS,250,59,23.6,88.48,88.48,2026,True,False,,False,False
 143,unassigned,IS.RRS.GOOD.MT.K6,WB-WDI,250,110,44.0,87.82,0.00,2021,False,True,DISCONTINUED,False,False
 144,unassigned,IS.RRS.TOTL.KM,WB-WDI,250,112,44.8,84.47,0.00,2021,False,True,DISCONTINUED,False,False
-115,unassigned,IC.BUS.NREG,WB-WDI,250,183,73.2,82.17,81.22,2024,True,False,,False,False
-140,unassigned,IP.TMK.RSCT,WB-WDI,250,161,64.4,79.47,79.39,2024,True,False,,False,False
-10,unassigned,BIS.INTL_DEBT_CCY_SHARE,BIS,250,39,15.6,77.28,77.28,2025,True,False,,False,False
 172,unassigned,OECD.MIN_WAGE_RATIO,OECD,250,33,13.2,67.07,67.07,2025,True,True,LOW_COVERAGE,False,False
 8,unassigned,BIS.FX_TURNOVER_SHARE,BIS,250,36,14.4,62.77,62.77,2025,True,True,LOW_COVERAGE,False,False
 129,unassigned,IMF.MFS_IR_LENDING_RATE,IMF-MFS_IR,250,133,53.2,53.61,17.67,2026,True,True,LOW_COVERAGE,False,False
-85,unassigned,IC.BRE.BE.P1,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-86,unassigned,IC.BRE.BE.P2,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-87,unassigned,IC.BRE.BE.P3,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-88,unassigned,IC.BRE.BI.OS,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-89,unassigned,IC.BRE.BI.P3,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-90,unassigned,IC.BRE.BL.OS,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-91,unassigned,IC.BRE.BL.P2,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-92,unassigned,IC.BRE.BL.P3,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-94,unassigned,IC.BRE.DR.P1,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-95,unassigned,IC.BRE.DR.P2,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-96,unassigned,IC.BRE.DR.P3,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-97,unassigned,IC.BRE.FS.OS,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-98,unassigned,IC.BRE.FS.P3,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-99,unassigned,IC.BRE.IT.OS,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-100,unassigned,IC.BRE.IT.P2,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-101,unassigned,IC.BRE.LB.OS,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-102,unassigned,IC.BRE.LB.P2,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-103,unassigned,IC.BRE.LB.P3,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-104,unassigned,IC.BRE.MC.OS,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-105,unassigned,IC.BRE.MC.P2,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-109,unassigned,IC.BRE.TX.OS,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-110,unassigned,IC.BRE.TX.P2,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-111,unassigned,IC.BRE.TX.P3,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-112,unassigned,IC.BRE.US.OS,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-113,unassigned,IC.BRE.US.P3,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
 130,unassigned,IMF.MFS_IR_MONEY_MARKET_RATE,IMF-MFS_IR,250,89,35.6,52.28,10.73,2026,True,True,LOW_COVERAGE,False,False
 131,unassigned,IMF.MFS_IR_POLICY_RATE,IMF-MFS_IR,250,82,32.8,46.69,43.77,2026,True,True,LOW_COVERAGE,False,False
 122,unassigned,IMF.COFER_SHARE,IMF-COFER,250,7,2.8,42.98,42.98,2026,False,True,LOW_COVERAGE,False,False
-248,wealth_values_gap,WID.TOP10_INCOME,WID,250,215,86.0,99.89,99.89,2025,True,False,,False,False
-249,wealth_values_gap,WID.TOP10_WEALTH,WID,250,215,86.0,99.89,99.89,2024,True,False,,False,False
-250,wealth_values_gap,WID.TOP1_INCOME,WID,250,215,86.0,99.89,99.89,2025,True,False,,False,False
-251,wealth_values_gap,WID.TOP1_WEALTH,WID,250,215,86.0,99.89,99.89,2024,True,False,,False,False
-230,wealth_values_gap,VDEM.v2cacamps,VDEM,250,176,70.4,94.63,94.63,2025,True,False,,False,False
-237,wealth_values_gap,VDEM.v2smpolsoc,VDEM,250,176,70.4,94.63,94.63,2025,True,False,,False,False
-244,wealth_values_gap,VDEM.v2xeg_eqdr,VDEM,250,176,70.4,94.63,94.63,2025,True,False,,False,False
-176,wealth_values_gap,PIP.DECILE10,WB-PIP,250,169,67.6,89.37,63.00,2025,True,False,,False,False
-177,wealth_values_gap,PIP.GINI,WB-PIP,250,169,67.6,89.37,63.00,2025,True,False,,False,False
-201,wealth_values_gap,SI.DST.10TH.10,WB-WDI,250,168,67.2,87.68,63.00,2025,True,False,,False,False
-202,wealth_values_gap,SI.POV.GINI,WB-WDI,250,168,67.2,87.68,63.00,2025,True,False,,False,False
 ```
 
 
 
-    2. Registry status counts: {'wired': 133, 'derived_input': 44, 'stand_in': 41, 'carried': 3}
-    === 3. Dead candidates (in live tree, 0 rows) (0 rows) ===
+    OK: 0 dead candidates in live tree.
+    === Unified tree specification & per-year S-3 resolution (134 rows) ===
 
 
 
 ```csv
-,leaf,component,alt_index,code,tier,countries,weighted_cov_%,dead
+,gauge,leaf_path,component,kind,basis,page,cites,effective_weight,effective_provenance,alts,nominal_weight,n_years_live,live_span,codes_used,resolved_code,resolved_tier,latest_year_state,state,reason,rejected
+0,health_index,health_index,life_expectancy,,appendix,136,[W01],0.300000,appendix,"SP.DYN.LE00.IN[exa,+1]",0.300000,27,2000..2026,SP.DYN.LE00.IN,SP.DYN.LE00.IN,exact,live,live,,
+1,health_index,health_index,food_insecurity,,appendix,136,[43],0.150000,appendix,"SN.ITK.DEFC.ZS[exa,-1] > SN.ITK.MSFI.ZS[pro,-1]",0.150000,26,2001..2026,SN.ITK.DEFC.ZS,SN.ITK.DEFC.ZS,exact,live,live,,
+2,health_index,health_index,essential_health_services,,appendix,136,[1],0.150000,appendix,"SH.UHC.SRVS.CV.XD[sub,+1]",0.150000,27,2000..2026,SH.UHC.SRVS.CV.XD,SH.UHC.SRVS.CV.XD,substitute_source,live,live,,
+3,health_index,health_index,child_mortality,,appendix,136,[8],0.100000,appendix,"SH.DYN.MORT[sub,-1]",0.100000,27,2000..2026,SH.DYN.MORT,SH.DYN.MORT,substitute_source,live,live,,
+4,health_index,health_index,homicide,,appendix,136,[27],0.075000,appendix,"VC.IHR.PSRC.P5[sub,-1]",0.075000,27,2000..2026,VC.IHR.PSRC.P5,VC.IHR.PSRC.P5,substitute_source,live,live,,
+5,health_index,health_index,displaced_population,,appendix,136,[41],0.075000,appendix,"UNHCR.DISPLACED_PCT_POP[sub,-1]",0.075000,27,2000..2026,UNHCR.DISPLACED_PCT_POP,UNHCR.DISPLACED_PCT_POP,substitute_source,live,live,,
+6,health_index,health_index,air_pollution,,appendix,136,[39],0.050000,appendix,"EN.ATM.PM25.MC.M3[sub,-1]",0.050000,27,2000..2026,EN.ATM.PM25.MC.M3,EN.ATM.PM25.MC.M3,substitute_source,live,live,,
+7,health_index,health_index,safely_managed_drinking_water,,appendix,136,[42],0.050000,appendix,"SH.H2O.SMDW.ZS[exa,+1] > SH.H2O.BASW.ZS[pro,+1]",0.050000,27,2000..2026,SH.H2O.SMDW.ZS,SH.H2O.SMDW.ZS,exact,live,live,,
+8,health_index,health_index,basic_sanitation,,appendix,136,[W02],0.050000,appendix,"SH.STA.BASS.ZS[exa,+1] > SH.STA.SMSS.ZS[pro,+1]",0.050000,27,2000..2026,SH.STA.BASS.ZS,SH.STA.BASS.ZS,exact,live,live,,
+9,happiness_index,happiness_index,life_satisfaction,,appendix,136,"[WHR_AFF, W03]",1.000000,appendix,"WHR.LIFE_LADDER[exa,+1] > WHR.CANTRIL_LADDER[sub,+1]",1.000000,16,2011..2026,WHR.LIFE_LADDER,WHR.LIFE_LADDER,exact,live,live,,
+10,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,quality,,appendix_concept,162,[29],0.087500,heuristic,"DERIVED.PISA_MEAN[exa,+1] > HD.HCI.HLOS[pro,+1] > UIS.CR3[pro,+1]",0.500000,27,2000..2026,DERIVED.PISA_MEAN,DERIVED.PISA_MEAN,exact,live,live,,
+11,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,attainment,,appendix,162,[16],0.087500,heuristic,"BAR.SCHL.25UP[exa,+1] > HDR.MYS[sub,+1] > HDR.EYS[pro,+1] > HD.HCI.EYRS[pro,+1] > SE.TER.CUAT.BA.ZS[pro,+1]",0.500000,27,2000..2026,HDR.MYS,HDR.MYS,substitute_source,live,live,,BAR.SCHL.25UP:DISCONTINUED
+12,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/labor_productivity_cost_adj,output_per_worker,,appendix,165,[48],0.175000,heuristic,"PWT.RGDPO_PER_WORKER[exa,+1] > SL.GDP.PCAP.EM.KD[sub,+1]",1.000000,27,2000..2026,PWT.RGDPO_PER_WORKER,PWT.RGDPO_PER_WORKER,exact,live,live,,
+13,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/working_hard,avg_hours,,appendix,158,[28],0.116667,appendix,"ILO.HOURS_WEEKLY_MALE[exa,+1] > ILO.HOURS_WEEKLY_TOTAL[sub,+1] > DERIVED.PWT_HOURS_WEEKLY[pro,+1] > OECD.HOURS_WEEKLY[pro,+1]",0.666667,27,2000..2026,ILO.HOURS_WEEKLY_MALE,ILO.HOURS_WEEKLY_MALE,exact,live,live,,
+14,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/working_hard,dependency_ratio_10y_fwd_change,,appendix,158,[W04],0.058333,appendix,"DERIVED.DEPENDENCY_RATIO_CHG_FWD10[exa,-1]",0.333333,27,2000..2026,DERIVED.DEPENDENCY_RATIO_CHG_FWD10,DERIVED.DEPENDENCY_RATIO_CHG_FWD10,exact,live,live,,
+15,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,investment_pct_gdp,,appendix,158,[W05],0.030824,appendix,"NE.GDI.FTOT.ZS[exa,+1] > IMF.NID_NGDP[pro,+1] > NE.GDI.TOTL.ZS[pro,+1]",0.176136,27,2000..2026,NE.GDI.FTOT.ZS,NE.GDI.FTOT.ZS,exact,live,live,,
+16,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,household_savings_rate,,appendix,158,[OECD_SAV],0.030824,appendix,"NY.GNS.ICTR.ZS[exa,+1] > IMF.NGSD_NGDP[sub,+1] > NY.GDS.TOTL.ZS[pro,+1] > OECD.HH_SAVINGS_RATE[pro,+1]",0.176136,27,2000..2026,NY.GNS.ICTR.ZS,NY.GNS.ICTR.ZS,exact,live,live,,
+17,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,capital_productivity,,appendix,158,[W08],0.030824,appendix,"DERIVED.CAPITAL_PRODUCTIVITY[exa,+1]",0.176136,20,2007..2026,DERIVED.CAPITAL_PRODUCTIVITY,DERIVED.CAPITAL_PRODUCTIVITY,exact,live,live,,
+18,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,capital_stock_growth,,appendix,158,[W09],0.030824,appendix,"PWT.RKNA_GROWTH[exa,+1]",0.176136,26,2001..2026,PWT.RKNA_GROWTH,PWT.RKNA_GROWTH,exact,live,live,,
+19,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,income_volatility,,appendix,158,"[49, W06]",0.025852,appendix,"DERIVED.GDP_GROWTH_VOL10[exa,-1]",0.147727,20,2007..2026,DERIVED.GDP_GROWTH_VOL10,DERIVED.GDP_GROWTH_VOL10,exact,live,live,,
+20,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,inflation_volatility,,appendix,158,[W07],0.025852,appendix,"DERIVED.INFLATION_VOL10[exa,-1]",0.147727,20,2007..2026,DERIVED.INFLATION_VOL10,DERIVED.INFLATION_VOL10,exact,live,live,,
+21,productivity_gauge,productivity_gauge/culture/corruption,transparency_index,,appendix,171,[W10],0.030000,appendix,"TI.CPI[exa,+1] > CC.EST[pro,+1]",0.500000,27,2000..2026,"CC.EST, TI.CPI",TI.CPI,exact,live,live,,
+22,productivity_gauge,productivity_gauge/culture/corruption,surveys_diversion_funds,,appendix_concept,171,"[46, W11]",0.010000,heuristic,"VDEM.v2exthftps[exa,+1] > VDEM.v2x_pubcorr[pro,-1]",0.166667,27,2000..2026,VDEM.v2exthftps,VDEM.v2exthftps,exact,live,live,,
+23,productivity_gauge,productivity_gauge/culture/corruption,surveys_irregular_payments,,appendix_concept,171,"[46, W12]",0.010000,heuristic,"VDEM.v2excrptps[exa,+1] > VDEM.v2x_execorr[pro,-1]",0.166667,27,2000..2026,VDEM.v2excrptps,VDEM.v2excrptps,exact,live,live,,
+24,productivity_gauge,productivity_gauge/culture/corruption,surveys_favoritism,,appendix_concept,171,"[51, W13]",0.010000,heuristic,"VDEM.v2clrspct[exa,+1] > GE.EST[pro,+1]",0.166667,27,2000..2026,VDEM.v2clrspct,VDEM.v2clrspct,exact,live,live,,
+25,productivity_gauge,productivity_gauge/culture/bureaucracy,regulation_burden,,appendix_concept,173,[W14],0.030000,heuristic,"IC.BRE.P1.RF[exa,+1] > IC.BRE.BE.OS[exa,+1] > RQ.EST[pro,+1]",0.500000,27,2000..2026,RQ.EST,RQ.EST,proxy_concept,live,live,,IC.BRE.P1.RF:LOW_COVERAGE; IC.BRE.BE.OS:LOW_COVERAGE
+26,productivity_gauge,productivity_gauge/culture/bureaucracy,govt_effectiveness,,appendix_concept,173,"[12, 55, W14]",0.030000,heuristic,"IC.BRE.P3.OE[exa,+1] > IC.BRE.P2.PS[exa,+1] > GE.EST[pro,+1]",0.500000,27,2000..2026,GE.EST,GE.EST,proxy_concept,live,live,,IC.BRE.P3.OE:LOW_COVERAGE; IC.BRE.P2.PS:LOW_COVERAGE
+27,productivity_gauge,productivity_gauge/culture/rule_of_law,legal_frameworks_efficiency,,appendix,175,"[61, W15]",0.030000,appendix,"VDEM.v2cltrnslw[exa,+1] > VDEM.v2x_jucon[pro,+1]",0.500000,27,2000..2026,VDEM.v2cltrnslw,VDEM.v2cltrnslw,exact,live,live,,
+28,productivity_gauge,productivity_gauge/culture/rule_of_law,rule_of_law_wgi,,appendix_concept,175,"[19, 44, W16]",0.030000,heuristic,"IC.BRE.DR.OS[exa,+1] > IC.BRE.P1.RF[exa,+1] > RL.EST[pro,+1]",0.500000,27,2000..2026,RL.EST,RL.EST,proxy_concept,live,live,,IC.BRE.DR.OS:LOW_COVERAGE; IC.BRE.P1.RF:LOW_COVERAGE
+29,productivity_gauge,productivity_gauge/culture/innovation,inputs_rd_spend,,appendix,179,[24],0.015000,appendix,"GB.XPD.RSDV.GD.ZS[sub,+1]",0.250000,27,2000..2026,GB.XPD.RSDV.GD.ZS,GB.XPD.RSDV.GD.ZS,substitute_source,live,live,,
+30,productivity_gauge,productivity_gauge/culture/innovation,inputs_researchers,,appendix,179,[W17],0.015000,appendix,"SP.POP.SCIE.RD.P6[exa,+1]",0.250000,27,2000..2026,SP.POP.SCIE.RD.P6,SP.POP.SCIE.RD.P6,exact,live,live,,
+31,productivity_gauge,productivity_gauge/culture/innovation,outputs_patents,,appendix,179,"[36, 40]",0.007500,appendix,"DERIVED.PER_CAPITA.IP.PAT.RESD[exa,+1]",0.125000,27,2000..2026,DERIVED.PER_CAPITA.IP.PAT.RESD,DERIVED.PER_CAPITA.IP.PAT.RESD,exact,live,live,,
+32,productivity_gauge,productivity_gauge/culture/innovation,outputs_royalties,,appendix,179,[52],0.007500,appendix,"DERIVED.ROYL_PAY_PCT_GDP[exa,+1] > DERIVED.ROYL_REC_PCT_GDP[pro,+1]",0.125000,27,2000..2026,DERIVED.ROYL_PAY_PCT_GDP,DERIVED.ROYL_PAY_PCT_GDP,exact,live,live,,
+33,productivity_gauge,productivity_gauge/culture/innovation,outputs_new_businesses,,appendix,179,[63],0.003750,appendix,"DERIVED.PER_CAPITA.IC_BUS_NREG[sub,+1]",0.062500,21,2006..2026,DERIVED.PER_CAPITA.IC_BUS_NREG,DERIVED.PER_CAPITA.IC_BUS_NREG,substitute_source,live,live,,
+34,productivity_gauge,productivity_gauge/culture/innovation,outputs_pct_creating_businesses,,appendix,179,[63],0.003750,appendix,"IC.BUS.NDNS.ZS[pro,+1]",0.062500,21,2006..2026,IC.BUS.NDNS.ZS,IC.BUS.NDNS.ZS,proxy_concept,live,live,,
+35,productivity_gauge,productivity_gauge/culture/innovation,outputs_trademarks,,appendix,179,[W18],0.003750,appendix,"DERIVED.PER_CAPITA.IP_TMK_RSCT[exa,+1]",0.062500,23,2004..2026,DERIVED.PER_CAPITA.IP_TMK_RSCT,DERIVED.PER_CAPITA.IP_TMK_RSCT,exact,live,live,,
+36,productivity_gauge,productivity_gauge/culture/innovation,outputs_major_websites,,appendix,179,[64],0.003750,appendix,"WIPO.NEW_MAJOR_WEBSITES[exa,+1]",0.062500,3,2024..2026,WIPO.NEW_MAJOR_WEBSITES,WIPO.NEW_MAJOR_WEBSITES,exact,live,live,,
+37,productivity_gauge,productivity_gauge/culture/self_sufficiency,hard_work_hours,,appendix,181,[28],0.020000,appendix,"ILO.HOURS_WEEKLY_MALE[exa,+1] > ILO.HOURS_WEEKLY_TOTAL[sub,+1] > DERIVED.PWT_HOURS_WEEKLY[pro,+1] > OECD.HOURS_WEEKLY[pro,+1]",0.333333,27,2000..2026,ILO.HOURS_WEEKLY_MALE,ILO.HOURS_WEEKLY_MALE,exact,live,live,,
+38,productivity_gauge,productivity_gauge/culture/self_sufficiency,hard_work_lfpr,,appendix,181,[33],0.006667,appendix,"SL.TLF.CACT.MA.ZS[exa,+1]",0.111111,27,2000..2026,SL.TLF.CACT.MA.ZS,SL.TLF.CACT.MA.ZS,exact,live,live,,
+39,productivity_gauge,productivity_gauge/culture/self_sufficiency,gov_support_transfers,,appendix,181,[W19],0.010000,appendix,"GC.XPN.TRFT.ZS[exa,-1]",0.166667,27,2000..2026,GC.XPN.TRFT.ZS,GC.XPN.TRFT.ZS,exact,live,live,,
+40,productivity_gauge,productivity_gauge/culture/self_sufficiency,gov_support_outlays,,appendix,181,[W20],0.010000,appendix,"GC.XPN.TOTL.GD.ZS[exa,-1] > IMF.GGX_NGDP[sub,-1]",0.166667,27,2000..2026,GC.XPN.TOTL.GD.ZS,GC.XPN.TOTL.GD.ZS,exact,live,live,,
+41,productivity_gauge,productivity_gauge/culture/self_sufficiency,rigidity_hiring_firing,,appendix,181,[EPL],0.006667,appendix,"OECD.EPL[exa,-1]",0.111111,19,2008..2026,OECD.EPL,OECD.EPL,exact,live,live,,
+42,productivity_gauge,productivity_gauge/culture/self_sufficiency,hard_work_retire_age,,appendix,181,[RETIRE],0.006667,appendix,"OECD.EFFECTIVE_RETIREMENT_AGE[exa,+1]",0.111111,27,2000..2026,OECD.EFFECTIVE_RETIREMENT_AGE,OECD.EFFECTIVE_RETIREMENT_AGE,exact,live,live,,
+43,indebtedness_gauge,indebtedness_gauge/debt_levels_and_flow,gov_debt_gdp,,appendix_concept,133,[],0.093750,heuristic,"BIS.TC.G.PCT_GDP[exa,-1] > IMF.GGXWDG_NGDP[sub,-1] > GC.DOD.TOTL.GD.ZS[sub,-1]",0.125000,27,2000..2026,BIS.TC.G.PCT_GDP,BIS.TC.G.PCT_GDP,exact,live,live,,
+44,indebtedness_gauge,indebtedness_gauge/debt_levels_and_flow,private_debt_gdp,,appendix_concept,133,[],0.093750,heuristic,"BIS.TC.P.PCT_GDP[exa,-1] > BIS.TC.N.PCT_GDP[pro,-1] > FS.AST.PRVT.GD.ZS[pro,-1]",0.125000,27,2000..2026,BIS.TC.P.PCT_GDP,BIS.TC.P.PCT_GDP,exact,live,live,,
+45,indebtedness_gauge,indebtedness_gauge/debt_levels_and_flow,debt_growth_minus_income,,appendix_concept,133,[],0.093750,heuristic,"DERIVED.DEBT_GROWTH_MINUS_INCOME_GROWTH[exa,-1]",0.125000,22,2005..2026,DERIVED.DEBT_GROWTH_MINUS_INCOME_GROWTH,DERIVED.DEBT_GROWTH_MINUS_INCOME_GROWTH,exact,live,live,,
+46,indebtedness_gauge,indebtedness_gauge/debt_levels_and_flow,budget_balance,,appendix_concept,133,[],0.093750,heuristic,"IMF.GGXCNL_NGDP[exa,+1] > GC.NLD.TOTL.GD.ZS[sub,+1]",0.125000,27,2000..2026,IMF.GGXCNL_NGDP,IMF.GGXCNL_NGDP,exact,live,live,,
+47,indebtedness_gauge,indebtedness_gauge/debt_levels_and_flow,current_account,,appendix_concept,133,[],0.093750,heuristic,"IMF.BCA_NGDPD[exa,+1] > BN.CAB.XOKA.GD.ZS[sub,+1]",0.125000,27,2000..2026,IMF.BCA_NGDPD,IMF.BCA_NGDPD,exact,live,live,,
+48,indebtedness_gauge,indebtedness_gauge/debt_levels_and_flow,debt_service,,appendix_concept,133,[],0.093750,heuristic,"GC.XPN.INTP.RV.ZS[exa,-1] > GC.XPN.INTP.ZS[pro,-1]",0.125000,27,2000..2026,GC.XPN.INTP.RV.ZS,GC.XPN.INTP.RV.ZS,exact,live,live,,
+49,indebtedness_gauge,indebtedness_gauge/debt_levels_and_flow,debt_rel_assets,,appendix_concept,133,[],0.093750,heuristic,"IMF.GGXWDN_NGDP[pro,-1]",0.125000,27,2000..2026,IMF.GGXWDN_NGDP,IMF.GGXWDN_NGDP,proxy_concept,live,live,,
+50,indebtedness_gauge,indebtedness_gauge/debt_levels_and_flow,foreign_ccy_debt,,appendix_concept,133,[],0.093750,heuristic,"DT.DOD.DECT.GN.ZS[pro,-1] > DT.TDS.DECT.EX.ZS[pro,-1] > DERIVED.QEDS_EXT_DEBT_PCT_GDP[sub,-1]",0.125000,24,2003..2026,DERIVED.QEDS_EXT_DEBT_PCT_GDP,DERIVED.QEDS_EXT_DEBT_PCT_GDP,substitute_source,live,live,,
+51,indebtedness_gauge,indebtedness_gauge/monetary_policy,inflation,,appendix_concept,141,[],0.125000,heuristic,"IMF.PCPIPCH[exa,-1] > FP.CPI.TOTL.ZG[sub,-1]",0.500000,27,2000..2026,IMF.PCPIPCH,IMF.PCPIPCH,exact,live,live,,
+52,indebtedness_gauge,indebtedness_gauge/monetary_policy,real_policy_rate,,appendix_concept,141,[],0.125000,heuristic,"DERIVED.REAL_POLICY_RATE[exa,+1] > DERIVED.MFS_REAL_RATE[sub,+1] > FR.INR.RINR[sub,+1]",0.500000,27,2000..2026,DERIVED.REAL_POLICY_RATE,DERIVED.REAL_POLICY_RATE,exact,live,live,,
+53,future_growth,future_growth/working_age_growth,working_age_pop_10y_fwd_growth,,appendix,148,[W21],0.250000,appendix,"DERIVED.WORKING_AGE_GROWTH_FWD10[exa,+1]",1.000000,27,2000..2026,DERIVED.WORKING_AGE_GROWTH_FWD10,DERIVED.WORKING_AGE_GROWTH_FWD10,exact,live,live,,
+54,economic_output,strength_determinants/economic_output,gdp_ppp,size,appendix_concept,132,[],0.119681,heuristic,"IMF.PPPGDP[exa,+1] > NY.GDP.MKTP.PP.KD[sub,+1]",0.750000,27,2000..2026,IMF.PPPGDP,IMF.PPPGDP,exact,live,live,,
+55,economic_output,strength_determinants/economic_output,gdp_pc_ppp,intensity,appendix_concept,132,[],0.039894,heuristic,"IMF.PPPPC[exa,+1] > NY.GDP.PCAP.PP.KD[sub,+1]",0.250000,27,2000..2026,IMF.PPPPC,IMF.PPPPC,exact,live,live,,
+56,financial_center,strength_determinants/financial_center,market_cap,size,appendix_concept,132,[],0.015957,heuristic,"CM.MKT.LCAP.CD[exa,+1]",0.100000,27,2000..2026,CM.MKT.LCAP.CD,CM.MKT.LCAP.CD,exact,live,live,,
+57,financial_center,strength_determinants/financial_center,traded_value,size,appendix_concept,132,[],0.015957,heuristic,"CM.MKT.TRAD.CD[exa,+1]",0.100000,27,2000..2026,CM.MKT.TRAD.CD,CM.MKT.TRAD.CD,exact,live,live,,
+58,financial_center,strength_determinants/financial_center,intl_debt_sec,size,appendix_concept,132,[BIS_FX],0.015957,heuristic,"BIS.DEBT_SEC.OUTSTANDING[exa,+1]",0.100000,27,2000..2026,BIS.DEBT_SEC.OUTSTANDING,BIS.DEBT_SEC.OUTSTANDING,exact,live,live,,
+59,financial_center,strength_determinants/financial_center,banking_claims,size,appendix,132,[5],0.015957,heuristic,"BIS.LBS.CROSSBORDER_CLAIMS[exa,+1]",0.100000,26,2001..2026,BIS.LBS.CROSSBORDER_CLAIMS,BIS.LBS.CROSSBORDER_CLAIMS,exact,live,live,,
+60,financial_center,strength_determinants/financial_center,fx_turnover,size,appendix,132,[38],0.015957,heuristic,"BIS.FX_TURNOVER_VALUE[exa,+1]",0.100000,26,2001..2026,BIS.FX_TURNOVER_VALUE,BIS.FX_TURNOVER_VALUE,exact,live,live,,
+61,financial_center,strength_determinants/financial_center,market_cap_gdp,intensity,appendix_concept,132,[],0.039894,heuristic,"CM.MKT.LCAP.GD.ZS[exa,+1]",0.250000,27,2000..2026,CM.MKT.LCAP.GD.ZS,CM.MKT.LCAP.GD.ZS,exact,live,live,,
+62,financial_center,strength_determinants/financial_center,turnover_ratio,intensity,appendix_concept,132,[],0.039894,heuristic,"CM.MKT.TRNR[exa,+1]",0.250000,27,2000..2026,CM.MKT.TRNR,CM.MKT.TRNR,exact,live,live,,
+63,reserve_currency,strength_determinants/reserve_currency,cofer_share,,appendix_concept,133,[COFER],0.042553,heuristic,"DERIVED.RES_COFER_SHARE[exa,+1]",0.333333,27,2000..2026,DERIVED.RES_COFER_SHARE,DERIVED.RES_COFER_SHARE,exact,live,live,,
+64,reserve_currency,strength_determinants/reserve_currency,fx_share,,appendix_concept,133,[BIS_FX],0.042553,heuristic,"DERIVED.RES_FX_SHARE[exa,+1]",0.333333,26,2001..2026,DERIVED.RES_FX_SHARE,DERIVED.RES_FX_SHARE,exact,live,live,,
+65,reserve_currency,strength_determinants/reserve_currency,intl_debt_ccy_share,,appendix_concept,133,[BIS_FX],0.042553,heuristic,"DERIVED.RES_DEBT_SHARE[exa,+1]",0.333333,27,2000..2026,DERIVED.RES_DEBT_SHARE,DERIVED.RES_DEBT_SHARE,exact,live,live,,
+66,military,strength_determinants/military,mil_spend_usd,size,appendix_concept,132,[],0.047872,heuristic,"MS.MIL.XPND.CD[exa,+1]",0.375000,27,2000..2026,MS.MIL.XPND.CD,MS.MIL.XPND.CD,exact,live,live,,
+67,military,strength_determinants/military,nuclear_stockpile,size,appendix,132,[35],0.047872,heuristic,"FAS.NUCLEAR_STOCKPILE[exa,+1]",0.375000,27,2000..2026,FAS.NUCLEAR_STOCKPILE,FAS.NUCLEAR_STOCKPILE,exact,live,live,,
+68,military,strength_determinants/military,mil_spend_pc,intensity,appendix_concept,135,[],0.031915,heuristic,"DERIVED.PER_CAPITA.MS.MIL.XPND.CD[exa,+1]",0.250000,27,2000..2026,DERIVED.PER_CAPITA.MS.MIL.XPND.CD,DERIVED.PER_CAPITA.MS.MIL.XPND.CD,exact,live,live,,
+69,innovation_and_technology,strength_determinants/innovation_and_technology,patents_count,size,appendix,132,"[36, 40]",0.015957,heuristic,"IP.PAT.RESD[exa,+1]",0.125000,27,2000..2026,IP.PAT.RESD,IP.PAT.RESD,exact,live,live,,
+70,innovation_and_technology,strength_determinants/innovation_and_technology,rd_spend_usd,size,appendix,132,[24],0.015957,heuristic,"DERIVED.ABS.RD_SPEND_USD[exa,+1]",0.125000,27,2000..2026,DERIVED.ABS.RD_SPEND_USD,DERIVED.ABS.RD_SPEND_USD,exact,live,live,,
+71,innovation_and_technology,strength_determinants/innovation_and_technology,researchers_total,size,appendix_concept,132,[],0.015957,heuristic,"DERIVED.ABS.RESEARCHERS[exa,+1]",0.125000,27,2000..2026,DERIVED.ABS.RESEARCHERS,DERIVED.ABS.RESEARCHERS,exact,live,live,,
+72,innovation_and_technology,strength_determinants/innovation_and_technology,royalties_received,size,appendix,132,[52],0.015957,heuristic,"BX.GSR.ROYL.CD[pro,+1]",0.125000,27,2000..2026,BX.GSR.ROYL.CD,BX.GSR.ROYL.CD,proxy_concept,live,live,,
+73,innovation_and_technology,strength_determinants/innovation_and_technology,rd_spend_gdp,intensity,appendix,132,[24],0.015957,heuristic,"GB.XPD.RSDV.GD.ZS[exa,+1]",0.125000,27,2000..2026,GB.XPD.RSDV.GD.ZS,GB.XPD.RSDV.GD.ZS,exact,live,live,,
+74,innovation_and_technology,strength_determinants/innovation_and_technology,researchers_per_capita,intensity,appendix_concept,132,[],0.015957,heuristic,"SP.POP.SCIE.RD.P6[exa,+1]",0.125000,27,2000..2026,SP.POP.SCIE.RD.P6,SP.POP.SCIE.RD.P6,exact,live,live,,
+75,innovation_and_technology,strength_determinants/innovation_and_technology,patents_per_capita,intensity,appendix,135,"[36, 40]",0.015957,heuristic,"DERIVED.PER_CAPITA.IP.PAT.RESD[exa,+1]",0.125000,27,2000..2026,DERIVED.PER_CAPITA.IP.PAT.RESD,DERIVED.PER_CAPITA.IP.PAT.RESD,exact,live,live,,
+76,innovation_and_technology,strength_determinants/innovation_and_technology,wipo_gii,intensity,appendix_concept,132,[WIPO_GII],0.015957,heuristic,"WIPO.GII_SCORE[exa,+1]",0.125000,3,2024..2026,WIPO.GII_SCORE,WIPO.GII_SCORE,exact,live,live,,
+77,trade,strength_determinants/trade,exports_usd,size,appendix_concept,132,[],0.053191,heuristic,"BX.GSR.GNFS.CD[exa,+1] > NE.EXP.GNFS.CD[sub,+1]",0.500000,27,2000..2026,BX.GSR.GNFS.CD,BX.GSR.GNFS.CD,exact,live,live,,
+78,trade,strength_determinants/trade,merch_exports_usd,size,appendix_concept,132,[],0.053191,heuristic,"TX.VAL.MRCH.CD.WT[exa,+1]",0.500000,27,2000..2026,TX.VAL.MRCH.CD.WT,TX.VAL.MRCH.CD.WT,exact,live,live,,
+79,trade,strength_determinants/trade,exports_pc,intensity,appendix_concept,135,[],0.000000,heuristic,"DERIVED.PER_CAPITA.BX.GSR.GNFS.CD[exa,+1] > DERIVED.PER_CAPITA.NE.EXP.GNFS.CD[sub,+1]",0.000000,27,2000..2026,DERIVED.PER_CAPITA.BX.GSR.GNFS.CD,DERIVED.PER_CAPITA.BX.GSR.GNFS.CD,exact,live,live,,
+80,education,strength_determinants/education,sec_enrolment,size,appendix_concept,132,[],0.017730,heuristic,"SE.SEC.ENRL[exa,+1]",0.166667,27,2000..2026,SE.SEC.ENRL,SE.SEC.ENRL,exact,live,live,,
+81,education,strength_determinants/education,prm_enrolment,size,appendix_concept,132,[],0.017730,heuristic,"SE.PRM.ENRL[exa,+1]",0.166667,27,2000..2026,SE.PRM.ENRL,SE.PRM.ENRL,exact,live,live,,
+82,education,strength_determinants/education,arwu_top500,size,appendix,132,[53],0.017730,heuristic,"ARWU.TOP500_COUNT[exa,+1]",0.166667,8,2019..2026,ARWU.TOP500_COUNT,ARWU.TOP500_COUNT,exact,live,live,,
+83,education,strength_determinants/education,pisa,intensity,appendix_concept,132,[29],0.008865,heuristic,"DERIVED.PISA_MEAN[exa,+1] > HD.HCI.HLOS[pro,+1] > UIS.CR3[pro,+1]",0.083333,27,2000..2026,DERIVED.PISA_MEAN,DERIVED.PISA_MEAN,exact,live,live,,
+84,education,strength_determinants/education,years_schooling,intensity,appendix,132,[16],0.008865,heuristic,"BAR.SCHL.25UP[exa,+1] > HDR.MYS[sub,+1] > HDR.EYS[pro,+1] > HD.HCI.EYRS[pro,+1]",0.083333,27,2000..2026,HDR.MYS,HDR.MYS,substitute_source,live,live,,BAR.SCHL.25UP:DISCONTINUED
+85,education,strength_determinants/education,ter_enrolment_ratio,intensity,appendix_concept,132,[],0.008865,heuristic,"SE.TER.ENRR[exa,+1]",0.083333,27,2000..2026,SE.TER.ENRR,SE.TER.ENRR,exact,live,live,,
+86,education,strength_determinants/education,sec_attainment_ratio,intensity,appendix_concept,132,[16],0.008865,heuristic,"SE.SEC.CUAT.UP.ZS[exa,+1]",0.083333,27,2000..2026,SE.SEC.CUAT.UP.ZS,SE.SEC.CUAT.UP.ZS,exact,live,live,,
+87,education,strength_determinants/education,edu_spend_gdp,intensity,appendix,132,[15],0.008865,heuristic,"SE.XPD.TOTL.GD.ZS[exa,+1]",0.083333,27,2000..2026,SE.XPD.TOTL.GD.ZS,SE.XPD.TOTL.GD.ZS,exact,live,live,,
+88,education,strength_determinants/education,arwu_top100_pc,intensity,appendix,135,[53],0.008865,heuristic,"DERIVED.PER_CAPITA.ARWU.TOP100_COUNT[exa,+1]",0.083333,8,2019..2026,DERIVED.PER_CAPITA.ARWU.TOP100_COUNT,DERIVED.PER_CAPITA.ARWU.TOP100_COUNT,exact,live,live,,
+89,infrastructure_and_investment,infrastructure_and_investment,gross_capital_formation_usd,size,appendix_concept,132,[],0.125000,heuristic,"NE.GDI.FTOT.CD[exa,+1] > NE.GDI.TOTL.CD[pro,+1]",0.125000,27,2000..2026,NE.GDI.FTOT.CD,NE.GDI.FTOT.CD,exact,live,live,,
+90,infrastructure_and_investment,infrastructure_and_investment,electricity_gen,size,appendix_source,183,[17],0.125000,heuristic,"OWID.ELECTRICITY_GEN_TWH[exa,+1] > EIA.ELECTRICITY.GENERATION.BKWH[sub,+1]",0.125000,27,2000..2026,OWID.ELECTRICITY_GEN_TWH,OWID.ELECTRICITY_GEN_TWH,exact,live,live,,
+91,infrastructure_and_investment,infrastructure_and_investment,air_passengers,size,appendix_source,183,[25],0.125000,heuristic,"IS.AIR.PSGR[exa,+1]",0.125000,27,2000..2026,IS.AIR.PSGR,IS.AIR.PSGR,exact,live,live,,
+92,infrastructure_and_investment,infrastructure_and_investment,air_freight,size,appendix_source,183,[25],0.125000,heuristic,"IS.AIR.GOOD.MT.K1[exa,+1]",0.125000,27,2000..2026,IS.AIR.GOOD.MT.K1,IS.AIR.GOOD.MT.K1,exact,live,live,,
+93,infrastructure_and_investment,infrastructure_and_investment,investment_pct_gdp,intensity,appendix_concept,132,[],0.100000,heuristic,"NE.GDI.FTOT.ZS[exa,+1] > IMF.NID_NGDP[pro,+1]",0.100000,27,2000..2026,NE.GDI.FTOT.ZS,NE.GDI.FTOT.ZS,exact,live,live,,
+94,infrastructure_and_investment,infrastructure_and_investment,savings_pct_gdp,intensity,appendix_concept,132,[],0.100000,heuristic,"NY.GNS.ICTR.ZS[exa,+1] > IMF.NGSD_NGDP[sub,+1]",0.100000,27,2000..2026,NY.GNS.ICTR.ZS,NY.GNS.ICTR.ZS,exact,live,live,,
+95,infrastructure_and_investment,infrastructure_and_investment,port_connectivity,intensity,appendix_source,184,[54],0.100000,heuristic,"IS.SHP.GCNW.XQ[pro,+1] > UNCTAD.LSCI[sub,+1]",0.100000,21,2006..2026,UNCTAD.LSCI,UNCTAD.LSCI,substitute_source,live,live,,
+96,infrastructure_and_investment,infrastructure_and_investment,internet_users,intensity,appendix_source,184,[32],0.100000,heuristic,"IT.NET.USER.ZS[exa,+1]",0.100000,27,2000..2026,IT.NET.USER.ZS,IT.NET.USER.ZS,exact,live,live,,
+97,infrastructure_and_investment,infrastructure_and_investment,logistics_perf,intensity,appendix_concept,132,[],0.100000,heuristic,"LP.LPI.OVRL.XQ[exa,+1]",0.100000,19,2007..2025,LP.LPI.OVRL.XQ,LP.LPI.OVRL.XQ,exact,inactive,live,inactive_in_2026:LT_MIN_CS(30),LP.LPI.OVRL.XQ:LT_MIN_CS(0<30)
+98,resource_allocation_efficiency,resource_allocation_efficiency,unemployment_rate,,appendix_concept,133,[],0.250000,heuristic,"SL.UEM.TOTL.ZS[exa,-1] > IMF.LUR[sub,-1]",0.250000,27,2000..2026,SL.UEM.TOTL.ZS,SL.UEM.TOTL.ZS,exact,live,live,,
+99,resource_allocation_efficiency,resource_allocation_efficiency,longterm_unemp_share,,appendix_concept,133,[],0.250000,heuristic,"OECD.UNEMP_LONGTERM_SHARE[exa,-1]",0.250000,27,2000..2026,OECD.UNEMP_LONGTERM_SHARE,OECD.UNEMP_LONGTERM_SHARE,exact,live,live,,
+100,resource_allocation_efficiency,resource_allocation_efficiency,debt_growth_minus_income,,appendix_concept,133,[],0.250000,heuristic,"DERIVED.DEBT_GROWTH_MINUS_INCOME_GROWTH[exa,-1]",0.250000,22,2005..2026,DERIVED.DEBT_GROWTH_MINUS_INCOME_GROWTH,DERIVED.DEBT_GROWTH_MINUS_INCOME_GROWTH,exact,live,live,,
+101,resource_allocation_efficiency,resource_allocation_efficiency,labor_rigidity_epl,,appendix_concept,133,[EPL],0.250000,heuristic,"OECD.EPL[exa,-1]",0.250000,19,2008..2026,OECD.EPL,OECD.EPL,exact,live,live,,
+102,geology,geology,land_area,size,appendix_concept,133,[],0.125000,heuristic,"AG.LND.TOTL.K2[exa,+1]",0.125000,27,2000..2026,AG.LND.TOTL.K2,AG.LND.TOTL.K2,exact,live,live,,
+103,geology,geology,energy_production,size,appendix,133,[18],0.125000,heuristic,"EIA.ENERGY.PRODUCTION_QBTU[exa,+1]",0.125000,27,2000..2026,EIA.ENERGY.PRODUCTION_QBTU,EIA.ENERGY.PRODUCTION_QBTU,exact,live,live,,
+104,geology,geology,food_production,size,appendix_concept,133,[],0.125000,heuristic,"AG.PRD.CREL.MT[exa,+1]",0.125000,27,2000..2026,AG.PRD.CREL.MT,AG.PRD.CREL.MT,exact,live,live,,
+105,geology,geology,energy_self_suff,intensity,appendix_concept,133,[18],0.100000,heuristic,"EIA.ENERGY.SELF_SUFF[exa,+1] > EG.IMP.CONS.ZS[pro,-1]",0.100000,27,2000..2026,EIA.ENERGY.SELF_SUFF,EIA.ENERGY.SELF_SUFF,exact,live,live,,
+106,geology,geology,net_exports_fuel,intensity,appendix_concept,133,[],0.100000,heuristic,"DERIVED.NET_EXPORTS_FUEL_PCT_GDP[exa,+1]",0.100000,27,2000..2026,DERIVED.NET_EXPORTS_FUEL_PCT_GDP,DERIVED.NET_EXPORTS_FUEL_PCT_GDP,exact,live,live,,
+107,geology,geology,net_exports_agri,intensity,appendix_concept,133,[],0.100000,heuristic,"DERIVED.NET_EXPORTS_AGRI_PCT_GDP[exa,+1]",0.100000,27,2000..2026,DERIVED.NET_EXPORTS_AGRI_PCT_GDP,DERIVED.NET_EXPORTS_AGRI_PCT_GDP,exact,live,live,,
+108,geology,geology,net_exports_food,intensity,appendix_concept,133,[],0.100000,heuristic,"DERIVED.NET_EXPORTS_FOOD_PCT_GDP[exa,+1]",0.100000,27,2000..2026,DERIVED.NET_EXPORTS_FOOD_PCT_GDP,DERIVED.NET_EXPORTS_FOOD_PCT_GDP,exact,live,live,,
+109,geology,geology,net_exports_metals,intensity,appendix_concept,133,[],0.100000,heuristic,"DERIVED.NET_EXPORTS_MMTL_PCT_GDP[exa,+1]",0.100000,27,2000..2026,DERIVED.NET_EXPORTS_MMTL_PCT_GDP,DERIVED.NET_EXPORTS_MMTL_PCT_GDP,exact,live,live,,
+110,geology,geology,freshwater_resources,size,appendix,133,[50],0.125000,heuristic,"ER.H2O.INTR.K3[exa,+1]",0.125000,26,2000..2025,ER.H2O.INTR.K3,ER.H2O.INTR.K3,exact,inactive,live,inactive_in_2026:LT_MIN_CS(30),ER.H2O.INTR.K3:LT_MIN_CS(0<30)
+111,character_determination_civility,character_determination_civility,hours_worked,,appendix,133,[28],0.250000,heuristic,"ILO.HOURS_WEEKLY_MALE[exa,+1] > ILO.HOURS_WEEKLY_TOTAL[sub,+1] > DERIVED.PWT_HOURS_WEEKLY[pro,+1] > OECD.HOURS_WEEKLY[pro,+1]",0.250000,27,2000..2026,ILO.HOURS_WEEKLY_MALE,ILO.HOURS_WEEKLY_MALE,exact,live,live,,
+112,character_determination_civility,character_determination_civility,male_lfpr,,appendix,133,[33],0.250000,heuristic,"SL.TLF.CACT.MA.ZS[exa,+1]",0.250000,27,2000..2026,SL.TLF.CACT.MA.ZS,SL.TLF.CACT.MA.ZS,exact,live,live,,
+113,character_determination_civility,character_determination_civility,gov_transfers,,appendix,133,[W19],0.250000,heuristic,"GC.XPN.TRFT.ZS[exa,-1]",0.250000,27,2000..2026,GC.XPN.TRFT.ZS,GC.XPN.TRFT.ZS,exact,live,live,,
+114,character_determination_civility,character_determination_civility,effective_retirement_age,,appendix,133,[RETIRE],0.250000,heuristic,"OECD.EFFECTIVE_RETIREMENT_AGE[exa,+1]",0.250000,27,2000..2026,OECD.EFFECTIVE_RETIREMENT_AGE,OECD.EFFECTIVE_RETIREMENT_AGE,exact,live,live,,
+115,governance_rule_of_law,governance_rule_of_law,rule_of_law_wgi,,appendix_concept,133,[],0.250000,heuristic,"RL.EST[sub,+1]",0.250000,27,2000..2026,RL.EST,RL.EST,substitute_source,live,live,,
+116,governance_rule_of_law,governance_rule_of_law,corruption_wgi,,appendix_concept,133,[],0.250000,heuristic,"CC.EST[sub,+1]",0.250000,27,2000..2026,CC.EST,CC.EST,substitute_source,live,live,,
+117,governance_rule_of_law,governance_rule_of_law,rule_of_law_vdem,,appendix_concept,133,[61],0.250000,heuristic,"VDEM.v2x_rule[sub,+1]",0.250000,27,2000..2026,VDEM.v2x_rule,VDEM.v2x_rule,substitute_source,live,live,,
+118,governance_rule_of_law,governance_rule_of_law,corruption_vdem,,appendix_concept,133,[46],0.250000,heuristic,"VDEM.v2x_corr[pro,-1]",0.250000,27,2000..2026,VDEM.v2x_corr,VDEM.v2x_corr,proxy_concept,live,live,,
+119,acts_of_nature,acts_of_nature,climate_vulnerability,,appendix,133,[9],0.333333,heuristic,"NDGAIN.VULNERABILITY[pro,-1]",0.333333,27,2000..2026,NDGAIN.VULNERABILITY,NDGAIN.VULNERABILITY,proxy_concept,live,live,,
+120,acts_of_nature,acts_of_nature,disaster_readiness,,appendix,133,[9],0.333333,heuristic,"NDGAIN.READINESS[sub,+1]",0.333333,27,2000..2026,NDGAIN.READINESS,NDGAIN.READINESS,substitute_source,live,live,,
+121,acts_of_nature,acts_of_nature,disaster_mortality_5y,,appendix,133,[EMDAT],0.333333,heuristic,"DERIVED.EMDAT_DISASTER_MORT_5Y_PC[exa,-1]",0.333333,25,2002..2026,DERIVED.EMDAT_DISASTER_MORT_5Y_PC,DERIVED.EMDAT_DISASTER_MORT_5Y_PC,exact,live,live,,
+122,internal_conflict,internal_conflict,protests_vdem,,appendix_concept,133,[],0.200000,heuristic,"VDEM.v2cagenmob[pro,-1] > VDEM.v2cademmob[pro,-1]",0.200000,27,2000..2026,VDEM.v2cagenmob,VDEM.v2cagenmob,proxy_concept,live,live,,
+123,internal_conflict,internal_conflict,physical_violence_vdem,,appendix_concept,133,[],0.200000,heuristic,"VDEM.v2x_clphy[pro,+1]",0.200000,27,2000..2026,VDEM.v2x_clphy,VDEM.v2x_clphy,proxy_concept,live,live,,
+124,internal_conflict,internal_conflict,internal_conflict_deaths,,appendix,133,[31],0.200000,heuristic,"DERIVED.PER_CAPITA.UCDP_CONFLICT_DEATHS[sub,-1]",0.200000,27,2000..2026,DERIVED.PER_CAPITA.UCDP_CONFLICT_DEATHS,DERIVED.PER_CAPITA.UCDP_CONFLICT_DEATHS,substitute_source,live,live,,
+125,internal_conflict,internal_conflict,strikes_days_lost,,appendix,133,[13],0.200000,heuristic,"DERIVED.PER_CAPITA.ILO_STRIKES_DAYS[exa,-1]",0.200000,27,2000..2026,DERIVED.PER_CAPITA.ILO_STRIKES_DAYS,DERIVED.PER_CAPITA.ILO_STRIKES_DAYS,exact,live,live,,
+126,internal_conflict,internal_conflict,strikes_count,,appendix,133,[60],0.200000,heuristic,"DERIVED.PER_CAPITA.ILO_STRIKES_COUNT[exa,-1]",0.200000,27,2000..2026,DERIVED.PER_CAPITA.ILO_STRIKES_COUNT,DERIVED.PER_CAPITA.ILO_STRIKES_COUNT,exact,live,live,,
+127,wealth_values_gap,wealth_values_gap,gini,,appendix,133,[20],0.142857,heuristic,"SI.POV.GINI[exa,-1] > PIP.GINI[sub,-1]",0.142857,27,2000..2026,SI.POV.GINI,SI.POV.GINI,exact,live,live,,
+128,wealth_values_gap,wealth_values_gap,top1_income,,appendix,133,[58],0.142857,heuristic,"WID.TOP1_INCOME[exa,-1]",0.142857,27,2000..2026,WID.TOP1_INCOME,WID.TOP1_INCOME,exact,live,live,,
+129,wealth_values_gap,wealth_values_gap,top10_income,,appendix,133,"[30, 58]",0.142857,heuristic,"WID.TOP10_INCOME[exa,-1] > SI.DST.10TH.10[pro,-1] > PIP.DECILE10[pro,-1]",0.142857,27,2000..2026,WID.TOP10_INCOME,WID.TOP10_INCOME,exact,live,live,,
+130,wealth_values_gap,wealth_values_gap,top1_wealth,,appendix,133,[59],0.142857,heuristic,"WID.TOP1_WEALTH[exa,-1]",0.142857,27,2000..2026,WID.TOP1_WEALTH,WID.TOP1_WEALTH,exact,live,live,,
+131,wealth_values_gap,wealth_values_gap,top10_wealth,,appendix,133,[59],0.142857,heuristic,"WID.TOP10_WEALTH[exa,-1]",0.142857,27,2000..2026,WID.TOP10_WEALTH,WID.TOP10_WEALTH,exact,live,live,,
+132,wealth_values_gap,wealth_values_gap,equal_distribution_resources,,appendix_concept,133,[],0.142857,heuristic,"VDEM.v2xeg_eqdr[pro,+1]",0.142857,27,2000..2026,VDEM.v2xeg_eqdr,VDEM.v2xeg_eqdr,proxy_concept,live,live,,
+133,wealth_values_gap,wealth_values_gap,polarization,,appendix_concept,133,[],0.142857,heuristic,"VDEM.v2cacamps[pro,-1] > VDEM.v2smpolsoc[pro,+1]",0.142857,27,2000..2026,VDEM.v2cacamps,VDEM.v2cacamps,proxy_concept,live,live,,
 ```
 
 
 
-    === 4. Tree export / effective weights (134 rows) ===
+    === Low-agreement alternative pairs (<0.70 of 80 unique pairs) (25 rows) ===
 
 
 
 ```csv
-,gauge,leaf_path,component,kind,basis,page,cites,nominal_weight,effective_weight,effective_provenance,n_years_live,live_span,resolved_code,resolved_tier,state,alts
-0,health_index,health_index,life_expectancy,,appendix,136,[W01],0.300000,0.300000,appendix,27,2000..2026,SP.DYN.LE00.IN,exact,live,"SP.DYN.LE00.IN[exa,+1]"
-1,health_index,health_index,food_insecurity,,appendix,136,[43],0.150000,0.150000,appendix,26,2001..2026,SN.ITK.DEFC.ZS,exact,live,"SN.ITK.DEFC.ZS[exa,-1] > SN.ITK.MSFI.ZS[pro,-1]"
-2,health_index,health_index,essential_health_services,,appendix,136,[1],0.150000,0.150000,appendix,27,2000..2026,SH.UHC.SRVS.CV.XD,substitute_source,live,"SH.UHC.SRVS.CV.XD[sub,+1]"
-3,health_index,health_index,child_mortality,,appendix,136,[8],0.100000,0.100000,appendix,27,2000..2026,SH.DYN.MORT,substitute_source,live,"SH.DYN.MORT[sub,-1]"
-4,health_index,health_index,homicide,,appendix,136,[27],0.075000,0.075000,appendix,27,2000..2026,VC.IHR.PSRC.P5,substitute_source,live,"VC.IHR.PSRC.P5[sub,-1]"
-5,health_index,health_index,displaced_population,,appendix,136,[41],0.075000,0.075000,appendix,27,2000..2026,UNHCR.DISPLACED_PCT_POP,substitute_source,live,"UNHCR.DISPLACED_PCT_POP[sub,-1]"
-6,health_index,health_index,air_pollution,,appendix,136,[39],0.050000,0.050000,appendix,27,2000..2026,EN.ATM.PM25.MC.M3,substitute_source,live,"EN.ATM.PM25.MC.M3[sub,-1]"
-7,health_index,health_index,safely_managed_drinking_water,,appendix,136,[42],0.050000,0.050000,appendix,27,2000..2026,SH.H2O.SMDW.ZS,exact,live,"SH.H2O.SMDW.ZS[exa,+1] > SH.H2O.BASW.ZS[pro,+1]"
-8,health_index,health_index,basic_sanitation,,appendix,136,[W02],0.050000,0.050000,appendix,27,2000..2026,SH.STA.BASS.ZS,exact,live,"SH.STA.BASS.ZS[exa,+1] > SH.STA.SMSS.ZS[pro,+1]"
-9,happiness_index,happiness_index,life_satisfaction,,appendix,136,"[WHR_AFF, W03]",1.000000,1.000000,appendix,16,2011..2026,WHR.LIFE_LADDER,exact,live,"WHR.LIFE_LADDER[exa,+1] > WHR.CANTRIL_LADDER[sub,+1]"
-10,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,quality,,appendix_concept,162,[29],0.500000,0.087500,heuristic,27,2000..2026,DERIVED.PISA_MEAN,exact,live,"DERIVED.PISA_MEAN[exa,+1] > HD.HCI.HLOS[pro,+1] > UIS.CR3[pro,+1]"
-11,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,attainment,,appendix,162,[16],0.500000,0.087500,heuristic,27,2000..2026,HDR.MYS,substitute_source,live,"BAR.SCHL.25UP[exa,+1] > HDR.MYS[sub,+1] > HDR.EYS[pro,+1] > HD.HCI.EYRS[pro,+1] > SE.TER.CUAT.BA.ZS[pro,+1]"
-12,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/labor_productivity_cost_adj,output_per_worker,,appendix,165,[48],1.000000,0.175000,heuristic,27,2000..2026,PWT.RGDPO_PER_WORKER,exact,live,"PWT.RGDPO_PER_WORKER[exa,+1] > SL.GDP.PCAP.EM.KD[sub,+1]"
-13,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/working_hard,avg_hours,,appendix,158,[28],0.666667,0.116667,appendix,27,2000..2026,ILO.HOURS_WEEKLY_MALE,exact,live,"ILO.HOURS_WEEKLY_MALE[exa,+1] > ILO.HOURS_WEEKLY_TOTAL[sub,+1] > DERIVED.PWT_HOURS_WEEKLY[pro,+1] > OECD.HOURS_WEEKLY[pro,+1]"
-14,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/working_hard,dependency_ratio_10y_fwd_change,,appendix,158,[W04],0.333333,0.058333,appendix,27,2000..2026,DERIVED.DEPENDENCY_RATIO_CHG_FWD10,exact,live,"DERIVED.DEPENDENCY_RATIO_CHG_FWD10[exa,-1]"
-15,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,investment_pct_gdp,,appendix,158,[W05],0.176136,0.030824,appendix,27,2000..2026,NE.GDI.FTOT.ZS,exact,live,"NE.GDI.FTOT.ZS[exa,+1] > IMF.NID_NGDP[pro,+1] > NE.GDI.TOTL.ZS[pro,+1]"
-16,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,household_savings_rate,,appendix,158,[OECD_SAV],0.176136,0.030824,appendix,27,2000..2026,NY.GNS.ICTR.ZS,exact,live,"NY.GNS.ICTR.ZS[exa,+1] > IMF.NGSD_NGDP[sub,+1] > NY.GDS.TOTL.ZS[pro,+1] > OECD.HH_SAVINGS_RATE[pro,+1]"
-17,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,capital_productivity,,appendix,158,[W08],0.176136,0.030824,appendix,20,2007..2026,DERIVED.CAPITAL_PRODUCTIVITY,exact,live,"DERIVED.CAPITAL_PRODUCTIVITY[exa,+1]"
-18,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,capital_stock_growth,,appendix,158,[W09],0.176136,0.030824,appendix,26,2001..2026,PWT.RKNA_GROWTH,exact,live,"PWT.RKNA_GROWTH[exa,+1]"
-19,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,income_volatility,,appendix,158,"[49, W06]",0.147727,0.025852,appendix,20,2007..2026,DERIVED.GDP_GROWTH_VOL10,exact,live,"DERIVED.GDP_GROWTH_VOL10[exa,-1]"
-20,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,inflation_volatility,,appendix,158,[W07],0.147727,0.025852,appendix,20,2007..2026,DERIVED.INFLATION_VOL10,exact,live,"DERIVED.INFLATION_VOL10[exa,-1]"
-21,productivity_gauge,productivity_gauge/culture/corruption,transparency_index,,appendix,171,[W10],0.500000,0.030000,appendix,27,2000..2026,TI.CPI,exact,live,"TI.CPI[exa,+1] > CC.EST[pro,+1]"
-22,productivity_gauge,productivity_gauge/culture/corruption,surveys_diversion_funds,,appendix_concept,171,"[46, W11]",0.166667,0.010000,heuristic,27,2000..2026,VDEM.v2exthftps,exact,live,"VDEM.v2exthftps[exa,+1] > VDEM.v2x_pubcorr[pro,-1]"
-23,productivity_gauge,productivity_gauge/culture/corruption,surveys_irregular_payments,,appendix_concept,171,"[46, W12]",0.166667,0.010000,heuristic,27,2000..2026,VDEM.v2excrptps,exact,live,"VDEM.v2excrptps[exa,+1] > VDEM.v2x_execorr[pro,-1]"
-24,productivity_gauge,productivity_gauge/culture/corruption,surveys_favoritism,,appendix_concept,171,"[51, W13]",0.166667,0.010000,heuristic,27,2000..2026,VDEM.v2clrspct,exact,live,"VDEM.v2clrspct[exa,+1] > GE.EST[pro,+1]"
-```
-
-
-
-    === 5. Direction map: ambiguous signs (13 rows) ===
-
-
-
-```csv
-,code,leaf_path,direction,ambiguous,tier
-39,DERIVED.INFLATION_VOL10,productivity_gauge/what_you_pay_vs_what_you_get/investing,-1,True,exact
-40,TI.CPI,productivity_gauge/culture/corruption,1,True,exact
-73,GC.XPN.TRFT.ZS,productivity_gauge/culture/self_sufficiency,-1,True,exact
-74,GC.XPN.TOTL.GD.ZS,productivity_gauge/culture/self_sufficiency,-1,True,exact
-76,OECD.EPL,productivity_gauge/culture/self_sufficiency,-1,True,exact
-80,GC.DOD.TOTL.GD.ZS,indebtedness_gauge/debt_levels_and_flow,-1,True,substitute_source
-86,GC.NLD.TOTL.GD.ZS,indebtedness_gauge/debt_levels_and_flow,1,True,substitute_source
-95,IMF.PCPIPCH,indebtedness_gauge/monetary_policy,-1,True,exact
-96,FP.CPI.TOTL.ZG,indebtedness_gauge/monetary_policy,-1,True,substitute_source
-97,DERIVED.REAL_POLICY_RATE,indebtedness_gauge/monetary_policy,1,True,exact
-143,SE.XPD.TOTL.GD.ZS,strength_determinants/education,1,True,exact
-163,OECD.EPL,resource_allocation_efficiency,-1,True,exact
-179,GC.XPN.TRFT.ZS,character_determination_civility,-1,True,exact
-```
-
-
-
-    === 6. Agreement between alternatives (direction-signed) (103 rows) ===
-
-
-
-```csv
-,leaf_path,component,alt_1,alt_2,overlap,target_overlap,spearman_global,spearman_target
-0,health_index,food_insecurity,SN.ITK.DEFC.ZS(-1),SN.ITK.MSFI.ZS(-1),1197,695,0.849,0.695
-1,health_index,safely_managed_drinking_water,SH.H2O.SMDW.ZS(+1),SH.H2O.BASW.ZS(+1),3716,2092,0.880,0.875
-2,health_index,basic_sanitation,SH.STA.BASS.ZS(+1),SH.STA.SMSS.ZS(+1),3569,2068,0.806,0.726
-3,happiness_index,life_satisfaction,WHR.LIFE_LADDER(+1),WHR.CANTRIL_LADDER(+1),2089,1257,1.000,1.000
-4,productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,quality,DERIVED.PISA_MEAN(+1),HD.HCI.HLOS(+1),80,69,0.881,0.860
-5,productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,quality,DERIVED.PISA_MEAN(+1),UIS.CR3(+1),328,304,0.427,0.442
-6,productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,quality,HD.HCI.HLOS(+1),UIS.CR3(+1),289,220,0.694,0.630
-7,productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,attainment,BAR.SCHL.25UP(+1),HDR.MYS(+1),429,261,0.964,0.936
-8,productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,attainment,BAR.SCHL.25UP(+1),HDR.EYS(+1),428,261,0.827,0.758
-9,productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,attainment,BAR.SCHL.25UP(+1),HD.HCI.EYRS(+1),105,77,0.826,0.730
-10,productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,attainment,BAR.SCHL.25UP(+1),SE.TER.CUAT.BA.ZS(+1),64,44,0.751,0.704
-11,productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,attainment,HDR.MYS(+1),HDR.EYS(+1),4499,2278,0.806,0.703
-12,productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,attainment,HDR.MYS(+1),HD.HCI.EYRS(+1),617,350,0.831,0.752
-13,productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,attainment,HDR.MYS(+1),SE.TER.CUAT.BA.ZS(+1),1298,842,0.838,0.794
-14,productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,attainment,HDR.EYS(+1),HD.HCI.EYRS(+1),617,350,0.849,0.742
-15,productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,attainment,HDR.EYS(+1),SE.TER.CUAT.BA.ZS(+1),1296,842,0.753,0.657
-16,productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,attainment,HD.HCI.EYRS(+1),SE.TER.CUAT.BA.ZS(+1),295,200,0.754,0.627
-17,productivity_gauge/what_you_pay_vs_what_you_get/labor_productivity_cost_adj,output_per_worker,PWT.RGDPO_PER_WORKER(+1),SL.GDP.PCAP.EM.KD(+1),3990,2230,0.973,0.971
-18,productivity_gauge/what_you_pay_vs_what_you_get/working_hard,avg_hours,ILO.HOURS_WEEKLY_MALE(+1),ILO.HOURS_WEEKLY_TOTAL(+1),2166,1654,0.939,0.928
-19,productivity_gauge/what_you_pay_vs_what_you_get/working_hard,avg_hours,ILO.HOURS_WEEKLY_MALE(+1),DERIVED.PWT_HOURS_WEEKLY(+1),1702,1423,0.740,0.718
-20,productivity_gauge/what_you_pay_vs_what_you_get/working_hard,avg_hours,ILO.HOURS_WEEKLY_MALE(+1),OECD.HOURS_WEEKLY(+1),1101,1075,0.656,0.659
-21,productivity_gauge/what_you_pay_vs_what_you_get/working_hard,avg_hours,ILO.HOURS_WEEKLY_TOTAL(+1),DERIVED.PWT_HOURS_WEEKLY(+1),1715,1433,0.817,0.803
-22,productivity_gauge/what_you_pay_vs_what_you_get/working_hard,avg_hours,ILO.HOURS_WEEKLY_TOTAL(+1),OECD.HOURS_WEEKLY(+1),1102,1076,0.756,0.755
-23,productivity_gauge/what_you_pay_vs_what_you_get/working_hard,avg_hours,DERIVED.PWT_HOURS_WEEKLY(+1),OECD.HOURS_WEEKLY(+1),1063,1039,0.934,0.934
-24,productivity_gauge/what_you_pay_vs_what_you_get/investing,investment_pct_gdp,NE.GDI.FTOT.ZS(+1),IMF.NID_NGDP(+1),3769,2267,0.810,0.900
-25,productivity_gauge/what_you_pay_vs_what_you_get/investing,investment_pct_gdp,NE.GDI.FTOT.ZS(+1),NE.GDI.TOTL.ZS(+1),4232,2315,0.936,0.953
-26,productivity_gauge/what_you_pay_vs_what_you_get/investing,investment_pct_gdp,IMF.NID_NGDP(+1),NE.GDI.TOTL.ZS(+1),3854,2291,0.854,0.939
-27,productivity_gauge/what_you_pay_vs_what_you_get/investing,household_savings_rate,NY.GNS.ICTR.ZS(+1),IMF.NGSD_NGDP(+1),3532,2185,0.872,0.929
-28,productivity_gauge/what_you_pay_vs_what_you_get/investing,household_savings_rate,NY.GNS.ICTR.ZS(+1),NY.GDS.TOTL.ZS(+1),3939,2243,0.760,0.835
-29,productivity_gauge/what_you_pay_vs_what_you_get/investing,household_savings_rate,NY.GNS.ICTR.ZS(+1),OECD.HH_SAVINGS_RATE(+1),838,812,0.365,0.384
-30,productivity_gauge/what_you_pay_vs_what_you_get/investing,household_savings_rate,IMF.NGSD_NGDP(+1),NY.GDS.TOTL.ZS(+1),3826,2263,0.752,0.817
-31,productivity_gauge/what_you_pay_vs_what_you_get/investing,household_savings_rate,IMF.NGSD_NGDP(+1),OECD.HH_SAVINGS_RATE(+1),850,824,0.381,0.399
-32,productivity_gauge/what_you_pay_vs_what_you_get/investing,household_savings_rate,NY.GDS.TOTL.ZS(+1),OECD.HH_SAVINGS_RATE(+1),850,824,0.369,0.395
-33,productivity_gauge/culture/corruption,transparency_index,TI.CPI(+1),CC.EST(+1),2299,1232,0.985,0.987
-34,productivity_gauge/culture/corruption,surveys_diversion_funds,VDEM.v2exthftps(+1),VDEM.v2x_pubcorr(-1),4564,2418,0.980,0.984
-35,productivity_gauge/culture/corruption,surveys_irregular_payments,VDEM.v2excrptps(+1),VDEM.v2x_execorr(-1),4564,2418,0.896,0.921
-36,productivity_gauge/culture/corruption,surveys_favoritism,VDEM.v2clrspct(+1),GE.EST(+1),4372,2325,0.768,0.809
-37,productivity_gauge/culture/bureaucracy,regulation_burden,IC.BRE.P1.RF(+1),IC.BRE.BE.OS(+1),100,56,0.703,0.496
-38,productivity_gauge/culture/bureaucracy,regulation_burden,IC.BRE.P1.RF(+1),RQ.EST(+1),100,56,0.745,0.476
-39,productivity_gauge/culture/bureaucracy,regulation_burden,IC.BRE.BE.OS(+1),RQ.EST(+1),100,56,0.598,0.352
-40,productivity_gauge/culture/bureaucracy,govt_effectiveness,IC.BRE.P3.OE(+1),IC.BRE.P2.PS(+1),100,56,0.740,0.580
-41,productivity_gauge/culture/bureaucracy,govt_effectiveness,IC.BRE.P3.OE(+1),GE.EST(+1),100,56,0.719,0.642
-42,productivity_gauge/culture/bureaucracy,govt_effectiveness,IC.BRE.P2.PS(+1),GE.EST(+1),100,56,0.740,0.526
-43,productivity_gauge/culture/rule_of_law,legal_frameworks_efficiency,VDEM.v2cltrnslw(+1),VDEM.v2x_jucon(+1),4563,2416,0.842,0.826
-44,productivity_gauge/culture/rule_of_law,rule_of_law_wgi,IC.BRE.DR.OS(+1),IC.BRE.P1.RF(+1),100,56,0.800,0.690
-45,productivity_gauge/culture/rule_of_law,rule_of_law_wgi,IC.BRE.DR.OS(+1),RL.EST(+1),100,56,0.565,0.386
-46,productivity_gauge/culture/rule_of_law,rule_of_law_wgi,IC.BRE.P1.RF(+1),RL.EST(+1),100,56,0.572,0.462
-47,productivity_gauge/culture/innovation,outputs_royalties,DERIVED.ROYL_PAY_PCT_GDP(+1),DERIVED.ROYL_REC_PCT_GDP(+1),2896,1862,0.629,0.640
-48,productivity_gauge/culture/self_sufficiency,hard_work_hours,ILO.HOURS_WEEKLY_MALE(+1),ILO.HOURS_WEEKLY_TOTAL(+1),2166,1654,0.939,0.928
-49,productivity_gauge/culture/self_sufficiency,hard_work_hours,ILO.HOURS_WEEKLY_MALE(+1),DERIVED.PWT_HOURS_WEEKLY(+1),1702,1423,0.740,0.718
-50,productivity_gauge/culture/self_sufficiency,hard_work_hours,ILO.HOURS_WEEKLY_MALE(+1),OECD.HOURS_WEEKLY(+1),1101,1075,0.656,0.659
-51,productivity_gauge/culture/self_sufficiency,hard_work_hours,ILO.HOURS_WEEKLY_TOTAL(+1),DERIVED.PWT_HOURS_WEEKLY(+1),1715,1433,0.817,0.803
-52,productivity_gauge/culture/self_sufficiency,hard_work_hours,ILO.HOURS_WEEKLY_TOTAL(+1),OECD.HOURS_WEEKLY(+1),1102,1076,0.756,0.755
-53,productivity_gauge/culture/self_sufficiency,hard_work_hours,DERIVED.PWT_HOURS_WEEKLY(+1),OECD.HOURS_WEEKLY(+1),1063,1039,0.934,0.934
-54,productivity_gauge/culture/self_sufficiency,gov_support_outlays,GC.XPN.TOTL.GD.ZS(-1),IMF.GGX_NGDP(-1),2851,1770,0.849,0.867
-55,indebtedness_gauge/debt_levels_and_flow,gov_debt_gdp,BIS.TC.G.PCT_GDP(-1),IMF.GGXWDG_NGDP(-1),1142,1142,0.938,0.938
-56,indebtedness_gauge/debt_levels_and_flow,gov_debt_gdp,BIS.TC.G.PCT_GDP(-1),GC.DOD.TOTL.GD.ZS(-1),397,397,0.873,0.873
-57,indebtedness_gauge/debt_levels_and_flow,gov_debt_gdp,IMF.GGXWDG_NGDP(-1),GC.DOD.TOTL.GD.ZS(-1),1131,691,0.856,0.870
-58,indebtedness_gauge/debt_levels_and_flow,private_debt_gdp,BIS.TC.P.PCT_GDP(-1),BIS.TC.N.PCT_GDP(-1),1129,1129,0.923,0.923
-59,indebtedness_gauge/debt_levels_and_flow,private_debt_gdp,BIS.TC.P.PCT_GDP(-1),FS.AST.PRVT.GD.ZS(-1),1007,1007,0.742,0.742
-60,indebtedness_gauge/debt_levels_and_flow,private_debt_gdp,BIS.TC.N.PCT_GDP(-1),FS.AST.PRVT.GD.ZS(-1),978,978,0.599,0.599
-61,indebtedness_gauge/debt_levels_and_flow,budget_balance,IMF.GGXCNL_NGDP(+1),GC.NLD.TOTL.GD.ZS(+1),2915,1801,0.871,0.920
-62,indebtedness_gauge/debt_levels_and_flow,current_account,IMF.BCA_NGDPD(+1),BN.CAB.XOKA.GD.ZS(+1),4340,2352,0.945,0.991
-63,indebtedness_gauge/debt_levels_and_flow,debt_service,GC.XPN.INTP.RV.ZS(-1),GC.XPN.INTP.ZS(-1),2782,1719,0.979,0.985
-64,indebtedness_gauge/debt_levels_and_flow,foreign_ccy_debt,DT.DOD.DECT.GN.ZS(-1),DT.TDS.DECT.EX.ZS(-1),2853,1030,0.528,0.429
-65,indebtedness_gauge/debt_levels_and_flow,foreign_ccy_debt,DT.DOD.DECT.GN.ZS(-1),DERIVED.QEDS_EXT_DEBT_PCT_GDP(-1),1174,624,0.900,0.889
-66,indebtedness_gauge/debt_levels_and_flow,foreign_ccy_debt,DT.TDS.DECT.EX.ZS(-1),DERIVED.QEDS_EXT_DEBT_PCT_GDP(-1),1174,628,0.445,0.513
-67,indebtedness_gauge/monetary_policy,inflation,IMF.PCPIPCH(-1),FP.CPI.TOTL.ZG(-1),4555,2391,0.973,0.991
-68,indebtedness_gauge/monetary_policy,real_policy_rate,DERIVED.REAL_POLICY_RATE(+1),DERIVED.MFS_REAL_RATE(+1),1001,979,0.936,0.945
-69,indebtedness_gauge/monetary_policy,real_policy_rate,DERIVED.REAL_POLICY_RATE(+1),FR.INR.RINR(+1),744,723,0.376,0.366
-70,indebtedness_gauge/monetary_policy,real_policy_rate,DERIVED.MFS_REAL_RATE(+1),FR.INR.RINR(+1),2866,1376,0.464,0.416
-71,strength_determinants/economic_output,gdp_ppp,IMF.PPPGDP(+1),NY.GDP.MKTP.PP.KD(+1),4861,2467,0.996,0.993
-72,strength_determinants/economic_output,gdp_pc_ppp,IMF.PPPPC(+1),NY.GDP.PCAP.PP.KD(+1),4819,2467,0.986,0.974
-73,strength_determinants/trade,exports_usd,BX.GSR.GNFS.CD(+1),NE.EXP.GNFS.CD(+1),3974,2250,0.989,0.992
-74,strength_determinants/trade,exports_pc,DERIVED.PER_CAPITA.BX.GSR.GNFS.CD(+1),DERIVED.PER_CAPITA.NE.EXP.GNFS.CD(+1),3974,2250,0.993,0.995
-75,strength_determinants/education,pisa,DERIVED.PISA_MEAN(+1),HD.HCI.HLOS(+1),80,69,0.881,0.860
-76,strength_determinants/education,pisa,DERIVED.PISA_MEAN(+1),UIS.CR3(+1),328,304,0.427,0.442
-77,strength_determinants/education,pisa,HD.HCI.HLOS(+1),UIS.CR3(+1),289,220,0.694,0.630
-78,strength_determinants/education,years_schooling,BAR.SCHL.25UP(+1),HDR.MYS(+1),429,261,0.964,0.936
-79,strength_determinants/education,years_schooling,BAR.SCHL.25UP(+1),HDR.EYS(+1),428,261,0.827,0.758
-80,strength_determinants/education,years_schooling,BAR.SCHL.25UP(+1),HD.HCI.EYRS(+1),105,77,0.826,0.730
-81,strength_determinants/education,years_schooling,HDR.MYS(+1),HDR.EYS(+1),4499,2278,0.806,0.703
-82,strength_determinants/education,years_schooling,HDR.MYS(+1),HD.HCI.EYRS(+1),617,350,0.831,0.752
-83,strength_determinants/education,years_schooling,HDR.EYS(+1),HD.HCI.EYRS(+1),617,350,0.849,0.742
-84,infrastructure_and_investment,gross_capital_formation_usd,NE.GDI.FTOT.CD(+1),NE.GDI.TOTL.CD(+1),4228,2315,0.998,0.999
-85,infrastructure_and_investment,electricity_gen,OWID.ELECTRICITY_GEN_TWH(+1),EIA.ELECTRICITY.GENERATION.BKWH(+1),5328,2663,1.000,1.000
-86,infrastructure_and_investment,investment_pct_gdp,NE.GDI.FTOT.ZS(+1),IMF.NID_NGDP(+1),3769,2267,0.810,0.900
-87,infrastructure_and_investment,savings_pct_gdp,NY.GNS.ICTR.ZS(+1),IMF.NGSD_NGDP(+1),3532,2185,0.872,0.929
-88,infrastructure_and_investment,port_connectivity,IS.SHP.GCNW.XQ(+1),UNCTAD.LSCI(+1),2626,1455,0.973,0.951
-89,resource_allocation_efficiency,unemployment_rate,SL.UEM.TOTL.ZS(-1),IMF.LUR(-1),2715,2104,0.899,0.900
-90,geology,energy_self_suff,EIA.ENERGY.SELF_SUFF(+1),EG.IMP.CONS.ZS(-1),3343,2169,0.915,0.962
-91,character_determination_civility,hours_worked,ILO.HOURS_WEEKLY_MALE(+1),ILO.HOURS_WEEKLY_TOTAL(+1),2166,1654,0.939,0.928
-92,character_determination_civility,hours_worked,ILO.HOURS_WEEKLY_MALE(+1),DERIVED.PWT_HOURS_WEEKLY(+1),1702,1423,0.740,0.718
-93,character_determination_civility,hours_worked,ILO.HOURS_WEEKLY_MALE(+1),OECD.HOURS_WEEKLY(+1),1101,1075,0.656,0.659
-94,character_determination_civility,hours_worked,ILO.HOURS_WEEKLY_TOTAL(+1),DERIVED.PWT_HOURS_WEEKLY(+1),1715,1433,0.817,0.803
-95,character_determination_civility,hours_worked,ILO.HOURS_WEEKLY_TOTAL(+1),OECD.HOURS_WEEKLY(+1),1102,1076,0.756,0.755
-96,character_determination_civility,hours_worked,DERIVED.PWT_HOURS_WEEKLY(+1),OECD.HOURS_WEEKLY(+1),1063,1039,0.934,0.934
-97,internal_conflict,protests_vdem,VDEM.v2cagenmob(-1),VDEM.v2cademmob(-1),4556,2412,0.727,0.741
-98,wealth_values_gap,gini,SI.POV.GINI(-1),PIP.GINI(-1),1866,1354,0.986,0.984
-99,wealth_values_gap,top10_income,WID.TOP10_INCOME(-1),SI.DST.10TH.10(-1),1849,1354,0.833,0.852
-100,wealth_values_gap,top10_income,WID.TOP10_INCOME(-1),PIP.DECILE10(-1),1861,1365,0.826,0.839
-101,wealth_values_gap,top10_income,SI.DST.10TH.10(-1),PIP.DECILE10(-1),1866,1354,0.990,0.988
-102,wealth_values_gap,polarization,VDEM.v2cacamps(-1),VDEM.v2smpolsoc(+1),4561,2417,0.681,0.659
-```
-
-
-
-    === 7. Per-year S-3 resolution summary (134 rows) ===
-
-
-
-```csv
-,gauge,leaf_path,component,kind,nominal_weight,n_years_live,live_span,codes_used,resolved_code,resolved_tier,latest_year_state,state,reason,rejected
-0,health_index,health_index,life_expectancy,,0.300000,27,2000..2026,SP.DYN.LE00.IN,SP.DYN.LE00.IN,exact,live,live,,
-1,health_index,health_index,food_insecurity,,0.150000,26,2001..2026,SN.ITK.DEFC.ZS,SN.ITK.DEFC.ZS,exact,live,live,,
-2,health_index,health_index,essential_health_services,,0.150000,27,2000..2026,SH.UHC.SRVS.CV.XD,SH.UHC.SRVS.CV.XD,substitute_source,live,live,,
-3,health_index,health_index,child_mortality,,0.100000,27,2000..2026,SH.DYN.MORT,SH.DYN.MORT,substitute_source,live,live,,
-4,health_index,health_index,homicide,,0.075000,27,2000..2026,VC.IHR.PSRC.P5,VC.IHR.PSRC.P5,substitute_source,live,live,,
-5,health_index,health_index,displaced_population,,0.075000,27,2000..2026,UNHCR.DISPLACED_PCT_POP,UNHCR.DISPLACED_PCT_POP,substitute_source,live,live,,
-6,health_index,health_index,air_pollution,,0.050000,27,2000..2026,EN.ATM.PM25.MC.M3,EN.ATM.PM25.MC.M3,substitute_source,live,live,,
-7,health_index,health_index,safely_managed_drinking_water,,0.050000,27,2000..2026,SH.H2O.SMDW.ZS,SH.H2O.SMDW.ZS,exact,live,live,,
-8,health_index,health_index,basic_sanitation,,0.050000,27,2000..2026,SH.STA.BASS.ZS,SH.STA.BASS.ZS,exact,live,live,,
-9,happiness_index,happiness_index,life_satisfaction,,1.000000,16,2011..2026,WHR.LIFE_LADDER,WHR.LIFE_LADDER,exact,live,live,,
-10,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,quality,,0.500000,27,2000..2026,DERIVED.PISA_MEAN,DERIVED.PISA_MEAN,exact,live,live,,
-11,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,attainment,,0.500000,27,2000..2026,HDR.MYS,HDR.MYS,substitute_source,live,live,,BAR.SCHL.25UP:DISCONTINUED
-12,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/labor_productivity_cost_adj,output_per_worker,,1.000000,27,2000..2026,PWT.RGDPO_PER_WORKER,PWT.RGDPO_PER_WORKER,exact,live,live,,
-13,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/working_hard,avg_hours,,0.666667,27,2000..2026,ILO.HOURS_WEEKLY_MALE,ILO.HOURS_WEEKLY_MALE,exact,live,live,,
-14,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/working_hard,dependency_ratio_10y_fwd_change,,0.333333,27,2000..2026,DERIVED.DEPENDENCY_RATIO_CHG_FWD10,DERIVED.DEPENDENCY_RATIO_CHG_FWD10,exact,live,live,,
-15,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,investment_pct_gdp,,0.176136,27,2000..2026,NE.GDI.FTOT.ZS,NE.GDI.FTOT.ZS,exact,live,live,,
-16,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,household_savings_rate,,0.176136,27,2000..2026,NY.GNS.ICTR.ZS,NY.GNS.ICTR.ZS,exact,live,live,,
-17,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,capital_productivity,,0.176136,20,2007..2026,DERIVED.CAPITAL_PRODUCTIVITY,DERIVED.CAPITAL_PRODUCTIVITY,exact,live,live,,
-18,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,capital_stock_growth,,0.176136,26,2001..2026,PWT.RKNA_GROWTH,PWT.RKNA_GROWTH,exact,live,live,,
-19,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,income_volatility,,0.147727,20,2007..2026,DERIVED.GDP_GROWTH_VOL10,DERIVED.GDP_GROWTH_VOL10,exact,live,live,,
-20,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,inflation_volatility,,0.147727,20,2007..2026,DERIVED.INFLATION_VOL10,DERIVED.INFLATION_VOL10,exact,live,live,,
-21,productivity_gauge,productivity_gauge/culture/corruption,transparency_index,,0.500000,27,2000..2026,"CC.EST, TI.CPI",TI.CPI,exact,live,live,,
-22,productivity_gauge,productivity_gauge/culture/corruption,surveys_diversion_funds,,0.166667,27,2000..2026,VDEM.v2exthftps,VDEM.v2exthftps,exact,live,live,,
-23,productivity_gauge,productivity_gauge/culture/corruption,surveys_irregular_payments,,0.166667,27,2000..2026,VDEM.v2excrptps,VDEM.v2excrptps,exact,live,live,,
-24,productivity_gauge,productivity_gauge/culture/corruption,surveys_favoritism,,0.166667,27,2000..2026,VDEM.v2clrspct,VDEM.v2clrspct,exact,live,live,,
-25,productivity_gauge,productivity_gauge/culture/bureaucracy,regulation_burden,,0.500000,27,2000..2026,RQ.EST,RQ.EST,proxy_concept,live,live,,IC.BRE.P1.RF:LOW_COVERAGE; IC.BRE.BE.OS:LOW_COVERAGE
-26,productivity_gauge,productivity_gauge/culture/bureaucracy,govt_effectiveness,,0.500000,27,2000..2026,GE.EST,GE.EST,proxy_concept,live,live,,IC.BRE.P3.OE:LOW_COVERAGE; IC.BRE.P2.PS:LOW_COVERAGE
-27,productivity_gauge,productivity_gauge/culture/rule_of_law,legal_frameworks_efficiency,,0.500000,27,2000..2026,VDEM.v2cltrnslw,VDEM.v2cltrnslw,exact,live,live,,
-28,productivity_gauge,productivity_gauge/culture/rule_of_law,rule_of_law_wgi,,0.500000,27,2000..2026,RL.EST,RL.EST,proxy_concept,live,live,,IC.BRE.DR.OS:LOW_COVERAGE; IC.BRE.P1.RF:LOW_COVERAGE
-29,productivity_gauge,productivity_gauge/culture/innovation,inputs_rd_spend,,0.250000,27,2000..2026,GB.XPD.RSDV.GD.ZS,GB.XPD.RSDV.GD.ZS,substitute_source,live,live,,
-30,productivity_gauge,productivity_gauge/culture/innovation,inputs_researchers,,0.250000,27,2000..2026,SP.POP.SCIE.RD.P6,SP.POP.SCIE.RD.P6,exact,live,live,,
-31,productivity_gauge,productivity_gauge/culture/innovation,outputs_patents,,0.125000,27,2000..2026,DERIVED.PER_CAPITA.IP.PAT.RESD,DERIVED.PER_CAPITA.IP.PAT.RESD,exact,live,live,,
-32,productivity_gauge,productivity_gauge/culture/innovation,outputs_royalties,,0.125000,27,2000..2026,DERIVED.ROYL_PAY_PCT_GDP,DERIVED.ROYL_PAY_PCT_GDP,exact,live,live,,
-33,productivity_gauge,productivity_gauge/culture/innovation,outputs_new_businesses,,0.062500,21,2006..2026,DERIVED.PER_CAPITA.IC_BUS_NREG,DERIVED.PER_CAPITA.IC_BUS_NREG,substitute_source,live,live,,
-34,productivity_gauge,productivity_gauge/culture/innovation,outputs_pct_creating_businesses,,0.062500,21,2006..2026,IC.BUS.NDNS.ZS,IC.BUS.NDNS.ZS,proxy_concept,live,live,,
-35,productivity_gauge,productivity_gauge/culture/innovation,outputs_trademarks,,0.062500,23,2004..2026,DERIVED.PER_CAPITA.IP_TMK_RSCT,DERIVED.PER_CAPITA.IP_TMK_RSCT,exact,live,live,,
-36,productivity_gauge,productivity_gauge/culture/innovation,outputs_major_websites,,0.062500,3,2024..2026,WIPO.NEW_MAJOR_WEBSITES,WIPO.NEW_MAJOR_WEBSITES,exact,live,live,,
-37,productivity_gauge,productivity_gauge/culture/self_sufficiency,hard_work_hours,,0.333333,27,2000..2026,ILO.HOURS_WEEKLY_MALE,ILO.HOURS_WEEKLY_MALE,exact,live,live,,
-38,productivity_gauge,productivity_gauge/culture/self_sufficiency,hard_work_lfpr,,0.111111,27,2000..2026,SL.TLF.CACT.MA.ZS,SL.TLF.CACT.MA.ZS,exact,live,live,,
-39,productivity_gauge,productivity_gauge/culture/self_sufficiency,gov_support_transfers,,0.166667,27,2000..2026,GC.XPN.TRFT.ZS,GC.XPN.TRFT.ZS,exact,live,live,,
-40,productivity_gauge,productivity_gauge/culture/self_sufficiency,gov_support_outlays,,0.166667,27,2000..2026,GC.XPN.TOTL.GD.ZS,GC.XPN.TOTL.GD.ZS,exact,live,live,,
-41,productivity_gauge,productivity_gauge/culture/self_sufficiency,rigidity_hiring_firing,,0.111111,19,2008..2026,OECD.EPL,OECD.EPL,exact,live,live,,
-42,productivity_gauge,productivity_gauge/culture/self_sufficiency,hard_work_retire_age,,0.111111,27,2000..2026,OECD.EFFECTIVE_RETIREMENT_AGE,OECD.EFFECTIVE_RETIREMENT_AGE,exact,live,live,,
-43,indebtedness_gauge,indebtedness_gauge/debt_levels_and_flow,gov_debt_gdp,,0.125000,27,2000..2026,BIS.TC.G.PCT_GDP,BIS.TC.G.PCT_GDP,exact,live,live,,
-44,indebtedness_gauge,indebtedness_gauge/debt_levels_and_flow,private_debt_gdp,,0.125000,27,2000..2026,BIS.TC.P.PCT_GDP,BIS.TC.P.PCT_GDP,exact,live,live,,
-45,indebtedness_gauge,indebtedness_gauge/debt_levels_and_flow,debt_growth_minus_income,,0.125000,22,2005..2026,DERIVED.DEBT_GROWTH_MINUS_INCOME_GROWTH,DERIVED.DEBT_GROWTH_MINUS_INCOME_GROWTH,exact,live,live,,
-46,indebtedness_gauge,indebtedness_gauge/debt_levels_and_flow,budget_balance,,0.125000,27,2000..2026,IMF.GGXCNL_NGDP,IMF.GGXCNL_NGDP,exact,live,live,,
-47,indebtedness_gauge,indebtedness_gauge/debt_levels_and_flow,current_account,,0.125000,27,2000..2026,IMF.BCA_NGDPD,IMF.BCA_NGDPD,exact,live,live,,
-48,indebtedness_gauge,indebtedness_gauge/debt_levels_and_flow,debt_service,,0.125000,27,2000..2026,GC.XPN.INTP.RV.ZS,GC.XPN.INTP.RV.ZS,exact,live,live,,
-49,indebtedness_gauge,indebtedness_gauge/debt_levels_and_flow,debt_rel_assets,,0.125000,27,2000..2026,IMF.GGXWDN_NGDP,IMF.GGXWDN_NGDP,proxy_concept,live,live,,
-50,indebtedness_gauge,indebtedness_gauge/debt_levels_and_flow,foreign_ccy_debt,,0.125000,24,2003..2026,DERIVED.QEDS_EXT_DEBT_PCT_GDP,DERIVED.QEDS_EXT_DEBT_PCT_GDP,substitute_source,live,live,,
-51,indebtedness_gauge,indebtedness_gauge/monetary_policy,inflation,,0.500000,27,2000..2026,IMF.PCPIPCH,IMF.PCPIPCH,exact,live,live,,
-52,indebtedness_gauge,indebtedness_gauge/monetary_policy,real_policy_rate,,0.500000,27,2000..2026,DERIVED.REAL_POLICY_RATE,DERIVED.REAL_POLICY_RATE,exact,live,live,,
-53,future_growth,future_growth/working_age_growth,working_age_pop_10y_fwd_growth,,1.000000,27,2000..2026,DERIVED.WORKING_AGE_GROWTH_FWD10,DERIVED.WORKING_AGE_GROWTH_FWD10,exact,live,live,,
-54,economic_output,strength_determinants/economic_output,gdp_ppp,size,0.750000,27,2000..2026,IMF.PPPGDP,IMF.PPPGDP,exact,live,live,,
-55,economic_output,strength_determinants/economic_output,gdp_pc_ppp,intensity,0.250000,27,2000..2026,IMF.PPPPC,IMF.PPPPC,exact,live,live,,
-56,financial_center,strength_determinants/financial_center,market_cap,size,0.100000,27,2000..2026,CM.MKT.LCAP.CD,CM.MKT.LCAP.CD,exact,live,live,,
-57,financial_center,strength_determinants/financial_center,traded_value,size,0.100000,27,2000..2026,CM.MKT.TRAD.CD,CM.MKT.TRAD.CD,exact,live,live,,
-58,financial_center,strength_determinants/financial_center,intl_debt_sec,size,0.100000,27,2000..2026,BIS.DEBT_SEC.OUTSTANDING,BIS.DEBT_SEC.OUTSTANDING,exact,live,live,,
-59,financial_center,strength_determinants/financial_center,banking_claims,size,0.100000,26,2001..2026,BIS.LBS.CROSSBORDER_CLAIMS,BIS.LBS.CROSSBORDER_CLAIMS,exact,live,live,,
-60,financial_center,strength_determinants/financial_center,fx_turnover,size,0.100000,26,2001..2026,BIS.FX_TURNOVER_VALUE,BIS.FX_TURNOVER_VALUE,exact,live,live,,
-61,financial_center,strength_determinants/financial_center,market_cap_gdp,intensity,0.250000,27,2000..2026,CM.MKT.LCAP.GD.ZS,CM.MKT.LCAP.GD.ZS,exact,live,live,,
-62,financial_center,strength_determinants/financial_center,turnover_ratio,intensity,0.250000,27,2000..2026,CM.MKT.TRNR,CM.MKT.TRNR,exact,live,live,,
-63,reserve_currency,strength_determinants/reserve_currency,cofer_share,,0.333333,27,2000..2026,DERIVED.RES_COFER_SHARE,DERIVED.RES_COFER_SHARE,exact,live,live,,
-64,reserve_currency,strength_determinants/reserve_currency,fx_share,,0.333333,26,2001..2026,DERIVED.RES_FX_SHARE,DERIVED.RES_FX_SHARE,exact,live,live,,
-65,reserve_currency,strength_determinants/reserve_currency,intl_debt_ccy_share,,0.333333,27,2000..2026,DERIVED.RES_DEBT_SHARE,DERIVED.RES_DEBT_SHARE,exact,live,live,,
-66,military,strength_determinants/military,mil_spend_usd,size,0.375000,27,2000..2026,MS.MIL.XPND.CD,MS.MIL.XPND.CD,exact,live,live,,
-67,military,strength_determinants/military,nuclear_stockpile,size,0.375000,27,2000..2026,FAS.NUCLEAR_STOCKPILE,FAS.NUCLEAR_STOCKPILE,exact,live,live,,
-68,military,strength_determinants/military,mil_spend_pc,intensity,0.250000,27,2000..2026,DERIVED.PER_CAPITA.MS.MIL.XPND.CD,DERIVED.PER_CAPITA.MS.MIL.XPND.CD,exact,live,live,,
-69,innovation_and_technology,strength_determinants/innovation_and_technology,patents_count,size,0.125000,27,2000..2026,IP.PAT.RESD,IP.PAT.RESD,exact,live,live,,
-70,innovation_and_technology,strength_determinants/innovation_and_technology,rd_spend_usd,size,0.125000,27,2000..2026,DERIVED.ABS.RD_SPEND_USD,DERIVED.ABS.RD_SPEND_USD,exact,live,live,,
-71,innovation_and_technology,strength_determinants/innovation_and_technology,researchers_total,size,0.125000,27,2000..2026,DERIVED.ABS.RESEARCHERS,DERIVED.ABS.RESEARCHERS,exact,live,live,,
-72,innovation_and_technology,strength_determinants/innovation_and_technology,royalties_received,size,0.125000,27,2000..2026,BX.GSR.ROYL.CD,BX.GSR.ROYL.CD,proxy_concept,live,live,,
-73,innovation_and_technology,strength_determinants/innovation_and_technology,rd_spend_gdp,intensity,0.125000,27,2000..2026,GB.XPD.RSDV.GD.ZS,GB.XPD.RSDV.GD.ZS,exact,live,live,,
-74,innovation_and_technology,strength_determinants/innovation_and_technology,researchers_per_capita,intensity,0.125000,27,2000..2026,SP.POP.SCIE.RD.P6,SP.POP.SCIE.RD.P6,exact,live,live,,
-75,innovation_and_technology,strength_determinants/innovation_and_technology,patents_per_capita,intensity,0.125000,27,2000..2026,DERIVED.PER_CAPITA.IP.PAT.RESD,DERIVED.PER_CAPITA.IP.PAT.RESD,exact,live,live,,
-76,innovation_and_technology,strength_determinants/innovation_and_technology,wipo_gii,intensity,0.125000,3,2024..2026,WIPO.GII_SCORE,WIPO.GII_SCORE,exact,live,live,,
-77,trade,strength_determinants/trade,exports_usd,size,0.500000,27,2000..2026,BX.GSR.GNFS.CD,BX.GSR.GNFS.CD,exact,live,live,,
-78,trade,strength_determinants/trade,merch_exports_usd,size,0.500000,27,2000..2026,TX.VAL.MRCH.CD.WT,TX.VAL.MRCH.CD.WT,exact,live,live,,
-79,trade,strength_determinants/trade,exports_pc,intensity,0.000000,27,2000..2026,DERIVED.PER_CAPITA.BX.GSR.GNFS.CD,DERIVED.PER_CAPITA.BX.GSR.GNFS.CD,exact,live,live,,
-80,education,strength_determinants/education,sec_enrolment,size,0.166667,27,2000..2026,SE.SEC.ENRL,SE.SEC.ENRL,exact,live,live,,
-81,education,strength_determinants/education,prm_enrolment,size,0.166667,27,2000..2026,SE.PRM.ENRL,SE.PRM.ENRL,exact,live,live,,
-82,education,strength_determinants/education,arwu_top500,size,0.166667,8,2019..2026,ARWU.TOP500_COUNT,ARWU.TOP500_COUNT,exact,live,live,,
-83,education,strength_determinants/education,pisa,intensity,0.083333,27,2000..2026,DERIVED.PISA_MEAN,DERIVED.PISA_MEAN,exact,live,live,,
-84,education,strength_determinants/education,years_schooling,intensity,0.083333,27,2000..2026,HDR.MYS,HDR.MYS,substitute_source,live,live,,BAR.SCHL.25UP:DISCONTINUED
-85,education,strength_determinants/education,ter_enrolment_ratio,intensity,0.083333,27,2000..2026,SE.TER.ENRR,SE.TER.ENRR,exact,live,live,,
-86,education,strength_determinants/education,sec_attainment_ratio,intensity,0.083333,27,2000..2026,SE.SEC.CUAT.UP.ZS,SE.SEC.CUAT.UP.ZS,exact,live,live,,
-87,education,strength_determinants/education,edu_spend_gdp,intensity,0.083333,27,2000..2026,SE.XPD.TOTL.GD.ZS,SE.XPD.TOTL.GD.ZS,exact,live,live,,
-88,education,strength_determinants/education,arwu_top100_pc,intensity,0.083333,8,2019..2026,DERIVED.PER_CAPITA.ARWU.TOP100_COUNT,DERIVED.PER_CAPITA.ARWU.TOP100_COUNT,exact,live,live,,
-89,infrastructure_and_investment,infrastructure_and_investment,gross_capital_formation_usd,size,0.125000,27,2000..2026,NE.GDI.FTOT.CD,NE.GDI.FTOT.CD,exact,live,live,,
-90,infrastructure_and_investment,infrastructure_and_investment,electricity_gen,size,0.125000,27,2000..2026,OWID.ELECTRICITY_GEN_TWH,OWID.ELECTRICITY_GEN_TWH,exact,live,live,,
-91,infrastructure_and_investment,infrastructure_and_investment,air_passengers,size,0.125000,27,2000..2026,IS.AIR.PSGR,IS.AIR.PSGR,exact,live,live,,
-92,infrastructure_and_investment,infrastructure_and_investment,air_freight,size,0.125000,27,2000..2026,IS.AIR.GOOD.MT.K1,IS.AIR.GOOD.MT.K1,exact,live,live,,
-93,infrastructure_and_investment,infrastructure_and_investment,investment_pct_gdp,intensity,0.100000,27,2000..2026,NE.GDI.FTOT.ZS,NE.GDI.FTOT.ZS,exact,live,live,,
-94,infrastructure_and_investment,infrastructure_and_investment,savings_pct_gdp,intensity,0.100000,27,2000..2026,NY.GNS.ICTR.ZS,NY.GNS.ICTR.ZS,exact,live,live,,
-95,infrastructure_and_investment,infrastructure_and_investment,port_connectivity,intensity,0.100000,21,2006..2026,UNCTAD.LSCI,UNCTAD.LSCI,substitute_source,live,live,,
-96,infrastructure_and_investment,infrastructure_and_investment,internet_users,intensity,0.100000,27,2000..2026,IT.NET.USER.ZS,IT.NET.USER.ZS,exact,live,live,,
-97,infrastructure_and_investment,infrastructure_and_investment,logistics_perf,intensity,0.100000,19,2007..2025,LP.LPI.OVRL.XQ,LP.LPI.OVRL.XQ,exact,inactive,live,inactive_in_2026:LT_MIN_CS(30),LP.LPI.OVRL.XQ:LT_MIN_CS(0<30)
-98,resource_allocation_efficiency,resource_allocation_efficiency,unemployment_rate,,0.250000,27,2000..2026,SL.UEM.TOTL.ZS,SL.UEM.TOTL.ZS,exact,live,live,,
-99,resource_allocation_efficiency,resource_allocation_efficiency,longterm_unemp_share,,0.250000,27,2000..2026,OECD.UNEMP_LONGTERM_SHARE,OECD.UNEMP_LONGTERM_SHARE,exact,live,live,,
-100,resource_allocation_efficiency,resource_allocation_efficiency,debt_growth_minus_income,,0.250000,22,2005..2026,DERIVED.DEBT_GROWTH_MINUS_INCOME_GROWTH,DERIVED.DEBT_GROWTH_MINUS_INCOME_GROWTH,exact,live,live,,
-101,resource_allocation_efficiency,resource_allocation_efficiency,labor_rigidity_epl,,0.250000,19,2008..2026,OECD.EPL,OECD.EPL,exact,live,live,,
-102,geology,geology,land_area,size,0.125000,27,2000..2026,AG.LND.TOTL.K2,AG.LND.TOTL.K2,exact,live,live,,
-103,geology,geology,energy_production,size,0.125000,27,2000..2026,EIA.ENERGY.PRODUCTION_QBTU,EIA.ENERGY.PRODUCTION_QBTU,exact,live,live,,
-104,geology,geology,food_production,size,0.125000,27,2000..2026,AG.PRD.CREL.MT,AG.PRD.CREL.MT,exact,live,live,,
-105,geology,geology,energy_self_suff,intensity,0.100000,27,2000..2026,EIA.ENERGY.SELF_SUFF,EIA.ENERGY.SELF_SUFF,exact,live,live,,
-106,geology,geology,net_exports_fuel,intensity,0.100000,27,2000..2026,DERIVED.NET_EXPORTS_FUEL_PCT_GDP,DERIVED.NET_EXPORTS_FUEL_PCT_GDP,exact,live,live,,
-107,geology,geology,net_exports_agri,intensity,0.100000,27,2000..2026,DERIVED.NET_EXPORTS_AGRI_PCT_GDP,DERIVED.NET_EXPORTS_AGRI_PCT_GDP,exact,live,live,,
-108,geology,geology,net_exports_food,intensity,0.100000,27,2000..2026,DERIVED.NET_EXPORTS_FOOD_PCT_GDP,DERIVED.NET_EXPORTS_FOOD_PCT_GDP,exact,live,live,,
-109,geology,geology,net_exports_metals,intensity,0.100000,27,2000..2026,DERIVED.NET_EXPORTS_MMTL_PCT_GDP,DERIVED.NET_EXPORTS_MMTL_PCT_GDP,exact,live,live,,
-110,geology,geology,freshwater_resources,size,0.125000,26,2000..2025,ER.H2O.INTR.K3,ER.H2O.INTR.K3,exact,inactive,live,inactive_in_2026:LT_MIN_CS(30),ER.H2O.INTR.K3:LT_MIN_CS(0<30)
-111,character_determination_civility,character_determination_civility,hours_worked,,0.250000,27,2000..2026,ILO.HOURS_WEEKLY_MALE,ILO.HOURS_WEEKLY_MALE,exact,live,live,,
-112,character_determination_civility,character_determination_civility,male_lfpr,,0.250000,27,2000..2026,SL.TLF.CACT.MA.ZS,SL.TLF.CACT.MA.ZS,exact,live,live,,
-113,character_determination_civility,character_determination_civility,gov_transfers,,0.250000,27,2000..2026,GC.XPN.TRFT.ZS,GC.XPN.TRFT.ZS,exact,live,live,,
-114,character_determination_civility,character_determination_civility,effective_retirement_age,,0.250000,27,2000..2026,OECD.EFFECTIVE_RETIREMENT_AGE,OECD.EFFECTIVE_RETIREMENT_AGE,exact,live,live,,
-115,governance_rule_of_law,governance_rule_of_law,rule_of_law_wgi,,0.250000,27,2000..2026,RL.EST,RL.EST,substitute_source,live,live,,
-116,governance_rule_of_law,governance_rule_of_law,corruption_wgi,,0.250000,27,2000..2026,CC.EST,CC.EST,substitute_source,live,live,,
-117,governance_rule_of_law,governance_rule_of_law,rule_of_law_vdem,,0.250000,27,2000..2026,VDEM.v2x_rule,VDEM.v2x_rule,substitute_source,live,live,,
-118,governance_rule_of_law,governance_rule_of_law,corruption_vdem,,0.250000,27,2000..2026,VDEM.v2x_corr,VDEM.v2x_corr,proxy_concept,live,live,,
-119,acts_of_nature,acts_of_nature,climate_vulnerability,,0.333333,27,2000..2026,NDGAIN.VULNERABILITY,NDGAIN.VULNERABILITY,proxy_concept,live,live,,
-120,acts_of_nature,acts_of_nature,disaster_readiness,,0.333333,27,2000..2026,NDGAIN.READINESS,NDGAIN.READINESS,substitute_source,live,live,,
-121,acts_of_nature,acts_of_nature,disaster_mortality_5y,,0.333333,25,2002..2026,DERIVED.EMDAT_DISASTER_MORT_5Y_PC,DERIVED.EMDAT_DISASTER_MORT_5Y_PC,exact,live,live,,
-122,internal_conflict,internal_conflict,protests_vdem,,0.200000,27,2000..2026,VDEM.v2cagenmob,VDEM.v2cagenmob,proxy_concept,live,live,,
-123,internal_conflict,internal_conflict,physical_violence_vdem,,0.200000,27,2000..2026,VDEM.v2x_clphy,VDEM.v2x_clphy,proxy_concept,live,live,,
-124,internal_conflict,internal_conflict,internal_conflict_deaths,,0.200000,27,2000..2026,DERIVED.PER_CAPITA.UCDP_CONFLICT_DEATHS,DERIVED.PER_CAPITA.UCDP_CONFLICT_DEATHS,substitute_source,live,live,,
-125,internal_conflict,internal_conflict,strikes_days_lost,,0.200000,27,2000..2026,DERIVED.PER_CAPITA.ILO_STRIKES_DAYS,DERIVED.PER_CAPITA.ILO_STRIKES_DAYS,exact,live,live,,
-126,internal_conflict,internal_conflict,strikes_count,,0.200000,27,2000..2026,DERIVED.PER_CAPITA.ILO_STRIKES_COUNT,DERIVED.PER_CAPITA.ILO_STRIKES_COUNT,exact,live,live,,
-127,wealth_values_gap,wealth_values_gap,gini,,0.142857,27,2000..2026,SI.POV.GINI,SI.POV.GINI,exact,live,live,,
-128,wealth_values_gap,wealth_values_gap,top1_income,,0.142857,27,2000..2026,WID.TOP1_INCOME,WID.TOP1_INCOME,exact,live,live,,
-129,wealth_values_gap,wealth_values_gap,top10_income,,0.142857,27,2000..2026,WID.TOP10_INCOME,WID.TOP10_INCOME,exact,live,live,,
-130,wealth_values_gap,wealth_values_gap,top1_wealth,,0.142857,27,2000..2026,WID.TOP1_WEALTH,WID.TOP1_WEALTH,exact,live,live,,
-131,wealth_values_gap,wealth_values_gap,top10_wealth,,0.142857,27,2000..2026,WID.TOP10_WEALTH,WID.TOP10_WEALTH,exact,live,live,,
-132,wealth_values_gap,wealth_values_gap,equal_distribution_resources,,0.142857,27,2000..2026,VDEM.v2xeg_eqdr,VDEM.v2xeg_eqdr,proxy_concept,live,live,,
-133,wealth_values_gap,wealth_values_gap,polarization,,0.142857,27,2000..2026,VDEM.v2cacamps,VDEM.v2cacamps,proxy_concept,live,live,,
-```
-
-
-
-    === 7b. Per-year S-3 non-live component-years (185 rows) ===
-
-
-
-```csv
-,gauge,leaf_path,component,kind,nominal_weight,year,resolved_code,resolved_tier,state,reason,rejected
-27,health_index,health_index,food_insecurity,,0.150000,2000,,,inactive,LT_MIN_CS(30),SN.ITK.DEFC.ZS:LT_MIN_CS(0<30); SN.ITK.MSFI.ZS:LT_MIN_CS(0<30)
-243,happiness_index,happiness_index,life_satisfaction,,1.000000,2000,,,inactive,LT_MIN_CS(30),WHR.LIFE_LADDER:LT_MIN_CS(0<30); WHR.CANTRIL_LADDER:LT_MIN_CS(0<30)
-244,happiness_index,happiness_index,life_satisfaction,,1.000000,2001,,,inactive,LT_MIN_CS(30),WHR.LIFE_LADDER:LT_MIN_CS(0<30); WHR.CANTRIL_LADDER:LT_MIN_CS(0<30)
-245,happiness_index,happiness_index,life_satisfaction,,1.000000,2002,,,inactive,LT_MIN_CS(30),WHR.LIFE_LADDER:LT_MIN_CS(0<30); WHR.CANTRIL_LADDER:LT_MIN_CS(0<30)
-246,happiness_index,happiness_index,life_satisfaction,,1.000000,2003,,,inactive,LT_MIN_CS(30),WHR.LIFE_LADDER:LT_MIN_CS(0<30); WHR.CANTRIL_LADDER:LT_MIN_CS(0<30)
-247,happiness_index,happiness_index,life_satisfaction,,1.000000,2004,,,inactive,LT_MIN_CS(30),WHR.LIFE_LADDER:LT_MIN_CS(0<30); WHR.CANTRIL_LADDER:LT_MIN_CS(0<30)
-248,happiness_index,happiness_index,life_satisfaction,,1.000000,2005,,,inactive,LT_MIN_CS(30),WHR.LIFE_LADDER:LT_MIN_CS(0<30); WHR.CANTRIL_LADDER:LT_MIN_CS(0<30)
-249,happiness_index,happiness_index,life_satisfaction,,1.000000,2006,,,inactive,LT_MIN_CS(30),WHR.LIFE_LADDER:LT_MIN_CS(0<30); WHR.CANTRIL_LADDER:LT_MIN_CS(0<30)
-250,happiness_index,happiness_index,life_satisfaction,,1.000000,2007,,,inactive,LT_MIN_CS(30),WHR.LIFE_LADDER:LT_MIN_CS(0<30); WHR.CANTRIL_LADDER:LT_MIN_CS(0<30)
-251,happiness_index,happiness_index,life_satisfaction,,1.000000,2008,,,inactive,LT_MIN_CS(30),WHR.LIFE_LADDER:LT_MIN_CS(0<30); WHR.CANTRIL_LADDER:LT_MIN_CS(0<30)
-252,happiness_index,happiness_index,life_satisfaction,,1.000000,2009,,,inactive,LT_MIN_CS(30),WHR.LIFE_LADDER:LT_MIN_CS(0<30); WHR.CANTRIL_LADDER:LT_MIN_CS(0<30)
-253,happiness_index,happiness_index,life_satisfaction,,1.000000,2010,,,inactive,LT_MIN_CS(30),WHR.LIFE_LADDER:LT_MIN_CS(0<30); WHR.CANTRIL_LADDER:LT_MIN_CS(0<30)
-459,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,capital_productivity,,0.176136,2000,,,inactive,LT_MIN_CS(30),DERIVED.CAPITAL_PRODUCTIVITY:LT_MIN_CS(0<30)
-460,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,capital_productivity,,0.176136,2001,,,inactive,LT_MIN_CS(30),DERIVED.CAPITAL_PRODUCTIVITY:LT_MIN_CS(0<30)
-461,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,capital_productivity,,0.176136,2002,,,inactive,LT_MIN_CS(30),DERIVED.CAPITAL_PRODUCTIVITY:LT_MIN_CS(0<30)
-462,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,capital_productivity,,0.176136,2003,,,inactive,LT_MIN_CS(30),DERIVED.CAPITAL_PRODUCTIVITY:LT_MIN_CS(0<30)
-463,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,capital_productivity,,0.176136,2004,,,inactive,LT_MIN_CS(30),DERIVED.CAPITAL_PRODUCTIVITY:LT_MIN_CS(0<30)
-464,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,capital_productivity,,0.176136,2005,,,inactive,LT_MIN_CS(30),DERIVED.CAPITAL_PRODUCTIVITY:LT_MIN_CS(0<30)
-465,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,capital_productivity,,0.176136,2006,,,inactive,LT_MIN_CS(30),DERIVED.CAPITAL_PRODUCTIVITY:LT_MIN_CS(0<30)
-486,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,capital_stock_growth,,0.176136,2000,,,inactive,LT_MIN_CS(30),PWT.RKNA_GROWTH:LT_MIN_CS(0<30)
-513,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,income_volatility,,0.147727,2000,,,inactive,LT_MIN_CS(30),DERIVED.GDP_GROWTH_VOL10:LT_MIN_CS(0<30)
-514,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,income_volatility,,0.147727,2001,,,inactive,LT_MIN_CS(30),DERIVED.GDP_GROWTH_VOL10:LT_MIN_CS(0<30)
-515,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,income_volatility,,0.147727,2002,,,inactive,LT_MIN_CS(30),DERIVED.GDP_GROWTH_VOL10:LT_MIN_CS(0<30)
-516,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,income_volatility,,0.147727,2003,,,inactive,LT_MIN_CS(30),DERIVED.GDP_GROWTH_VOL10:LT_MIN_CS(0<30)
-517,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,income_volatility,,0.147727,2004,,,inactive,LT_MIN_CS(30),DERIVED.GDP_GROWTH_VOL10:LT_MIN_CS(0<30)
-518,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,income_volatility,,0.147727,2005,,,inactive,LT_MIN_CS(30),DERIVED.GDP_GROWTH_VOL10:LT_MIN_CS(0<30)
-519,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,income_volatility,,0.147727,2006,,,inactive,LT_MIN_CS(30),DERIVED.GDP_GROWTH_VOL10:LT_MIN_CS(0<30)
-540,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,inflation_volatility,,0.147727,2000,,,inactive,LT_MIN_CS(30),DERIVED.INFLATION_VOL10:LT_MIN_CS(0<30)
-541,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,inflation_volatility,,0.147727,2001,,,inactive,LT_MIN_CS(30),DERIVED.INFLATION_VOL10:LT_MIN_CS(0<30)
-542,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,inflation_volatility,,0.147727,2002,,,inactive,LT_MIN_CS(30),DERIVED.INFLATION_VOL10:LT_MIN_CS(0<30)
-543,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,inflation_volatility,,0.147727,2003,,,inactive,LT_MIN_CS(30),DERIVED.INFLATION_VOL10:LT_MIN_CS(0<30)
-544,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,inflation_volatility,,0.147727,2004,,,inactive,LT_MIN_CS(30),DERIVED.INFLATION_VOL10:LT_MIN_CS(0<30)
-545,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,inflation_volatility,,0.147727,2005,,,inactive,LT_MIN_CS(30),DERIVED.INFLATION_VOL10:LT_MIN_CS(0<30)
-546,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,inflation_volatility,,0.147727,2006,,,inactive,LT_MIN_CS(30),DERIVED.INFLATION_VOL10:LT_MIN_CS(0<30)
-891,productivity_gauge,productivity_gauge/culture/innovation,outputs_new_businesses,,0.062500,2000,,,inactive,LT_MIN_CS(30),DERIVED.PER_CAPITA.IC_BUS_NREG:LT_MIN_CS(0<30)
-892,productivity_gauge,productivity_gauge/culture/innovation,outputs_new_businesses,,0.062500,2001,,,inactive,LT_MIN_CS(30),DERIVED.PER_CAPITA.IC_BUS_NREG:LT_MIN_CS(0<30)
-893,productivity_gauge,productivity_gauge/culture/innovation,outputs_new_businesses,,0.062500,2002,,,inactive,LT_MIN_CS(30),DERIVED.PER_CAPITA.IC_BUS_NREG:LT_MIN_CS(0<30)
-894,productivity_gauge,productivity_gauge/culture/innovation,outputs_new_businesses,,0.062500,2003,,,inactive,LT_MIN_CS(30),DERIVED.PER_CAPITA.IC_BUS_NREG:LT_MIN_CS(0<30)
-895,productivity_gauge,productivity_gauge/culture/innovation,outputs_new_businesses,,0.062500,2004,,,inactive,LT_MIN_CS(30),DERIVED.PER_CAPITA.IC_BUS_NREG:LT_MIN_CS(0<30)
-896,productivity_gauge,productivity_gauge/culture/innovation,outputs_new_businesses,,0.062500,2005,,,inactive,LT_MIN_CS(30),DERIVED.PER_CAPITA.IC_BUS_NREG:LT_MIN_CS(0<30)
-918,productivity_gauge,productivity_gauge/culture/innovation,outputs_pct_creating_businesses,,0.062500,2000,,,inactive,LT_MIN_CS(30),IC.BUS.NDNS.ZS:LT_MIN_CS(0<30)
-919,productivity_gauge,productivity_gauge/culture/innovation,outputs_pct_creating_businesses,,0.062500,2001,,,inactive,LT_MIN_CS(30),IC.BUS.NDNS.ZS:LT_MIN_CS(0<30)
-920,productivity_gauge,productivity_gauge/culture/innovation,outputs_pct_creating_businesses,,0.062500,2002,,,inactive,LT_MIN_CS(30),IC.BUS.NDNS.ZS:LT_MIN_CS(0<30)
-921,productivity_gauge,productivity_gauge/culture/innovation,outputs_pct_creating_businesses,,0.062500,2003,,,inactive,LT_MIN_CS(30),IC.BUS.NDNS.ZS:LT_MIN_CS(0<30)
-922,productivity_gauge,productivity_gauge/culture/innovation,outputs_pct_creating_businesses,,0.062500,2004,,,inactive,LT_MIN_CS(30),IC.BUS.NDNS.ZS:LT_MIN_CS(0<30)
-923,productivity_gauge,productivity_gauge/culture/innovation,outputs_pct_creating_businesses,,0.062500,2005,,,inactive,LT_MIN_CS(30),IC.BUS.NDNS.ZS:LT_MIN_CS(0<30)
-945,productivity_gauge,productivity_gauge/culture/innovation,outputs_trademarks,,0.062500,2000,,,inactive,LT_MIN_CS(30),DERIVED.PER_CAPITA.IP_TMK_RSCT:LT_MIN_CS(0<30)
-946,productivity_gauge,productivity_gauge/culture/innovation,outputs_trademarks,,0.062500,2001,,,inactive,LT_MIN_CS(30),DERIVED.PER_CAPITA.IP_TMK_RSCT:LT_MIN_CS(0<30)
-947,productivity_gauge,productivity_gauge/culture/innovation,outputs_trademarks,,0.062500,2002,,,inactive,LT_MIN_CS(30),DERIVED.PER_CAPITA.IP_TMK_RSCT:LT_MIN_CS(0<30)
-948,productivity_gauge,productivity_gauge/culture/innovation,outputs_trademarks,,0.062500,2003,,,inactive,LT_MIN_CS(30),DERIVED.PER_CAPITA.IP_TMK_RSCT:LT_MIN_CS(0<30)
+,alt_1,alt_2,leaves,overlap,target_overlap,spearman_global,spearman_target
+0,SN.ITK.DEFC.ZS(-1),SN.ITK.MSFI.ZS(-1),health_index,1197,695,0.849,0.695
+5,DERIVED.PISA_MEAN(+1),UIS.CR3(+1),"productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj, strength_determinants/education",328,304,0.427,0.442
+6,HD.HCI.HLOS(+1),UIS.CR3(+1),"productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj, strength_determinants/education",289,220,0.694,0.630
+15,HDR.EYS(+1),SE.TER.CUAT.BA.ZS(+1),productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,1296,842,0.753,0.657
+16,HD.HCI.EYRS(+1),SE.TER.CUAT.BA.ZS(+1),productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,295,200,0.754,0.627
+20,ILO.HOURS_WEEKLY_MALE(+1),OECD.HOURS_WEEKLY(+1),"productivity_gauge/what_you_pay_vs_what_you_get/working_hard, productivity_gauge/culture/self_sufficiency, character_determination_civility",1101,1075,0.656,0.659
+29,NY.GNS.ICTR.ZS(+1),OECD.HH_SAVINGS_RATE(+1),productivity_gauge/what_you_pay_vs_what_you_get/investing,838,812,0.365,0.384
+31,IMF.NGSD_NGDP(+1),OECD.HH_SAVINGS_RATE(+1),productivity_gauge/what_you_pay_vs_what_you_get/investing,850,824,0.381,0.399
+32,NY.GDS.TOTL.ZS(+1),OECD.HH_SAVINGS_RATE(+1),productivity_gauge/what_you_pay_vs_what_you_get/investing,850,824,0.369,0.395
+37,IC.BRE.P1.RF(+1),IC.BRE.BE.OS(+1),productivity_gauge/culture/bureaucracy,100,56,0.703,0.496
+38,IC.BRE.P1.RF(+1),RQ.EST(+1),productivity_gauge/culture/bureaucracy,100,56,0.745,0.476
+39,IC.BRE.BE.OS(+1),RQ.EST(+1),productivity_gauge/culture/bureaucracy,100,56,0.598,0.352
+40,IC.BRE.P3.OE(+1),IC.BRE.P2.PS(+1),productivity_gauge/culture/bureaucracy,100,56,0.740,0.580
+41,IC.BRE.P3.OE(+1),GE.EST(+1),productivity_gauge/culture/bureaucracy,100,56,0.719,0.642
+42,IC.BRE.P2.PS(+1),GE.EST(+1),productivity_gauge/culture/bureaucracy,100,56,0.740,0.526
+44,IC.BRE.DR.OS(+1),IC.BRE.P1.RF(+1),productivity_gauge/culture/rule_of_law,100,56,0.800,0.690
+45,IC.BRE.DR.OS(+1),RL.EST(+1),productivity_gauge/culture/rule_of_law,100,56,0.565,0.386
+46,IC.BRE.P1.RF(+1),RL.EST(+1),productivity_gauge/culture/rule_of_law,100,56,0.572,0.462
+47,DERIVED.ROYL_PAY_PCT_GDP(+1),DERIVED.ROYL_REC_PCT_GDP(+1),productivity_gauge/culture/innovation,2896,1862,0.629,0.640
+54,BIS.TC.N.PCT_GDP(-1),FS.AST.PRVT.GD.ZS(-1),indebtedness_gauge/debt_levels_and_flow,978,978,0.599,0.599
+58,DT.DOD.DECT.GN.ZS(-1),DT.TDS.DECT.EX.ZS(-1),indebtedness_gauge/debt_levels_and_flow,2853,1030,0.528,0.429
+60,DT.TDS.DECT.EX.ZS(-1),DERIVED.QEDS_EXT_DEBT_PCT_GDP(-1),indebtedness_gauge/debt_levels_and_flow,1174,628,0.445,0.513
+63,DERIVED.REAL_POLICY_RATE(+1),FR.INR.RINR(+1),indebtedness_gauge/monetary_policy,744,723,0.376,0.366
+64,DERIVED.MFS_REAL_RATE(+1),FR.INR.RINR(+1),indebtedness_gauge/monetary_policy,2866,1376,0.464,0.416
+79,VDEM.v2cacamps(-1),VDEM.v2smpolsoc(+1),wealth_values_gap,4561,2417,0.681,0.659
 ```
 
 
@@ -6025,7 +5387,6 @@ show("7b. Per-year S-3 non-live component-years", df_resolution[df_resolution["s
 
 ```python
 # 7b. [qa / audit] Validation Suite (V-1..V-5, Rank Monotonicity, Per-Year S-3 & Non-Halting Invariants)
-from collections import defaultdict
 from scipy.stats import spearmanr, pearsonr
 
 HIST_ASOF_YEAR = 2023
@@ -6331,7 +5692,7 @@ _rs_mismatch = _rs_cmp[
     | (_rs_cmp["n_comp_scored"] % _rs_cmp["_mult"] != 0)
     | ((_rs_cmp["n_comp_scored"] // _rs_cmp["_mult"]) != _rs_cmp["n_ranked"])
 ]
-if qa_check(_rs_mismatch.empty, f"rank_support mismatches found:\n{_rs_mismatch.head(20)}"):
+if qa_check(_rs_mismatch.empty, f"rank_support mismatches found:\n{_rs_mismatch}"):
     print("OK: rank_support vs component_scores exact per-year alignment verified.")
 
 # Provenance bounds across all output tables
@@ -6388,22 +5749,23 @@ APPENDIX_WEIGHTS = {
     "indebtedness_gauge/monetary_policy": {"inflation": 0.50, "real_policy_rate": 0.50},
 }
 
+_wl_ok = True
 for lp, tbl in APPENDIX_WEIGHTS.items():
     node = _get_node(RAY_DALIO_GAUGE_TREES, lp)
     tot = sum(tbl.values())
-    if node is None:
-        print(f"WARN: Missing path {lp}")
+    if not qa_check(node is not None, f"Missing weight-lock path {lp}"):
+        _wl_ok = False
         continue
     actual = {c["name"]: c["weight"] for c in node["components"]} if "components" in node else {k: v["weight"] for k, v in node["children"].items()}
     diffs = [abs(actual[k] - tbl[k] / tot) for k in tbl if k in actual]
     max_d = max(diffs) if diffs else 1.0
-    st = "OK" if len(diffs) == len(tbl) and max_d <= 0.005 else "WARN"
-    print(f"{st}: Weight lock {lp}: {len(diffs)}/{len(tbl)} matched, max_abs_diff={max_d:.4f}")
-
+    _wl_ok &= qa_check(len(diffs) == len(tbl) and max_d <= 0.005, f"Weight lock mismatch at {lp}: {len(diffs)}/{len(tbl)}, max_abs_diff={max_d:.4f}")
 _in_node = _get_node(RAY_DALIO_GAUGE_TREES, "productivity_gauge/culture/innovation")
 _in_inp = sum(c["weight"] for c in _in_node["components"] if c["name"].startswith("inputs_"))
 _in_out = sum(c["weight"] for c in _in_node["components"] if c["name"].startswith("outputs_"))
-print(f"{'OK' if abs(_in_inp - 0.5) < 1e-4 and abs(_in_out - 0.5) < 1e-4 else 'WARN'}: culture/innovation 50/50 split: inputs={_in_inp:.4f}, outputs={_in_out:.4f}")
+_wl_ok &= qa_check(abs(_in_inp - 0.5) < 1e-4 and abs(_in_out - 0.5) < 1e-4, f"culture/innovation 50/50 split failed: inputs={_in_inp:.4f}, outputs={_in_out:.4f}")
+if _wl_ok:
+    print(f"OK: All {len(APPENDIX_WEIGHTS)} weight locks + culture/innovation 50/50 split passed.")
 print("INFO: D15 Empire weights:", {k: round(v["weight"], 3) for k, v in RAY_DALIO_GAUGE_TREES["strength_determinants"]["children"].items()})
 print(f"INFO: V-1 QA invariant summary: {len(QA_FAILURES)} warnings/failures logged.")
 
@@ -6445,7 +5807,7 @@ def _parse_p135():
     SAF 0.10 0.12 12 30 7 17 23 11 0 0 6 3 12 0 1 0 0
     ARG 0.07 0.14 12 24 6 16 1 15 2 0 6 3 20 0 0 0 0
     """
-    cols = ["empT", "empQ", "EduT", "EduQ", "InnT", "InnQ", "CmpT", "MilT", "MilQ", "TrdT", "TrdQ", "EcoT", "EcoQ", "FinT", "FinQ", "ResT", "ResQ"]
+    cols = ["empT", "empQ", "EduT", "EduQ", "InnT", "InnQ", "CmpT", "MilT", "MilQ", "TrdT", "TrdQ", "EcoT", "EcoQ", "FinT", "FinQ", "ResT"]
     out = {c: {} for c in cols}
     for line in raw.strip().splitlines():
         parts = line.split()
@@ -6548,20 +5910,19 @@ def _eval_row(label, pct_series, z_series, ref_dict, is_z_ref=False, note=""):
     ]
     if len(common) < 5:
         return {
-            "comparison": label, "n": len(common), "rho_pct": np.nan, "rho_z": np.nan,
+            "comparison": label, "n": len(common), "rho": np.nan,
             "pearson_z": np.nan, "mae_z": np.nan, "strength": "insufficient_n", "note": note,
         }
     ref_v = [ref_dict[c] for c in common]
     pct_v = [pct_series[c] for c in common]
     z_v = [z_series[c] for c in common]
-    rho_pct = float(spearmanr(pct_v, ref_v)[0])
-    rho_z = float(spearmanr(z_v, ref_v)[0])
+    rho = float(spearmanr(pct_v, ref_v)[0])
     r_z = float(pearsonr(z_v, ref_v)[0]) if is_z_ref else np.nan
     mae_z = float(np.mean(np.abs(np.array(z_v) - np.array(ref_v)))) if is_z_ref else np.nan
-    strength = "strong" if rho_pct >= 0.7 else ("moderate" if rho_pct >= 0.4 else "weak")
+    strength = "strong" if rho >= 0.7 else ("moderate" if rho >= 0.4 else "weak")
     return {
         "comparison": label, "n": len(common),
-        "rho_pct": round(rho_pct, 3), "rho_z": round(rho_z, 3),
+        "rho": round(rho, 3),
         "pearson_z": round(r_z, 3) if pd.notna(r_z) else np.nan,
         "mae_z": round(mae_z, 3) if pd.notna(mae_z) else np.nan,
         "strength": strength, "note": note,
@@ -6583,12 +5944,6 @@ def _build_val_table(df_ns, df_qs, df_emp_q, yr):
     def _q_pair(path):
         return _qual_at(df_qs, path, yr, "score"), _qual_at(df_qs, path, yr, "score_z")
 
-    p1_avg_pct = pd.concat([
-        _node_at(df_ns, "strength_determinants", yr, "score"),
-        _node_at(df_ns, "health_index", yr, "score"),
-        _node_at(df_ns, "happiness_index", yr, "score"),
-        _node_at(df_ns, "future_growth", yr, "score"),
-    ], axis=1).mean(axis=1)
     p1_avg_z = pd.concat([
         _node_at(df_ns, "strength_determinants", yr, "score_z"),
         _node_at(df_ns, "health_index", yr, "score_z"),
@@ -6597,7 +5952,7 @@ def _build_val_table(df_ns, df_qs, df_emp_q, yr):
     ], axis=1).mean(axis=1)
 
     val_specs = [
-        # Appendix p.135 (23 / 18 sovereigns; ResQ removed as ResT-only)
+        # Appendix p.135 (23 / 18 sovereigns; Reserve Quality omitted as ResT-only)
         ("p.135 Empire Total (empT)", _emp_df["score"], _emp_df["score_z"], APPENDIX_REFERENCE["empT"], False, ""),
         ("p.135 Empire Quality (empQ)", _empQ_df["score"], _empQ_df["score_z"], APPENDIX_REFERENCE["empQ"], False, "6 intensity-enabled dets (ResT-only)"),
         ("p.135 Education Total (EduT)", *_n_pair("strength_determinants/education"), APPENDIX_REFERENCE["EduT"], False, ""),
@@ -6631,7 +5986,7 @@ def _build_val_table(df_ns, df_qs, df_emp_q, yr):
         # Part 1 Overview (p.2) & Per Capita Competitiveness (p.6)
         ("p.2 Health Gauge (Z)", *_n_pair("health_index"), APPENDIX_REFERENCE["p2_health"], True, "Part 1 Overview"),
         ("p.2 Happiness Gauge (Z)", *_n_pair("happiness_index"), APPENDIX_REFERENCE["p2_happy"], True, "Part 1 Overview"),
-        ("p.2 Average 4-Pillar (Z)", p1_avg_pct, p1_avg_z, APPENDIX_REFERENCE["p2_average"], True, "Strength+Health+Happy+FG"),
+        ("p.2 Average 4-Pillar (Z)", p1_avg_z, p1_avg_z, APPENDIX_REFERENCE["p2_average"], True, "Strength+Health+Happy+FG (Z-avg)"),
         ("p.6 Per Capita Competitiveness (%)", *_n_pair("strength_determinants/competitiveness"), APPENDIX_REFERENCE["p6_cmp"], False, "Part 1 Per Capita table"),
         # Current Readings Across Major Powers (pp.4-5 Z-scores, 23 sovereigns)
         ("p.4 Education (Z)", *_n_pair("strength_determinants/education"), APPENDIX_REFERENCE["p4_edu"], True, ""),
@@ -6669,28 +6024,14 @@ def _build_val_table(df_ns, df_qs, df_emp_q, yr):
     ]
     return pd.DataFrame([_eval_row(lbl, ps, zs, ref, is_z, nt) for lbl, ps, zs, ref, is_z, nt in val_specs])
 
-for _yr in sorted({HIST_ASOF_YEAR, TARGET_END_YEAR}):
-    _emp_df = df_node_scores[(df_node_scores["node_path"] == "strength_determinants") & (df_node_scores["year"] == _yr)].set_index("country_code")
-    _empQ_df = df_empire_quality[df_empire_quality["year"] == _yr].set_index("country_code")
-    print(f"\n=== V-1 EMPIRE SCORE SANITY ({_yr}) ===")
-    for lbl, df_sub, ref in [
-        ("Empire Total (all 23)", _emp_df, APPENDIX_REFERENCE["empT"]),
-        ("Empire Total (wp >= 0.6)", _emp_df[_emp_df["weight_present"] >= 0.6], APPENDIX_REFERENCE["empT"]),
-        ("Empire Quality (all 23)", _empQ_df, APPENDIX_REFERENCE["empQ"]),
-        ("Empire Quality (wp >= 0.6)", _empQ_df[_empQ_df["weight_present"] >= 0.6], APPENDIX_REFERENCE["empQ"]),
-    ]:
-        r = _eval_row(lbl, df_sub["score"], df_sub["score_z"], ref, is_z_ref=False)
-        print(f"INFO: {r['comparison']}: rho_pct={r['rho_pct']}, rho_z={r['rho_z']} (n={r['n']}, {r['strength']})")
-
 # V-2 & V-5 Validation Tables: 2023 (Report parity) and TARGET_END_YEAR
 df_val_2023 = _build_val_table(df_node_scores, df_quality_scores, df_empire_quality, HIST_ASOF_YEAR)
 df_val_cur = _build_val_table(df_node_scores, df_quality_scores, df_empire_quality, TARGET_END_YEAR)
 df_val = df_val_2023.merge(
-    df_val_cur[["comparison", "n", "rho_pct", "rho_z", "pearson_z", "mae_z", "strength"]].rename(
+    df_val_cur[["comparison", "n", "rho", "pearson_z", "mae_z", "strength"]].rename(
         columns={
             "n": f"n_{TARGET_END_YEAR}",
-            "rho_pct": f"rho_pct_{TARGET_END_YEAR}",
-            "rho_z": f"rho_z_{TARGET_END_YEAR}",
+            "rho": f"rho_{TARGET_END_YEAR}",
             "pearson_z": f"pearson_z_{TARGET_END_YEAR}",
             "mae_z": f"mae_z_{TARGET_END_YEAR}",
             "strength": f"str_{TARGET_END_YEAR}",
@@ -6703,7 +6044,6 @@ display(df_val)
 
 # --- V-3: Empire Score Sensitivities (HIST_ASOF_YEAR = 2023) ---
 print(f"\n=== V-3 EMPIRE SCORE SENSITIVITIES ({HIST_ASOF_YEAR}) ===")
-_emp_23 = df_node_scores[(df_node_scores["node_path"] == "strength_determinants") & (df_node_scores["year"] == HIST_ASOF_YEAR)].set_index("country_code")
 _dets = list(EMPIRE_RAW.keys())
 _eq_emp_pct = pd.concat([_node_at(df_node_scores, f"strength_determinants/{d}", HIST_ASOF_YEAR, "score").rename(d) for d in _dets], axis=1).mean(axis=1)
 _eq_emp_z = pd.concat([_node_at(df_node_scores, f"strength_determinants/{d}", HIST_ASOF_YEAR, "score_z").rename(d) for d in _dets], axis=1).mean(axis=1)
@@ -6717,62 +6057,13 @@ _cmp_comp_z = pd.concat([
     _node_at(df_node_scores, "productivity_gauge/culture", HIST_ASOF_YEAR, "score_z").rename("cul"),
     _node_at(df_node_scores, "infrastructure_and_investment", HIST_ASOF_YEAR, "score_z").rename("inv"),
 ], axis=1).mean(axis=1)
-_cmp_only_pct = _node_at(df_node_scores, "strength_determinants/competitiveness", HIST_ASOF_YEAR, "score")
-_cmp_only_z = _node_at(df_node_scores, "strength_determinants/competitiveness", HIST_ASOF_YEAR, "score_z")
 
 display(pd.DataFrame([
-    _eval_row("Empire D15 weights vs empT", _emp_23["score"], _emp_23["score_z"], APPENDIX_REFERENCE["empT"], False, f"n={len([c for c in DALIO_24 if c in _emp_23.index])}/23"),
     _eval_row("Empire Equal 1/8 weights vs empT", _eq_emp_pct, _eq_emp_z, APPENDIX_REFERENCE["empT"], False, "Equal-weight sensitivity"),
-    _eval_row("Competitiveness only vs p.135 CmpT", _cmp_only_pct, _cmp_only_z, APPENDIX_REFERENCE["CmpT"], False, "Tree mapping vs p.135 header"),
-    _eval_row("Competitiveness only vs p.4 Competitiveness (Z)", _cmp_only_pct, _cmp_only_z, APPENDIX_REFERENCE["p4_cmp"], True, "Matches Part 1 Z-score"),
     _eval_row("Comp+Culture+Invest composite vs p.135 CmpT", _cmp_comp_pct, _cmp_comp_z, APPENDIX_REFERENCE["CmpT"], False, "p.135 header sensitivity"),
 ]))
 
-# --- V-4: Dalio-35 Validation Pass (min_cross_section=20, write_outputs=False) ---
-print(f"\n=== V-4 DALIO-35 VALIDATION PASS ({HIST_ASOF_YEAR}) ===")
-dalio35_universe = [c for c in DALIO_35 if c in UNIVERSE]
-_scr_map = df_screen.set_index("indicator_code").to_dict("index")
-d35_comp, d35_node, _, _ = run_gauge_engine(
-    df_full, RAY_DALIO_GAUGE_TREES, year_floor=YEAR_FLOOR, target_end_year=TARGET_END_YEAR,
-    min_cross_section=20, universe=dalio35_universe, ineligible=INELIGIBLE,
-    s2_pass_set=_S2_PASS_SET, screen_map=_scr_map, ucdp_synth_keys=UCDP_SYNTHETIC_ZERO_KEYS,
-    write_outputs=False, knn_neighbors=10, min_non_synth_obs=5,
-)
-d35_qual = quality_only_scores(d35_comp, RAY_DALIO_GAUGE_TREES, min_cross_section=20)
-d35_empQ = empire_quality_scores(d35_qual, empire_raw=EMPIRE_RAW, min_cross_section=20)
-
-d35_specs = [
-    ("p.135 Empire Total (empT)", _node_at(d35_node, "strength_determinants", HIST_ASOF_YEAR, "score"), _node_at(d35_node, "strength_determinants", HIST_ASOF_YEAR, "score_z"), APPENDIX_REFERENCE["empT"], False),
-    ("p.135 Empire Quality (empQ)", d35_empQ[d35_empQ["year"] == HIST_ASOF_YEAR].set_index("country_code")["score"], d35_empQ[d35_empQ["year"] == HIST_ASOF_YEAR].set_index("country_code")["score_z"], APPENDIX_REFERENCE["empQ"], False),
-    ("p.135 Education Total (EduT)", _node_at(d35_node, "strength_determinants/education", HIST_ASOF_YEAR, "score"), _node_at(d35_node, "strength_determinants/education", HIST_ASOF_YEAR, "score_z"), APPENDIX_REFERENCE["EduT"], False),
-    ("p.135 Education Quality (EduQ)", _qual_at(d35_qual, "strength_determinants/education", HIST_ASOF_YEAR, "score"), _qual_at(d35_qual, "strength_determinants/education", HIST_ASOF_YEAR, "score_z"), APPENDIX_REFERENCE["EduQ"], False),
-    ("p.135 Innovation Total (InnT)", _node_at(d35_node, "strength_determinants/innovation_and_technology", HIST_ASOF_YEAR, "score"), _node_at(d35_node, "strength_determinants/innovation_and_technology", HIST_ASOF_YEAR, "score_z"), APPENDIX_REFERENCE["InnT"], False),
-    ("p.135 Innovation Quality (InnQ)", _qual_at(d35_qual, "strength_determinants/innovation_and_technology", HIST_ASOF_YEAR, "score"), _qual_at(d35_qual, "strength_determinants/innovation_and_technology", HIST_ASOF_YEAR, "score_z"), APPENDIX_REFERENCE["InnQ"], False),
-    ("p.135 Competitiveness Total (CmpT)", _node_at(d35_node, "strength_determinants/competitiveness", HIST_ASOF_YEAR, "score"), _node_at(d35_node, "strength_determinants/competitiveness", HIST_ASOF_YEAR, "score_z"), APPENDIX_REFERENCE["CmpT"], False),
-    ("p.135 Military Total (MilT)", _node_at(d35_node, "strength_determinants/military", HIST_ASOF_YEAR, "score"), _node_at(d35_node, "strength_determinants/military", HIST_ASOF_YEAR, "score_z"), APPENDIX_REFERENCE["MilT"], False),
-    ("p.135 Military Quality (MilQ)", _qual_at(d35_qual, "strength_determinants/military", HIST_ASOF_YEAR, "score"), _qual_at(d35_qual, "strength_determinants/military", HIST_ASOF_YEAR, "score_z"), APPENDIX_REFERENCE["MilQ"], False),
-    ("p.135 Trade Total (TrdT)", _node_at(d35_node, "strength_determinants/trade", HIST_ASOF_YEAR, "score"), _node_at(d35_node, "strength_determinants/trade", HIST_ASOF_YEAR, "score_z"), APPENDIX_REFERENCE["TrdT"], False),
-    ("p.135 Trade Quality (TrdQ)", _qual_at(d35_qual, "strength_determinants/trade", HIST_ASOF_YEAR, "score"), _qual_at(d35_qual, "strength_determinants/trade", HIST_ASOF_YEAR, "score_z"), APPENDIX_REFERENCE["TrdQ"], False),
-    ("p.135 Economic Output Total (EcoT)", _node_at(d35_node, "strength_determinants/economic_output", HIST_ASOF_YEAR, "score"), _node_at(d35_node, "strength_determinants/economic_output", HIST_ASOF_YEAR, "score_z"), APPENDIX_REFERENCE["EcoT"], False),
-    ("p.135 Economic Output Quality (EcoQ)", _qual_at(d35_qual, "strength_determinants/economic_output", HIST_ASOF_YEAR, "score"), _qual_at(d35_qual, "strength_determinants/economic_output", HIST_ASOF_YEAR, "score_z"), APPENDIX_REFERENCE["EcoQ"], False),
-    ("p.135 Financial Center Total (FinT)", _node_at(d35_node, "strength_determinants/financial_center", HIST_ASOF_YEAR, "score"), _node_at(d35_node, "strength_determinants/financial_center", HIST_ASOF_YEAR, "score_z"), APPENDIX_REFERENCE["FinT"], False),
-    ("p.135 Financial Center Quality (FinQ)", _qual_at(d35_qual, "strength_determinants/financial_center", HIST_ASOF_YEAR, "score"), _qual_at(d35_qual, "strength_determinants/financial_center", HIST_ASOF_YEAR, "score_z"), APPENDIX_REFERENCE["FinQ"], False),
-    ("p.135 Reserve Currency Total (ResT)", _node_at(d35_node, "strength_determinants/reserve_currency", HIST_ASOF_YEAR, "score"), _node_at(d35_node, "strength_determinants/reserve_currency", HIST_ASOF_YEAR, "score_z"), APPENDIX_REFERENCE["ResT"], False),
-    ("p.4 Competitiveness (Z)", _node_at(d35_node, "strength_determinants/competitiveness", HIST_ASOF_YEAR, "score"), _node_at(d35_node, "strength_determinants/competitiveness", HIST_ASOF_YEAR, "score_z"), APPENDIX_REFERENCE["p4_cmp"], True),
-    ("p.4 Geology (Z)", _node_at(d35_node, "geology", HIST_ASOF_YEAR, "score"), _node_at(d35_node, "geology", HIST_ASOF_YEAR, "score_z"), APPENDIX_REFERENCE["p4_geo"], True),
-    ("p.4 Governance/RoL (Z)", _node_at(d35_node, "governance_rule_of_law", HIST_ASOF_YEAR, "score"), _node_at(d35_node, "governance_rule_of_law", HIST_ASOF_YEAR, "score_z"), APPENDIX_REFERENCE["p4_gov"], True),
-    ("p.4 Happiness Index (Z)", _node_at(d35_node, "happiness_index", HIST_ASOF_YEAR, "score"), _node_at(d35_node, "happiness_index", HIST_ASOF_YEAR, "score_z"), APPENDIX_REFERENCE["p4_happy"], True),
-    ("p.4 Health Index (Z)", _node_at(d35_node, "health_index", HIST_ASOF_YEAR, "score"), _node_at(d35_node, "health_index", HIST_ASOF_YEAR, "score_z"), APPENDIX_REFERENCE["p4_health"], True),
-    ("p.4 Wealth/Values Gap (Z)", _node_at(d35_node, "wealth_values_gap", HIST_ASOF_YEAR, "score"), _node_at(d35_node, "wealth_values_gap", HIST_ASOF_YEAR, "score_z"), APPENDIX_REFERENCE["p4_wvg"], True),
-]
-df_d35 = pd.DataFrame([_eval_row(lbl, ps, zs, r, is_z) for lbl, ps, zs, r, is_z in d35_specs]).rename(
-    columns={"n": "n_d35", "rho_pct": "rho_pct_d35", "rho_z": "rho_z_d35", "pearson_z": "pearson_z_d35", "strength": "str_d35"}
-)
-df_u250 = df_val_2023[["comparison", "n", "rho_pct", "rho_z", "pearson_z", "strength"]].copy()
-df_sbs = df_u250.merge(df_d35[["comparison", "n_d35", "rho_pct_d35", "rho_z_d35", "pearson_z_d35", "str_d35"]], on="comparison")
-display(df_sbs)
-
-# --- Provenance Distributions: weight_present vs imputed_share across DALIO_24, DALIO_35, UNIVERSE ---
+# --- Provenance Distributions: weight_present vs imputed_share across DALIO_35, UNIVERSE ---
 print(f"\n=== PROVENANCE SUMMARY: weight_present vs imputed_share ({TARGET_END_YEAR}) ===")
 _prov_nodes = [
     "strength_determinants", "productivity_gauge", "indebtedness_gauge",
@@ -6786,7 +6077,7 @@ _prov_all = pd.concat([
     _eq_cur[["country_code", "node_path", "weight_present", "imputed_share"]],
 ], ignore_index=True)
 
-for grp_name, grp_set in [("DALIO_24", set(DALIO_24)), ("DALIO_35", set(DALIO_35)), ("UNIVERSE", set(UNIVERSE))]:
+for grp_name, grp_set in [("DALIO_35", set(DALIO_35)), ("UNIVERSE", set(UNIVERSE))]:
     sub_g = _prov_all[_prov_all["country_code"].isin(grp_set)]
     for np_name, g in sub_g.groupby("node_path"):
         _prov_rows.append({
@@ -6819,106 +6110,81 @@ display(pd.DataFrame(_prov_rows).sort_values(["cohort", "gauge"]))
     OK: Provenance bounds (0 <= wp, imp; wp + imp <= 1.0) verified across all tables.
     INFO: Eurozone-5 monetary_policy (inflation + real_policy_rate) observed in 2026: 10/10
     OK: Kinded leaves with quality_weight sum != 1.0: none
-    OK: Weight lock health_index: 9/9 matched, max_abs_diff=0.0000
-    OK: Weight lock future_growth: 2/2 matched, max_abs_diff=0.0000
-    OK: Weight lock future_growth/growth_per_worker: 2/2 matched, max_abs_diff=0.0000
-    OK: Weight lock productivity_gauge: 2/2 matched, max_abs_diff=0.0000
-    OK: Weight lock productivity_gauge/what_you_pay_vs_what_you_get: 4/4 matched, max_abs_diff=0.0000
-    OK: Weight lock productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj: 2/2 matched, max_abs_diff=0.0000
-    OK: Weight lock productivity_gauge/what_you_pay_vs_what_you_get/labor_productivity_cost_adj: 1/1 matched, max_abs_diff=0.0000
-    OK: Weight lock productivity_gauge/what_you_pay_vs_what_you_get/working_hard: 2/2 matched, max_abs_diff=0.0000
-    OK: Weight lock productivity_gauge/what_you_pay_vs_what_you_get/investing: 6/6 matched, max_abs_diff=0.0000
-    OK: Weight lock productivity_gauge/culture: 5/5 matched, max_abs_diff=0.0000
-    OK: Weight lock productivity_gauge/culture/corruption: 4/4 matched, max_abs_diff=0.0000
-    OK: Weight lock indebtedness_gauge: 2/2 matched, max_abs_diff=0.0000
-    OK: Weight lock indebtedness_gauge/monetary_policy: 2/2 matched, max_abs_diff=0.0000
-    OK: culture/innovation 50/50 split: inputs=0.5000, outputs=0.5000
+    OK: All 13 weight locks + culture/innovation 50/50 split passed.
     INFO: D15 Empire weights: {'economic_output': 0.16, 'financial_center': 0.16, 'reserve_currency': 0.128, 'military': 0.128, 'innovation_and_technology': 0.128, 'trade': 0.106, 'education': 0.106, 'competitiveness': 0.085}
     INFO: V-1 QA invariant summary: 0 warnings/failures logged.
-    
-    === V-1 EMPIRE SCORE SANITY (2023) ===
-    INFO: Empire Total (all 23): rho_pct=0.812, rho_z=0.812 (n=23, strong)
-    INFO: Empire Total (wp >= 0.6): rho_pct=0.812, rho_z=0.812 (n=23, strong)
-    INFO: Empire Quality (all 23): rho_pct=0.946, rho_z=0.946 (n=23, strong)
-    INFO: Empire Quality (wp >= 0.6): rho_pct=0.946, rho_z=0.946 (n=23, strong)
-    
-    === V-1 EMPIRE SCORE SANITY (2026) ===
-    INFO: Empire Total (all 23): rho_pct=0.833, rho_z=0.833 (n=23, strong)
-    INFO: Empire Total (wp >= 0.6): rho_pct=0.833, rho_z=0.833 (n=23, strong)
-    INFO: Empire Quality (all 23): rho_pct=0.934, rho_z=0.934 (n=23, strong)
-    INFO: Empire Quality (wp >= 0.6): rho_pct=0.934, rho_z=0.934 (n=23, strong)
     
     === V-2 & V-5 FULL REPORT VALIDATION (2023 & 2026) ===
 
 
 
 ```csv
-,comparison,n,rho_pct,rho_z,pearson_z,mae_z,strength,note,n_2026,rho_pct_2026,rho_z_2026,pearson_z_2026,mae_z_2026,str_2026
-0,p.135 Empire Total (empT),23,0.812,0.812,NaN,NaN,strong,,23,0.833,0.833,NaN,NaN,strong
-1,p.135 Empire Quality (empQ),23,0.946,0.946,NaN,NaN,strong,6 intensity-enabled dets (ResT-only),23,0.934,0.934,NaN,NaN,strong
-2,p.135 Education Total (EduT),23,0.870,0.870,NaN,NaN,strong,,23,0.845,0.845,NaN,NaN,strong
-3,p.135 Education Quality (EduQ),23,0.883,0.883,NaN,NaN,strong,,23,0.884,0.884,NaN,NaN,strong
-4,p.135 Innovation Total (InnT),23,0.965,0.965,NaN,NaN,strong,,23,0.966,0.966,NaN,NaN,strong
-5,p.135 Innovation Quality (InnQ),23,0.919,0.919,NaN,NaN,strong,,23,0.924,0.924,NaN,NaN,strong
-6,p.135 Competitiveness Total (CmpT),23,0.072,0.072,NaN,NaN,weak,p.135 Comp+Cul+Inv header,23,0.058,0.058,NaN,NaN,weak
-7,p.135 Military Total (MilT),23,0.674,0.674,NaN,NaN,moderate,,23,0.634,0.634,NaN,NaN,moderate
-8,p.135 Military Quality (MilQ),23,0.939,0.939,NaN,NaN,strong,,23,0.917,0.917,NaN,NaN,strong
-9,p.135 Trade Total (TrdT),23,0.951,0.951,NaN,NaN,strong,size_share=1.0,23,0.953,0.953,NaN,NaN,strong
-10,p.135 Trade Quality (TrdQ),23,0.964,0.964,NaN,NaN,strong,,23,0.979,0.979,NaN,NaN,strong
-11,p.135 Economic Output Total (EcoT),23,0.535,0.535,NaN,NaN,moderate,,23,0.614,0.614,NaN,NaN,moderate
-12,p.135 Economic Output Quality (EcoQ),23,0.990,0.990,NaN,NaN,strong,,23,0.990,0.990,NaN,NaN,strong
-13,p.135 Financial Center Total (FinT),23,0.858,0.858,NaN,NaN,strong,,23,0.768,0.768,NaN,NaN,strong
-14,p.135 Financial Center Quality (FinQ),23,0.478,0.478,NaN,NaN,moderate,,23,0.432,0.432,NaN,NaN,moderate
-15,p.135 Reserve Currency Total (ResT),18,0.835,0.835,NaN,NaN,strong,ResT-only,18,0.835,0.835,NaN,NaN,strong
-16,p.150 Productivity impact,35,0.712,0.712,NaN,NaN,strong,Income-adjusted,35,0.664,0.664,NaN,NaN,moderate
-17,p.151 Indebtedness impact,35,0.539,0.539,NaN,NaN,moderate,75/25; 2 monetary comps,35,0.473,0.473,NaN,NaN,moderate
-18,p.159 What-you-pay-vs-get,35,0.860,0.860,NaN,NaN,strong,Income-adjusted,35,0.868,0.868,NaN,NaN,strong
-19,p.170 Culture impact,35,0.491,0.491,NaN,NaN,moderate,5 equal pillars (uniform log1p OLS),35,0.518,0.518,NaN,NaN,moderate
-20,p.146 Real GDP growth (Future Growth),35,0.736,0.736,NaN,NaN,strong,25% WA + 75% GPW,35,0.735,0.735,NaN,NaN,strong
-21,p.149 Growth/worker (GPW),35,0.636,0.636,NaN,NaN,moderate,65% Prod + 35% Debt,35,0.627,0.627,NaN,NaN,moderate
-22,p.164 Edu cost-qual (cost ratio log),34,0.881,0.881,NaN,NaN,strong,ln(y) - ln(NGDPDPC),34,0.884,0.884,NaN,NaN,strong
-23,p.165 Labor prod cost (log ratio),35,0.877,0.877,NaN,NaN,strong,ln(y) - ln(NGDPDPC),35,0.885,0.885,NaN,NaN,strong
-24,p.172 Culture: Corruption (35),35,0.833,0.833,NaN,NaN,strong,OLS resid,35,0.860,0.860,NaN,NaN,strong
-25,p.174 Culture: Bureaucracy (35),35,0.453,0.453,NaN,NaN,moderate,OLS resid,35,0.485,0.485,NaN,NaN,moderate
-26,p.176 Culture: Rule of Law (35),35,0.390,0.390,NaN,NaN,weak,OLS resid,35,0.346,0.346,NaN,NaN,weak
-27,p.180 Culture: Innovation (35),35,0.717,0.717,NaN,NaN,strong,uniform log1p OLS resid,35,0.673,0.673,NaN,NaN,moderate
-28,p.182 Culture: Self-Sufficiency (35),35,0.794,0.794,NaN,NaN,strong,OLS resid,35,0.847,0.847,NaN,NaN,strong
-29,p.2 Health Gauge (Z),23,0.976,0.976,0.990,0.736,strong,Part 1 Overview,23,0.977,0.977,0.986,0.746,strong
-30,p.2 Happiness Gauge (Z),23,0.645,0.645,0.719,0.340,moderate,Part 1 Overview,23,0.625,0.625,0.705,0.344,moderate
-31,p.2 Average 4-Pillar (Z),23,0.673,0.828,0.845,0.527,moderate,Strength+Health+Happy+FG,23,0.652,0.789,0.828,0.492,moderate
-32,p.6 Per Capita Competitiveness (%),23,0.388,0.388,NaN,NaN,weak,Part 1 Per Capita table,23,0.411,0.411,NaN,NaN,moderate
-33,p.4 Education (Z),23,0.881,0.881,0.819,2.610,strong,,23,0.866,0.866,0.837,2.597,strong
-34,p.4 Innovation & Tech (Z),23,0.983,0.983,0.878,2.379,strong,,23,0.979,0.979,0.843,2.425,strong
-35,p.4 Competitiveness (Z),23,0.852,0.852,0.920,0.487,strong,Matches WYPvG,23,0.894,0.894,0.925,0.528,strong
-36,p.4 Military (Z),23,0.671,0.671,0.794,2.184,moderate,,23,0.632,0.632,0.789,2.193,moderate
-37,p.4 Trade (Z),23,0.975,0.975,0.863,2.246,strong,,23,0.983,0.983,0.876,2.246,strong
-38,p.4 Economic Output (Z),23,0.516,0.516,0.688,2.336,moderate,,23,0.595,0.595,0.760,2.336,moderate
-39,p.4 Financial Center (Z),23,0.930,0.930,0.753,2.585,strong,,23,0.882,0.882,0.757,2.583,strong
-40,p.4 Reserve Currency (Z),18,0.835,0.835,0.546,1.846,strong,,18,0.835,0.835,0.542,1.872,strong
-41,p.4 Geology (Z),23,0.855,0.855,0.851,1.036,strong,Standalone,23,0.872,0.872,0.845,0.942,strong
-42,p.4 Resource Alloc Eff (Z),23,0.475,0.475,0.573,1.225,moderate,Standalone,23,0.516,0.516,0.573,1.154,moderate
-43,p.4 Acts of Nature (Z),23,0.748,0.748,0.655,1.165,strong,Standalone,23,0.716,0.716,0.681,1.165,strong
-44,p.4 Infrastructure & Inv (Z),23,0.910,0.910,0.895,2.278,strong,Standalone,23,0.735,0.735,0.856,2.293,strong
-45,p.4 Character/Civility (Z),23,0.859,0.859,0.777,1.152,strong,Standalone,23,0.891,0.891,0.863,1.067,strong
-46,p.4 Governance/RoL (Z),23,0.852,0.852,0.798,0.992,strong,Standalone,23,0.845,0.845,0.801,0.957,strong
-47,p.4 Productivity (Z),23,0.706,0.706,0.831,0.905,strong,Income-adjusted,23,0.706,0.706,0.818,0.927,strong
-48,p.4 What-you-pay-vs-get (Z),23,0.855,0.855,0.923,0.707,strong,Income-adjusted,23,0.888,0.888,0.926,0.736,strong
-49,p.4 Education Prod (Z),22,0.842,0.842,0.751,1.172,strong,22 sovereigns (ZAF NaN),22,0.851,0.851,0.743,1.140,strong
-50,p.4 Labor Productivity (Z),23,0.897,0.897,0.802,1.099,strong,Cost-ratio log,23,0.904,0.904,0.799,1.038,strong
-51,p.4 Working Hard (Z),23,0.649,0.649,0.649,1.151,moderate,OLS resid,23,0.570,0.570,0.582,1.131,moderate
-52,p.4 Investing (Z),23,0.335,0.335,0.543,0.829,weak,uniform log1p OLS resid,23,0.328,0.328,0.517,0.858,weak
-53,p.4 Culture (Z),23,0.464,0.464,0.476,1.063,moderate,5 equal pillars,23,0.504,0.504,0.499,1.025,moderate
-54,p.4 Culture: Corruption (Z),23,0.305,0.305,0.176,1.192,weak,OLS resid,23,0.278,0.278,0.207,1.148,weak
-55,p.4 Culture: Bureaucracy (Z),23,0.325,0.325,0.374,1.145,weak,OLS resid,23,0.329,0.329,0.330,1.175,weak
-56,p.4 Culture: Rule of Law (Z),23,0.155,0.155,0.128,1.137,weak,OLS resid,23,0.216,0.216,0.162,1.178,weak
-57,p.4 Culture: Innovation (Z),23,0.815,0.815,0.808,1.522,strong,uniform log1p OLS resid,23,0.879,0.879,0.852,1.382,strong
-58,p.4 Culture: Self-Sufficiency (Z),23,0.855,0.855,0.822,0.941,strong,OLS resid,23,0.869,0.869,0.841,0.897,strong
-59,p.4 Indebtedness (Z),23,0.576,0.576,0.669,1.077,moderate,75/25; 2 monetary comps,23,0.487,0.487,0.541,1.175,moderate
-60,p.4 Happiness Index (Z),23,0.642,0.642,0.713,0.340,moderate,,23,0.621,0.621,0.701,0.349,moderate
-61,p.4 Health Index (Z),23,0.969,0.969,0.990,0.736,strong,,23,0.968,0.968,0.986,0.746,strong
-62,p.4 Debt Burden (Z),23,0.731,0.731,0.750,0.877,strong,Debt levels/flow,23,0.686,0.686,0.662,1.063,moderate
-63,p.4 Wealth/Values Gap (Z),23,0.616,0.616,0.707,0.870,moderate,Standalone,23,0.642,0.642,0.728,0.845,moderate
-64,p.4 Internal Conflict (Z),9,0.368,0.368,0.505,1.677,weak,9 sovereigns in PDF,9,0.008,0.008,0.289,1.485,weak
+,comparison,n,rho,pearson_z,mae_z,strength,note,n_2026,rho_2026,pearson_z_2026,mae_z_2026,str_2026
+0,p.135 Empire Total (empT),23,0.812,NaN,NaN,strong,,23,0.833,NaN,NaN,strong
+1,p.135 Empire Quality (empQ),23,0.946,NaN,NaN,strong,6 intensity-enabled dets (ResT-only),23,0.934,NaN,NaN,strong
+2,p.135 Education Total (EduT),23,0.870,NaN,NaN,strong,,23,0.845,NaN,NaN,strong
+3,p.135 Education Quality (EduQ),23,0.883,NaN,NaN,strong,,23,0.884,NaN,NaN,strong
+4,p.135 Innovation Total (InnT),23,0.965,NaN,NaN,strong,,23,0.966,NaN,NaN,strong
+5,p.135 Innovation Quality (InnQ),23,0.919,NaN,NaN,strong,,23,0.924,NaN,NaN,strong
+6,p.135 Competitiveness Total (CmpT),23,0.072,NaN,NaN,weak,p.135 Comp+Cul+Inv header,23,0.058,NaN,NaN,weak
+7,p.135 Military Total (MilT),23,0.674,NaN,NaN,moderate,,23,0.634,NaN,NaN,moderate
+8,p.135 Military Quality (MilQ),23,0.939,NaN,NaN,strong,,23,0.917,NaN,NaN,strong
+9,p.135 Trade Total (TrdT),23,0.951,NaN,NaN,strong,size_share=1.0,23,0.953,NaN,NaN,strong
+10,p.135 Trade Quality (TrdQ),23,0.964,NaN,NaN,strong,,23,0.979,NaN,NaN,strong
+11,p.135 Economic Output Total (EcoT),23,0.535,NaN,NaN,moderate,,23,0.614,NaN,NaN,moderate
+12,p.135 Economic Output Quality (EcoQ),23,0.990,NaN,NaN,strong,,23,0.990,NaN,NaN,strong
+13,p.135 Financial Center Total (FinT),23,0.858,NaN,NaN,strong,,23,0.768,NaN,NaN,strong
+14,p.135 Financial Center Quality (FinQ),23,0.478,NaN,NaN,moderate,,23,0.432,NaN,NaN,moderate
+15,p.135 Reserve Currency Total (ResT),18,0.835,NaN,NaN,strong,ResT-only,18,0.835,NaN,NaN,strong
+16,p.150 Productivity impact,35,0.712,NaN,NaN,strong,Income-adjusted,35,0.664,NaN,NaN,moderate
+17,p.151 Indebtedness impact,35,0.539,NaN,NaN,moderate,75/25; 2 monetary comps,35,0.473,NaN,NaN,moderate
+18,p.159 What-you-pay-vs-get,35,0.860,NaN,NaN,strong,Income-adjusted,35,0.868,NaN,NaN,strong
+19,p.170 Culture impact,35,0.491,NaN,NaN,moderate,5 equal pillars (uniform log1p OLS),35,0.518,NaN,NaN,moderate
+20,p.146 Real GDP growth (Future Growth),35,0.736,NaN,NaN,strong,25% WA + 75% GPW,35,0.735,NaN,NaN,strong
+21,p.149 Growth/worker (GPW),35,0.636,NaN,NaN,moderate,65% Prod + 35% Debt,35,0.627,NaN,NaN,moderate
+22,p.164 Edu cost-qual (cost ratio log),34,0.881,NaN,NaN,strong,ln(y) - ln(NGDPDPC),34,0.884,NaN,NaN,strong
+23,p.165 Labor prod cost (log ratio),35,0.877,NaN,NaN,strong,ln(y) - ln(NGDPDPC),35,0.885,NaN,NaN,strong
+24,p.172 Culture: Corruption (35),35,0.833,NaN,NaN,strong,OLS resid,35,0.860,NaN,NaN,strong
+25,p.174 Culture: Bureaucracy (35),35,0.453,NaN,NaN,moderate,OLS resid,35,0.485,NaN,NaN,moderate
+26,p.176 Culture: Rule of Law (35),35,0.390,NaN,NaN,weak,OLS resid,35,0.346,NaN,NaN,weak
+27,p.180 Culture: Innovation (35),35,0.717,NaN,NaN,strong,uniform log1p OLS resid,35,0.673,NaN,NaN,moderate
+28,p.182 Culture: Self-Sufficiency (35),35,0.794,NaN,NaN,strong,OLS resid,35,0.847,NaN,NaN,strong
+29,p.2 Health Gauge (Z),23,0.976,0.990,0.736,strong,Part 1 Overview,23,0.977,0.986,0.746,strong
+30,p.2 Happiness Gauge (Z),23,0.645,0.719,0.340,moderate,Part 1 Overview,23,0.625,0.705,0.344,moderate
+31,p.2 Average 4-Pillar (Z),23,0.828,0.845,0.527,strong,Strength+Health+Happy+FG (Z-avg),23,0.789,0.828,0.492,strong
+32,p.6 Per Capita Competitiveness (%),23,0.388,NaN,NaN,weak,Part 1 Per Capita table,23,0.411,NaN,NaN,moderate
+33,p.4 Education (Z),23,0.881,0.819,2.610,strong,,23,0.866,0.837,2.597,strong
+34,p.4 Innovation & Tech (Z),23,0.983,0.878,2.379,strong,,23,0.979,0.843,2.425,strong
+35,p.4 Competitiveness (Z),23,0.852,0.920,0.487,strong,Matches WYPvG,23,0.894,0.925,0.528,strong
+36,p.4 Military (Z),23,0.671,0.794,2.184,moderate,,23,0.632,0.789,2.193,moderate
+37,p.4 Trade (Z),23,0.975,0.863,2.246,strong,,23,0.983,0.876,2.246,strong
+38,p.4 Economic Output (Z),23,0.516,0.688,2.336,moderate,,23,0.595,0.760,2.336,moderate
+39,p.4 Financial Center (Z),23,0.930,0.753,2.585,strong,,23,0.882,0.757,2.583,strong
+40,p.4 Reserve Currency (Z),18,0.835,0.546,1.846,strong,,18,0.835,0.542,1.872,strong
+41,p.4 Geology (Z),23,0.855,0.851,1.036,strong,Standalone,23,0.872,0.845,0.942,strong
+42,p.4 Resource Alloc Eff (Z),23,0.475,0.573,1.225,moderate,Standalone,23,0.516,0.573,1.154,moderate
+43,p.4 Acts of Nature (Z),23,0.748,0.655,1.165,strong,Standalone,23,0.716,0.681,1.165,strong
+44,p.4 Infrastructure & Inv (Z),23,0.910,0.895,2.278,strong,Standalone,23,0.735,0.856,2.293,strong
+45,p.4 Character/Civility (Z),23,0.859,0.777,1.152,strong,Standalone,23,0.891,0.863,1.067,strong
+46,p.4 Governance/RoL (Z),23,0.852,0.798,0.992,strong,Standalone,23,0.845,0.801,0.957,strong
+47,p.4 Productivity (Z),23,0.706,0.831,0.905,strong,Income-adjusted,23,0.706,0.818,0.927,strong
+48,p.4 What-you-pay-vs-get (Z),23,0.855,0.923,0.707,strong,Income-adjusted,23,0.888,0.926,0.736,strong
+49,p.4 Education Prod (Z),22,0.842,0.751,1.172,strong,22 sovereigns (ZAF NaN),22,0.851,0.743,1.140,strong
+50,p.4 Labor Productivity (Z),23,0.897,0.802,1.099,strong,Cost-ratio log,23,0.904,0.799,1.038,strong
+51,p.4 Working Hard (Z),23,0.649,0.649,1.151,moderate,OLS resid,23,0.570,0.582,1.131,moderate
+52,p.4 Investing (Z),23,0.335,0.543,0.829,weak,uniform log1p OLS resid,23,0.328,0.517,0.858,weak
+53,p.4 Culture (Z),23,0.464,0.476,1.063,moderate,5 equal pillars,23,0.504,0.499,1.025,moderate
+54,p.4 Culture: Corruption (Z),23,0.305,0.176,1.192,weak,OLS resid,23,0.278,0.207,1.148,weak
+55,p.4 Culture: Bureaucracy (Z),23,0.325,0.374,1.145,weak,OLS resid,23,0.329,0.330,1.175,weak
+56,p.4 Culture: Rule of Law (Z),23,0.155,0.128,1.137,weak,OLS resid,23,0.216,0.162,1.178,weak
+57,p.4 Culture: Innovation (Z),23,0.815,0.808,1.522,strong,uniform log1p OLS resid,23,0.879,0.852,1.382,strong
+58,p.4 Culture: Self-Sufficiency (Z),23,0.855,0.822,0.941,strong,OLS resid,23,0.869,0.841,0.897,strong
+59,p.4 Indebtedness (Z),23,0.576,0.669,1.077,moderate,75/25; 2 monetary comps,23,0.487,0.541,1.175,moderate
+60,p.4 Happiness Index (Z),23,0.642,0.713,0.340,moderate,,23,0.621,0.701,0.349,moderate
+61,p.4 Health Index (Z),23,0.969,0.990,0.736,strong,,23,0.968,0.986,0.746,strong
+62,p.4 Debt Burden (Z),23,0.731,0.750,0.877,strong,Debt levels/flow,23,0.686,0.662,1.063,moderate
+63,p.4 Wealth/Values Gap (Z),23,0.616,0.707,0.870,moderate,Standalone,23,0.642,0.728,0.845,moderate
+64,p.4 Internal Conflict (Z),9,0.368,0.505,1.677,weak,9 sovereigns in PDF,9,0.008,0.289,1.485,weak
 ```
 
 
@@ -6929,45 +6195,9 @@ display(pd.DataFrame(_prov_rows).sort_values(["cohort", "gauge"]))
 
 
 ```csv
-,comparison,n,rho_pct,rho_z,pearson_z,mae_z,strength,note
-0,Empire D15 weights vs empT,23,0.812,0.812,NaN,NaN,strong,n=23/23
-1,Empire Equal 1/8 weights vs empT,23,0.848,0.823,NaN,NaN,strong,Equal-weight sensitivity
-2,Competitiveness only vs p.135 CmpT,23,0.072,0.072,NaN,NaN,weak,Tree mapping vs p.135 header
-3,Competitiveness only vs p.4 Competitiveness (Z),23,0.852,0.852,0.92,0.487,strong,Matches Part 1 Z-score
-4,Comp+Culture+Invest composite vs p.135 CmpT,23,0.728,0.793,NaN,NaN,strong,p.135 header sensitivity
-```
-
-
-
-    
-    === V-4 DALIO-35 VALIDATION PASS (2023) ===
-
-
-
-```csv
-,comparison,n,rho_pct,rho_z,pearson_z,strength,n_d35,rho_pct_d35,rho_z_d35,pearson_z_d35,str_d35
-0,p.135 Empire Total (empT),23,0.812,0.812,NaN,strong,23,0.911,0.911,NaN,strong
-1,p.135 Empire Quality (empQ),23,0.946,0.946,NaN,strong,23,0.951,0.951,NaN,strong
-2,p.135 Education Total (EduT),23,0.870,0.870,NaN,strong,23,0.890,0.890,NaN,strong
-3,p.135 Education Quality (EduQ),23,0.883,0.883,NaN,strong,23,0.906,0.906,NaN,strong
-4,p.135 Innovation Total (InnT),23,0.965,0.965,NaN,strong,23,0.959,0.959,NaN,strong
-5,p.135 Innovation Quality (InnQ),23,0.919,0.919,NaN,strong,23,0.925,0.925,NaN,strong
-6,p.135 Competitiveness Total (CmpT),23,0.072,0.072,NaN,weak,23,0.174,0.174,NaN,weak
-7,p.135 Military Total (MilT),23,0.674,0.674,NaN,moderate,23,0.716,0.716,NaN,strong
-8,p.135 Military Quality (MilQ),23,0.939,0.939,NaN,strong,23,0.939,0.939,NaN,strong
-9,p.135 Trade Total (TrdT),23,0.951,0.951,NaN,strong,23,0.951,0.951,NaN,strong
-10,p.135 Trade Quality (TrdQ),23,0.964,0.964,NaN,strong,23,0.964,0.964,NaN,strong
-11,p.135 Economic Output Total (EcoT),23,0.535,0.535,NaN,moderate,23,0.830,0.830,NaN,strong
-12,p.135 Economic Output Quality (EcoQ),23,0.990,0.990,NaN,strong,23,0.990,0.990,NaN,strong
-13,p.135 Financial Center Total (FinT),23,0.858,0.858,NaN,strong,23,0.813,0.813,NaN,strong
-14,p.135 Financial Center Quality (FinQ),23,0.478,0.478,NaN,moderate,23,0.415,0.415,NaN,moderate
-15,p.135 Reserve Currency Total (ResT),18,0.835,0.835,NaN,strong,18,0.839,0.839,NaN,strong
-16,p.4 Competitiveness (Z),23,0.852,0.852,0.920,strong,23,0.904,0.904,0.916,strong
-17,p.4 Geology (Z),23,0.855,0.855,0.851,strong,23,0.871,0.871,0.852,strong
-18,p.4 Governance/RoL (Z),23,0.852,0.852,0.798,strong,23,0.845,0.845,0.796,strong
-19,p.4 Happiness Index (Z),23,0.642,0.642,0.713,moderate,23,0.642,0.642,0.713,moderate
-20,p.4 Health Index (Z),23,0.969,0.969,0.990,strong,23,0.966,0.966,0.984,strong
-21,p.4 Wealth/Values Gap (Z),23,0.616,0.616,0.707,moderate,23,0.637,0.637,0.687,moderate
+,comparison,n,rho,pearson_z,mae_z,strength,note
+0,Empire Equal 1/8 weights vs empT,23,0.848,NaN,NaN,strong,Equal-weight sensitivity
+1,Comp+Culture+Invest composite vs p.135 CmpT,23,0.728,NaN,NaN,strong,p.135 header sensitivity
 ```
 
 
@@ -6979,30 +6209,22 @@ display(pd.DataFrame(_prov_rows).sort_values(["cohort", "gauge"]))
 
 ```csv
 ,cohort,gauge,n_countries,wp_mean,wp_median,wp_p10,imp_mean,imp_median,imp_p90
-0,DALIO_24,acts_of_nature,23,0.986,1.000,1.000,0.014,0.000,0.000
-1,DALIO_24,empire_quality,23,0.901,0.937,0.775,0.099,0.063,0.225
-2,DALIO_24,future_growth,23,0.954,0.989,0.881,0.046,0.011,0.119
-3,DALIO_24,health_index,23,0.958,1.000,0.880,0.042,0.000,0.120
-4,DALIO_24,indebtedness_gauge,23,0.950,1.000,0.812,0.050,0.000,0.188
-5,DALIO_24,internal_conflict,23,0.843,1.000,0.600,0.157,0.000,0.400
-6,DALIO_24,productivity_gauge,23,0.933,0.978,0.825,0.067,0.023,0.175
-7,DALIO_24,strength_determinants,23,0.938,0.950,0.877,0.062,0.050,0.123
-8,DALIO_35,acts_of_nature,35,0.990,1.000,1.000,0.010,0.000,0.000
-9,DALIO_35,empire_quality,35,0.892,0.919,0.775,0.108,0.081,0.225
-10,DALIO_35,future_growth,35,0.960,0.989,0.882,0.040,0.011,0.118
-11,DALIO_35,health_index,35,0.962,1.000,0.885,0.038,0.000,0.115
-12,DALIO_35,indebtedness_gauge,35,0.945,1.000,0.812,0.055,0.000,0.188
-13,DALIO_35,internal_conflict,35,0.834,1.000,0.600,0.166,0.000,0.400
-14,DALIO_35,productivity_gauge,35,0.947,0.980,0.846,0.053,0.020,0.154
-15,DALIO_35,strength_determinants,35,0.931,0.949,0.871,0.069,0.051,0.129
-16,UNIVERSE,acts_of_nature,230,0.848,1.000,0.333,0.152,0.000,0.667
-17,UNIVERSE,empire_quality,230,0.607,0.662,0.023,0.393,0.338,0.977
-18,UNIVERSE,future_growth,230,0.707,0.753,0.337,0.293,0.247,0.663
-19,UNIVERSE,health_index,230,0.813,0.925,0.423,0.187,0.075,0.577
-20,UNIVERSE,indebtedness_gauge,230,0.523,0.500,0.000,0.477,0.500,1.000
-21,UNIVERSE,internal_conflict,230,0.572,0.600,0.200,0.428,0.400,0.800
-22,UNIVERSE,productivity_gauge,230,0.689,0.750,0.182,0.311,0.250,0.818
-23,UNIVERSE,strength_determinants,230,0.698,0.733,0.272,0.302,0.267,0.728
+0,DALIO_35,acts_of_nature,35,0.990,1.000,1.000,0.010,0.000,0.000
+1,DALIO_35,empire_quality,35,0.892,0.919,0.775,0.108,0.081,0.225
+2,DALIO_35,future_growth,35,0.960,0.989,0.882,0.040,0.011,0.118
+3,DALIO_35,health_index,35,0.962,1.000,0.885,0.038,0.000,0.115
+4,DALIO_35,indebtedness_gauge,35,0.945,1.000,0.812,0.055,0.000,0.188
+5,DALIO_35,internal_conflict,35,0.834,1.000,0.600,0.166,0.000,0.400
+6,DALIO_35,productivity_gauge,35,0.947,0.980,0.846,0.053,0.020,0.154
+7,DALIO_35,strength_determinants,35,0.931,0.949,0.871,0.069,0.051,0.129
+8,UNIVERSE,acts_of_nature,230,0.848,1.000,0.333,0.152,0.000,0.667
+9,UNIVERSE,empire_quality,230,0.607,0.662,0.023,0.393,0.338,0.977
+10,UNIVERSE,future_growth,230,0.707,0.753,0.337,0.293,0.247,0.663
+11,UNIVERSE,health_index,230,0.813,0.925,0.423,0.187,0.075,0.577
+12,UNIVERSE,indebtedness_gauge,230,0.523,0.500,0.000,0.477,0.500,1.000
+13,UNIVERSE,internal_conflict,230,0.572,0.600,0.200,0.428,0.400,0.800
+14,UNIVERSE,productivity_gauge,230,0.689,0.750,0.182,0.311,0.250,0.818
+15,UNIVERSE,strength_determinants,230,0.698,0.733,0.272,0.302,0.267,0.728
 ```
 
 
