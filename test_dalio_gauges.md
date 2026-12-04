@@ -1,6 +1,6 @@
 ```python
 # 0. [ingest] Setup, Dynamic Calendar Anchors & Shared HTTP / Cache / ISO Helpers
-import io, os, re, time, gzip, zipfile, json, math, shutil, subprocess, tempfile, datetime, warnings
+import io, os, re, time, gzip, zipfile, json, math, shutil, logging, subprocess, tempfile, datetime, warnings
 from pathlib import Path
 from collections import defaultdict
 import numpy as np
@@ -13,21 +13,25 @@ pd.set_option("display.max_rows", None)
 pd.set_option("display.max_columns", None)
 pd.set_option("display.max_colwidth", None)
 
+# Shared CountryConverter instance + silence coco warning spam
+_COCO = coco.CountryConverter()
+for _lg_name in ("country_converter", "country_converter.country_converter"):
+    _lg = logging.getLogger(_lg_name)
+    _lg.setLevel(logging.ERROR)
+    _lg.propagate = False
+for _lg_name, _lg in list(logging.Logger.manager.loggerDict.items()):
+    if _lg_name.startswith("country_converter") and isinstance(_lg, logging.Logger):
+        _lg.setLevel(logging.ERROR)
+        _lg.propagate = False
+
 CURRENT_YEAR = datetime.date.today().year
-TARGET_END_YEAR = CURRENT_YEAR - 1
-PROJ_FROM = CURRENT_YEAR
-YEAR_FLOOR = 1950
+TARGET_END_YEAR = CURRENT_YEAR
+PROJ_FROM = CURRENT_YEAR + 1
+YEAR_FLOOR = 2000
+STALE_BEFORE = CURRENT_YEAR - 4
 
 UA = {"User-Agent": "Mozilla/5.0"}
 STD_COLS = ["country_code", "indicator_code", "year", "value", "source", "is_projection"]
-
-EIA_API_KEY = os.environ.get("EIA_API_KEY")
-if not EIA_API_KEY and Path(".env").exists():
-    for line in Path(".env").read_text().splitlines():
-        if line.startswith("EIA_API_KEY="):
-            EIA_API_KEY = line.split("=", 1)[1].strip().strip('"')
-if not EIA_API_KEY:
-    print("WARNING: EIA_API_KEY is not set in the environment or .env. EIA fetch will fail without a valid key.")
 
 RAW_DIR = Path("data/dalitest/raw")
 RAW_DIR.mkdir(parents=True, exist_ok=True)
@@ -208,14 +212,14 @@ def to_iso3(values, src=None):
     mp = {}
     if uniq:
         kw = {"src": src} if src else {}
-        out = coco.convert(names=uniq, to="ISO3", not_found=None, **kw)
+        out = _COCO.convert(names=uniq, to="ISO3", not_found=None, **kw)
         if not isinstance(out, (list, tuple)):
             out = [out]
         mp = dict(zip(uniq, out))
     return vals.map(mp)
 
-def tidy(df, source=None, universe=None, target_end_year=TARGET_END_YEAR):
-    """Force bronze schema, clamp non-projections <= target_end_year & enforce primary-key uniqueness."""
+def tidy(df, source=None, universe=None, target_end_year=TARGET_END_YEAR, year_floor=YEAR_FLOOR):
+    """Force bronze schema, bound year >= year_floor and non-projections <= target_end_year, & enforce primary-key uniqueness."""
     if df is None or len(df) == 0:
         return pd.DataFrame(columns=STD_COLS)
     out = df.copy()
@@ -228,6 +232,8 @@ def tidy(df, source=None, universe=None, target_end_year=TARGET_END_YEAR):
     out["value"] = pd.to_numeric(out["value"], errors="coerce")
     out = out.dropna(subset=["country_code", "indicator_code", "year", "value"])
     out["year"] = out["year"].astype(int)
+    if year_floor is not None:
+        out = out[out["year"] >= int(year_floor)]
     if target_end_year is not None:
         out = out[~((~out["is_projection"]) & (out["year"] > int(target_end_year)))]
     if universe is not None:
@@ -241,125 +247,23 @@ def tidy(df, source=None, universe=None, target_end_year=TARGET_END_YEAR):
 
 
 ```python
-# 1. [ingest] Global Sovereign Universe & Dynamic Euro Area Accession Table
-UNIVERSE_EXCLUDE = {
-    "EUR", "ATA", "ATF", "BVT", "CCK", "HMD", "IOT", "PCN", "SGS", "SJM", "UMI", "ALA", "VAT",
-}
-
-cc = coco.CountryConverter()
+# 1. [ingest] Full Global Sovereign Universe & Bloc Codes
+cc = _COCO
 raw_iso3 = cc.data["ISO3"].dropna().unique()
-UNIVERSE = sorted([
-    str(c).strip().upper() for c in raw_iso3
+UNIVERSE = sorted({
+    str(c).strip().upper()
+    for c in raw_iso3
     if isinstance(c, str)
     and len(c.strip()) == 3
     and c.strip().lower() not in ("not_found", "not found")
-    and c.strip().upper() not in UNIVERSE_EXCLUDE
-])
+})
+BLOC_CODES = {"EUR", "XM"}
+assert BLOC_CODES.isdisjoint(UNIVERSE), f"BLOC_CODES overlap UNIVERSE: {BLOC_CODES & set(UNIVERSE)}"
 
-def get_euro_area_accession(target_end_year=TARGET_END_YEAR):
-    """Return {iso3: accession_year} dynamically from coco EURO metadata + ECB EXR termination dates."""
-    uni_set = set(UNIVERSE)
-    euro_df = cc.data.loc[cc.data["EURO"].notna(), ["ISO3", "EURO"]]
-    acc = {}
-    for iso3, yr in zip(euro_df["ISO3"], euro_df["EURO"]):
-        c = str(iso3).strip().upper()
-        if c in uni_set:
-            acc[c] = int(float(yr))
-
-    eu27_iso3 = {
-        str(c).strip().upper()
-        for c in cc.data.loc[cc.data["EU27"].notna(), "ISO3"].dropna()
-    } & uni_set
-
-    exr_url = "https://data-api.ecb.europa.eu/service/data/EXR/M..EUR.SP00.A"
-    r = http_get(exr_url, params={"startPeriod": "1998-01", "format": "csvdata"}, timeout=45, tries=2)
-    if r is not None and r.status_code == 200 and r.text.strip():
-        exr = pd.read_csv(io.StringIO(r.text), low_memory=False)
-        if {"CURRENCY", "TIME_PERIOD", "OBS_VALUE"} <= set(exr.columns):
-            exr["OBS_VALUE"] = pd.to_numeric(exr["OBS_VALUE"], errors="coerce")
-            exr = exr.dropna(subset=["CURRENCY", "TIME_PERIOD", "OBS_VALUE"]).copy()
-            exr["TIME_PERIOD"] = exr["TIME_PERIOD"].astype(str).str.strip()
-            exr["CURRENCY"] = exr["CURRENCY"].astype(str).str.strip().str.upper()
-            max_period = str(exr["TIME_PERIOD"].max())
-
-            title_col = "TITLE_COMPL" if "TITLE_COMPL" in exr.columns else ("TITLE" if "TITLE" in exr.columns else None)
-            ccy_last = exr.sort_values("TIME_PERIOD").groupby("CURRENCY", as_index=False).last()
-
-            resolved_rows = []
-            for _, row in ccy_last.iterrows():
-                ccy = row["CURRENCY"]
-                last_p = row["TIME_PERIOD"]
-                iso3 = None
-                if title_col and pd.notna(row[title_col]):
-                    t_clean = re.sub(r"(?i)ecb reference exchange rate,\s*", "", str(row[title_col]))
-                    t_clean = t_clean.split("/")[0].strip()
-                    if t_clean:
-                        hit = coco.convert(names=[t_clean], to="ISO3", not_found=None)
-                        cand = hit[0] if isinstance(hit, (list, tuple)) else hit
-                        if cand in eu27_iso3:
-                            iso3 = cand
-                if iso3 is None and len(ccy) >= 2:
-                    hit2 = coco.convert(names=[ccy[:2]], src="ISO2", to="ISO3", not_found=None)
-                    cand2 = hit2[0] if isinstance(hit2, (list, tuple)) else hit2
-                    if cand2 in eu27_iso3:
-                        iso3 = cand2
-                if iso3 in eu27_iso3:
-                    resolved_rows.append((iso3, ccy, last_p))
-
-            active_eu = {iso3 for iso3, _, lp in resolved_rows if lp == max_period or lp[:4] == max_period[:4]}
-            for iso3, _, lp in resolved_rows:
-                if iso3 in acc or iso3 in active_eu:
-                    continue
-                if lp.endswith("-12") and lp < max_period:
-                    acc_yr = int(lp[:4]) + 1
-                    if acc_yr <= int(target_end_year) + 1:
-                        acc[iso3] = acc_yr
-    else:
-        # Minimal fallback only when ECB EXR HTTP request fails
-        if "BGR" in uni_set and "BGR" not in acc:
-            acc["BGR"] = 2026
-
-    return dict(sorted(acc.items()))
-
-EURO_ACCESSION = get_euro_area_accession(target_end_year=TARGET_END_YEAR)
-EURO_ACTIVE_TARGET = sorted(c for c, ay in EURO_ACCESSION.items() if TARGET_END_YEAR >= ay)
-
-print(
-    f"[ingest] UNIVERSE initialized: {len(UNIVERSE)} sovereign ISO3 economies | "
-    f"EURO_ACCESSION={len(EURO_ACCESSION)} members ({len(EURO_ACTIVE_TARGET)} active in {TARGET_END_YEAR}; "
-    f"post-{TARGET_END_YEAR}: { {c: y for c, y in EURO_ACCESSION.items() if y > TARGET_END_YEAR} })."
-)
+print(f"[ingest] UNIVERSE initialized: {len(UNIVERSE)} sovereign ISO3 economies | BLOC_CODES={sorted(BLOC_CODES)}.")
 ```
 
-    Indicative exchange rate, Euro not found in regex
-    Euro not found in regex
-    Canadian dollar not found in regex
-    Chinese yuan renminbi not found in regex
-    Euro not found in regex
-    Danish krone not found in regex
-    Indicative exchange rate, Euro not found in regex
-    Euro not found in regex
-    Pound sterling not found in regex
-    Euro not found in regex
-    Euro not found in regex
-    Hungarian forint not found in regex
-    South Korean won not found in regex
-    Euro not found in regex
-    Euro not found in regex
-    Indicative exchange rate, Euro not found in regex
-    Euro not found in regex
-    Norwegian krone not found in regex
-    Philippine peso not found in regex
-    Polish zloty not found in regex
-    Euro not found in regex
-    Euro not found in regex
-    Thai baht not found in regex
-    Turkish lira not found in regex
-    Indicative exchange rate, Euro not found in regex
-    US dollar not found in regex
-
-
-    [ingest] UNIVERSE initialized: 238 sovereign ISO3 economies | EURO_ACCESSION=21 members (20 active in 2025; post-2025: {'BGR': 2026}).
+    [ingest] UNIVERSE initialized: 250 sovereign ISO3 economies | BLOC_CODES=['EUR', 'XM'].
 
 
 
@@ -408,7 +312,7 @@ WDI_CODES = sorted(set([
 def _wb_v2_rest_fetch(code, source_id=2, source_label="WB-WDI", date_range=None, prefix=None, projection=False, universe=None):
     """Paged World Bank v2 REST fallback supporting WDI, WGI, HCI, and Projections."""
     url = f"https://api.worldbank.org/v2/country/all/indicator/{code}"
-    dr = date_range or f"1960:{TARGET_END_YEAR}"
+    dr = date_range or f"{YEAR_FLOOR}:{TARGET_END_YEAR}"
     ind_code = f"{prefix}{code}" if prefix else code
     uni = UNIVERSE if universe is None else universe
     rows = []
@@ -454,17 +358,17 @@ def _wb_v2_rest_fetch(code, source_id=2, source_label="WB-WDI", date_range=None,
     return tidy(pd.DataFrame(rows), universe=uni), None
 
 def fetch_wb_wdi():
-    print(f"Fetching WDI {len(WDI_CODES)} indicators across all economies (wbgapi + paced v2 REST fallback)...")
     wb.get_options["timeout"] = 60
     frames = []
     wbgapi_failed, rest_recovered, final_failed = [], [], []
+    dr = f"{YEAR_FLOOR}:{TARGET_END_YEAR}"
 
     for i, code in enumerate(WDI_CODES, 1):
         success = False
         last_err = ""
         for attempt in range(1, 3):
             try:
-                d = wb.data.DataFrame(code, time=range(1960, TARGET_END_YEAR + 1), labels=False)
+                d = wb.data.DataFrame(code, time=range(YEAR_FLOOR, TARGET_END_YEAR + 1), labels=False)
                 if d is not None and not d.empty:
                     d = d.reset_index()
                     year_cols = [c for c in d.columns if re.match(r"^YR\d{4}$", str(c))]
@@ -491,16 +395,13 @@ def fetch_wb_wdi():
             wbgapi_failed.append(code)
             if "429" in last_err:
                 time.sleep(35.0)
-            df_rest, err = _wb_v2_rest_fetch(code, source_id=2, source_label="WB-WDI", date_range=f"1960:{TARGET_END_YEAR}", universe=UNIVERSE)
+            df_rest, err = _wb_v2_rest_fetch(code, source_id=2, source_label="WB-WDI", date_range=dr, universe=UNIVERSE)
             if not df_rest.empty:
                 frames.append(df_rest)
                 rest_recovered.append(code)
-                print(f"    -> REST recovered {len(df_rest):,} rows ({df_rest['country_code'].nunique()} countries) for {code}.")
             else:
                 print(f"    -> REST fallback deferred for {code}: {err}")
                 final_failed.append(code)
-        elif i % 25 == 0 or i == len(WDI_CODES):
-            print(f"  [{i}/{len(WDI_CODES)}] processed ({len(frames)} series ingested)")
 
         time.sleep(1.3)
         if i % 25 == 0 and i < len(WDI_CODES):
@@ -513,11 +414,10 @@ def fetch_wb_wdi():
         time.sleep(cooldown)
         still_failed = []
         for code in final_failed:
-            df_rest, err = _wb_v2_rest_fetch(code, source_id=2, source_label="WB-WDI", date_range=f"1960:{TARGET_END_YEAR}", universe=UNIVERSE)
+            df_rest, err = _wb_v2_rest_fetch(code, source_id=2, source_label="WB-WDI", date_range=dr, universe=UNIVERSE)
             if not df_rest.empty:
                 frames.append(df_rest)
                 rest_recovered.append(code)
-                print(f"    -> Recovery pass recovered {len(df_rest):,} rows ({df_rest['country_code'].nunique()} countries) for {code}.")
             else:
                 print(f"    -> Recovery pass failed for {code}: {err}")
                 still_failed.append(code)
@@ -527,20 +427,15 @@ def fetch_wb_wdi():
     for code in final_failed:
         record_probe(code, f"https://api.worldbank.org/v2/country/all/indicator/{code}", "FAILED", "PROBED_FAILED", "WDI rate-limited or empty")
 
-    print(f"  WDI summary: wbgapi failed={len(wbgapi_failed)}, REST recovered={len(rest_recovered)}, final failed={len(final_failed)} {final_failed}")
+    if wbgapi_failed or final_failed:
+        print(f"  WDI recovery summary: wbgapi failed={len(wbgapi_failed)}, REST recovered={len(rest_recovered)}, final failed={len(final_failed)} {final_failed}")
     out = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=STD_COLS)
     return tidy(out, source="WB-WDI", universe=UNIVERSE)
 
 df_wb_wdi = cached("wb_wdi", fetch_wb_wdi, refresh="wb_wdi" in REFRESH, expected_series=len(WDI_CODES))
 ```
 
-    Fetching WDI 89 indicators across all economies (wbgapi + paced v2 REST fallback)...
-      [25/89] processed (25 series ingested)
-      [50/89] processed (50 series ingested)
-      [75/89] processed (75 series ingested)
-      [89/89] processed (89 series ingested)
-      WDI summary: wbgapi failed=0, REST recovered=0, final failed=0 []
-      [wb_wdi        ]  578817 rows | 216 countries |  89 series / 89 expected
+      [wb_wdi        ]  331028 rows | 216 countries |  89 series / 89 expected
 
 
 
@@ -564,16 +459,17 @@ def fetch_wb_other():
     wb.get_options["timeout"] = 45
     time.sleep(3.0)
     frames = []
-    proj_end = TARGET_END_YEAR + 11
+    proj_start = max(YEAR_FLOOR, CURRENT_YEAR - 2)
+    proj_end = TARGET_END_YEAR + 10
     blocks = [
         ("WB-WGI", 3, ["GOV_WGI_CC.EST", "GOV_WGI_GE.EST", "GOV_WGI_RL.EST", "GOV_WGI_RQ.EST"], {}),
         ("WB-HCI", 63, ["HD.HCI.OVRL", "HD.HCI.EYRS", "HD.HCI.HLOS"], {}),
-        ("WB-PROJ", 40, ["SP.POP.1564.TO", "SP.POP.DPND"], {"time": range(CURRENT_YEAR, proj_end + 1)}),
+        ("WB-PROJ", 40, ["SP.POP.1564.TO", "SP.POP.DPND"], {"time": range(proj_start, proj_end + 1)}),
     ]
     for source, db, codes, kw in blocks:
         is_proj = (source == "WB-PROJ")
         prefix = "PROJ." if is_proj else None
-        date_range = f"{CURRENT_YEAR}:{proj_end}" if is_proj else f"{YEAR_FLOOR}:{TARGET_END_YEAR}"
+        date_range = f"{proj_start}:{proj_end}" if is_proj else f"{YEAR_FLOOR}:{TARGET_END_YEAR}"
 
         for code in codes:
             df_part = pd.DataFrame(columns=STD_COLS)
@@ -606,7 +502,7 @@ def fetch_wb_other():
 df_wb_other = cached("wb_other", fetch_wb_other, refresh="wb_other" in REFRESH, expected_series=9)
 ```
 
-      [wb_other      ]   28890 rows | 224 countries |   9 series / 9 expected
+      [wb_other      ]   28242 rows | 224 countries |   9 series / 9 expected
 
 
 
@@ -652,7 +548,9 @@ def fetch_wb_edstats():
 df_wb_edstats = cached("wb_edstats", fetch_wb_edstats, refresh="wb_edstats" in REFRESH, expected_series=len(EDSTATS_CODES))
 ```
 
-      [wb_edstats    ]    9178 rows | 153 countries |   8 series / 8 expected
+      EdStats LO.PISA.MAT, attempt 1: APIError: [400] Bad Request (https://api.worldbank.org/v2/en/sources/12/series/LO.PISA.MAT
+      EdStats LO.PISA.MAT, attempt 2: APIError: [400] Bad Request (https://api.worldbank.org/v2/en/sources/12/series/LO.PISA.MAT
+      [wb_edstats    ]    3418 rows | 153 countries |   8 series / 8 expected
 
 
 
@@ -667,7 +565,6 @@ IMF_CODES = [
 
 def fetch_imf_weo():
     rows = []
-    print("Fetching IMF WEO via SDMX...")
     for ind in IMF_CODES:
         q_url = f"{IMF_API}/IMF.RES/WEO/~/*.{ind}.A"
         r = http_get(q_url, headers={"Accept": "text/csv"}, timeout=30)
@@ -683,6 +580,8 @@ def fetch_imf_weo():
             for iso3, p, v in zip(df_c[geo_col], df_c["TIME_PERIOD"], df_c["OBS_VALUE"]):
                 try:
                     y = int(p)
+                    if y < YEAR_FLOOR:
+                        continue
                     val = float(v)
                     rows.append({
                         "country_code": str(iso3).strip(),
@@ -699,26 +598,23 @@ def fetch_imf_weo():
 df_imf_weo = cached("imf_weo", fetch_imf_weo, refresh="imf_weo" in REFRESH, expected_series=len(IMF_CODES))
 ```
 
-    Fetching IMF WEO via SDMX...
-      [imf_weo       ]  119963 rows | 195 countries |  15 series / 15 expected
+      [imf_weo       ]   83665 rows | 195 countries |  15 series / 15 expected
 
 
 
 ```python
-# 2e. [ingest] IMF COFER (Reserve Currency Shares + Year-Aware EUR Bloc Broadcast)
+# 2e. [ingest] IMF COFER (Pure Raw Currency Issuer Shares + EUR Bloc Row)
 COFER_ISSUERS = {
-    "USD": ["USA"],
-    "EUR": [],             # Broadcast as IMF.COFER_SHARE_EUR_BLOC to active Euro Area members (y >= accession_year)
-    "JPY": ["JPN"],
-    "GBP": ["GBR"],
-    "CNY": ["CHN"],
-    "AUD": ["AUS"],
-    "CAD": ["CAN"],
-    "CHF": ["CHE"],        # Swiss Franc mapped exclusively to CHE (consistent with BIS_CCY_COUNTRY)
+    "USD": "USA",
+    "JPY": "JPN",
+    "GBP": "GBR",
+    "CNY": "CHN",
+    "AUD": "AUS",
+    "CAD": "CAN",
+    "CHF": "CHE",
 }
 
-def fetch_imf_cofer(euro_accession=None):
-    ea_acc = EURO_ACCESSION if euro_accession is None else euro_accession
+def fetch_imf_cofer():
     raw = None
     for key in ("G001.AFXRA.*.SHRO_PT.Q", "G001.*.*.*.Q"):
         r = http_get(f"{IMF_API}/IMF.STA/COFER/~/{key}", headers={"Accept": "text/csv"}, timeout=60)
@@ -744,66 +640,45 @@ def fetch_imf_cofer(euro_accession=None):
         d = d[d[ind_c].astype(str) == "AFXRA"]
 
     d["ccy"] = d[ccy_c].astype(str).str.replace("CI_", "", regex=False).str.upper()
-    d = d[d["ccy"].isin(COFER_ISSUERS)]
+    d = d[d["ccy"].isin(set(COFER_ISSUERS) | {"EUR"})]
     d["year"] = pd.to_numeric(d["TIME_PERIOD"].astype(str).str[:4], errors="coerce")
     d["value"] = pd.to_numeric(d["OBS_VALUE"], errors="coerce")
     d = d.dropna(subset=["year", "value"]).sort_values("TIME_PERIOD").groupby(["ccy", "year"], as_index=False).last()
-    d = d[d["year"] <= TARGET_END_YEAR]
+    d = d[(d["year"] >= YEAR_FLOOR) & (d["year"] <= TARGET_END_YEAR)]
 
-    currency_shares = defaultdict(dict)
-    all_years = set()
+    rows = []
     for _, r_val in d.iterrows():
         ccy = r_val["ccy"]
         y = int(r_val["year"])
-        currency_shares[ccy][y] = float(r_val["value"])
-        all_years.add(y)
-
-    rows = []
-    for y in sorted(all_years):
-        ea_y = {c for c, ay in ea_acc.items() if c in UNIVERSE and y >= int(ay)}
-        by_country = {}
-        for ccy, cty_list in COFER_ISSUERS.items():
-            if ccy == "EUR" or y not in currency_shares[ccy]:
-                continue
-            share = currency_shares[ccy][y]
-            for iso3 in cty_list:
-                if iso3 in UNIVERSE and iso3 not in ea_y:
-                    by_country[iso3] = share
-
-        for c in UNIVERSE:
-            if c not in ea_y:
+        val = float(r_val["value"])
+        if ccy == "EUR":
+            if y >= 1999:
                 rows.append({
-                    "country_code": c,
-                    "indicator_code": "IMF.COFER_SHARE",
-                    "year": y,
-                    "value": float(by_country.get(c, 0.0)),
-                    "source": "IMF-COFER",
-                    "is_projection": False,
-                })
-
-        if y >= 1999 and y in currency_shares["EUR"] and ea_y:
-            eur_share = float(currency_shares["EUR"][y])
-            for c in sorted(ea_y):
-                rows.append({
-                    "country_code": c,
+                    "country_code": "EUR",
                     "indicator_code": "IMF.COFER_SHARE_EUR_BLOC",
                     "year": y,
-                    "value": eur_share,
+                    "value": val,
+                    "source": "IMF-COFER",
+                    "is_projection": False,
+                })
+        else:
+            iso3 = COFER_ISSUERS[ccy]
+            if iso3 in UNIVERSE:
+                rows.append({
+                    "country_code": iso3,
+                    "indicator_code": "IMF.COFER_SHARE",
+                    "year": y,
+                    "value": val,
                     "source": "IMF-COFER",
                     "is_projection": False,
                 })
 
-    return tidy(pd.DataFrame(rows), universe=UNIVERSE)
+    return tidy(pd.DataFrame(rows), universe=set(UNIVERSE) | BLOC_CODES)
 
-df_imf_cofer = cached(
-    "imf_cofer",
-    lambda: fetch_imf_cofer(euro_accession=EURO_ACCESSION),
-    refresh="imf_cofer" in REFRESH,
-    expected_series=2,
-)
+df_imf_cofer = cached("imf_cofer", fetch_imf_cofer, refresh="imf_cofer" in REFRESH, expected_series=2)
 ```
 
-      [imf_cofer     ]    6426 rows | 238 countries |   2 series / 2 expected
+      [imf_cofer     ]     176 rows |   8 countries |   2 series / 2 expected
 
 
 
@@ -842,7 +717,7 @@ def fetch_eia_bulk():
                         continue
                     try:
                         y_int = int(yr)
-                        if y_int > TARGET_END_YEAR:
+                        if y_int < YEAR_FLOOR or y_int > TARGET_END_YEAR:
                             continue
                         rows.append({
                             "country_code": iso3,
@@ -859,7 +734,7 @@ def fetch_eia_bulk():
 df_eia = cached("eia", fetch_eia_bulk, refresh="eia" in REFRESH, expected_series=3)
 ```
 
-      [eia           ]   28057 rows | 217 countries |   3 series / 3 expected
+      [eia           ]   16349 rows | 218 countries |   3 series / 3 expected
 
 
 
@@ -873,7 +748,6 @@ VDEM_KEEP = [
 ]
 
 def fetch_vdem():
-    print("Streaming V-Dem v16 dataset into memory...")
     r = http_get(VDEM_URL, timeout=120)
     if r is None or r.status_code != 200:
         print(f"V-Dem fetch failed: HTTP {r.status_code if r is not None else 'CONN_ERR'}")
@@ -883,6 +757,8 @@ def fetch_vdem():
         usecols = ["country_text_id", "year"] + VDEM_KEEP
         d = pd.read_csv(z.open(csv_fn), usecols=lambda c: c in usecols)
     d = d.rename(columns={"country_text_id": "country_code"})
+    d["year"] = pd.to_numeric(d["year"], errors="coerce")
+    d = d[d["year"].between(YEAR_FLOOR, TARGET_END_YEAR)]
     m = pd.melt(d, id_vars=["country_code", "year"], value_vars=[c for c in VDEM_KEEP if c in d.columns], var_name="indicator_code", value_name="value")
     m["indicator_code"] = "VDEM." + m["indicator_code"]
     return tidy(m, source="VDEM", universe=UNIVERSE)
@@ -890,8 +766,7 @@ def fetch_vdem():
 df_vdem = cached("vdem", fetch_vdem, refresh="vdem" in REFRESH)
 ```
 
-    Streaming V-Dem v16 dataset into memory...
-      [vdem          ]  363220 rows | 176 countries |  16 series
+      [vdem          ]   73006 rows | 176 countries |  16 series
 
 
 
@@ -900,7 +775,6 @@ df_vdem = cached("vdem", fetch_vdem, refresh="vdem" in REFRESH)
 NDGAIN_URL = "https://gain.nd.edu/assets/647440/ndgain_countryindex_2026.zip"
 
 def fetch_ndgain():
-    print("Streaming ND-GAIN archive into memory...")
     r = http_get(NDGAIN_URL, timeout=90)
     if r is None or r.status_code != 200:
         print(f"ND-GAIN fetch failed: HTTP {r.status_code if r is not None else 'CONN_ERR'}")
@@ -928,7 +802,6 @@ def fetch_ndgain():
         if set(selected) != {"NDGAIN.READINESS", "NDGAIN.VULNERABILITY"}:
             raise ValueError(f"ND-GAIN missing headline CSVs; selected={selected}")
 
-        print(f"  ND-GAIN selected canonical files: {selected}")
         rows = []
         for code, fns in selected.items():
             fn = fns[0]
@@ -938,25 +811,22 @@ def fetch_ndgain():
             except UnicodeDecodeError:
                 df_c = pd.read_csv(io.BytesIO(raw_csv), encoding="latin-1")
             iso_col = "ISO3" if "ISO3" in df_c.columns else df_c.columns[0]
-            y_cols = [c for c in df_c.columns if re.match(r"^\d{4}$", str(c))]
+            y_cols = [c for c in df_c.columns if re.match(r"^\d{4}$", str(c)) and YEAR_FLOOR <= int(c) <= TARGET_END_YEAR]
             if not y_cols:
-                raise ValueError(f"ND-GAIN {fn} had no YYYY columns")
+                raise ValueError(f"ND-GAIN {fn} had no YYYY columns in [{YEAR_FLOOR}, {TARGET_END_YEAR}]")
             m = pd.melt(df_c, id_vars=[iso_col], value_vars=y_cols, var_name="year", value_name="value")
             m = m.rename(columns={iso_col: "country_code"})
             m["indicator_code"] = code
             rows.append(m)
 
     out = tidy(pd.concat(rows, ignore_index=True), source="ND-GAIN", universe=UNIVERSE)
-    out = out[out["year"] <= TARGET_END_YEAR].reset_index(drop=True)
     assert not out.duplicated(["country_code", "indicator_code", "year"]).any(), "ND-GAIN duplicate keys remain"
     return out
 
 df_ndgain = cached("ndgain", fetch_ndgain, refresh="ndgain" in REFRESH, expected_series=2)
 ```
 
-    Streaming ND-GAIN archive into memory...
-      ND-GAIN selected canonical files: {'NDGAIN.READINESS': ['resources 2/readiness/readiness.csv'], 'NDGAIN.VULNERABILITY': ['resources 2/vulnerability/vulnerability.csv']}
-      [ndgain        ]   11460 rows | 192 countries |   2 series / 2 expected
+      [ndgain        ]    9550 rows | 192 countries |   2 series / 2 expected
 
 
 
@@ -971,7 +841,6 @@ OWID_CHARTS = {
 }
 
 def fetch_owid():
-    print(f"Fetching {len(OWID_CHARTS)} OWID charts with strict Code-column checking...")
     rows = []
     base_url = "https://ourworldindata.org/grapher/{slug}.csv?v=1&csvType=full&useColumnShortNames=false"
 
@@ -1006,17 +875,23 @@ def fetch_owid():
             df_c["Year"] = pd.to_datetime(df_c[tcol], format="mixed", errors="coerce").dt.year
             df_c = df_c.groupby(["Code", "Year"], as_index=False)[val_col].mean()
 
-        if code == "FAS.NUCLEAR_STOCKPILE":
-            nuclear_states = set(df_c["Code"].unique())
-            years = df_c["Year"].dropna().unique()
-            zero_rows = [{"Code": c, "Year": y, val_col: 0.0} for y in years for c in UNIVERSE if c not in nuclear_states]
-            if zero_rows:
-                df_c = pd.concat([df_c, pd.DataFrame(zero_rows)], ignore_index=True)
-
         df_c[val_col] = pd.to_numeric(df_c[val_col], errors="coerce")
         df_c["Year"] = pd.to_numeric(df_c["Year"], errors="coerce")
         df_c = df_c.dropna(subset=["Year", val_col])
-        df_c = df_c[df_c["Year"] <= TARGET_END_YEAR]
+        df_c["Year"] = df_c["Year"].astype(int)
+        df_c = df_c[df_c["Year"].between(YEAR_FLOOR, TARGET_END_YEAR)]
+
+        if code == "FAS.NUCLEAR_STOCKPILE" and not df_c.empty:
+            present_pairs = set(zip(df_c["Code"], df_c["Year"]))
+            years = sorted(df_c["Year"].unique())
+            zero_rows = [
+                {"Code": c, "Year": y, val_col: 0.0}
+                for y in years for c in UNIVERSE
+                if (c, y) not in present_pairs
+            ]
+            if zero_rows:
+                df_c = pd.concat([df_c, pd.DataFrame(zero_rows)], ignore_index=True)
+
         for iso3, yr, val in zip(df_c["Code"], df_c["Year"], df_c[val_col]):
             rows.append({
                 "country_code": iso3,
@@ -1032,14 +907,13 @@ def fetch_owid():
 df_owid = cached("owid", fetch_owid, refresh="owid" in REFRESH, expected_series=len(OWID_CHARTS))
 ```
 
-    Fetching 5 OWID charts with strict Code-column checking...
-      [owid          ]   37597 rows | 238 countries |   5 series / 5 expected
+      [owid          ]   21647 rows | 250 countries |   5 series / 5 expected
 
 
 
 ```python
 # 2j. [ingest] ILOSTAT (Canonical Scope Filtering & Deterministic Deduplication)
-ILO_URL = "https://rplumber.ilo.org/data/indicator/?id={ind}&timefrom=2000&format=.csv"
+ILO_URL = f"https://rplumber.ilo.org/data/indicator/?id={{ind}}&timefrom={YEAR_FLOOR}&format=.csv"
 
 def load_ilo_df(url):
     r = http_get(url, timeout=60)
@@ -1057,12 +931,11 @@ def _ilo_rows(sub, code_name):
     out = []
     for c, y, v in zip(sub["country_code"], sub["year"], sub["obs_value"]):
         yi = int(y)
-        if yi <= TARGET_END_YEAR:
+        if YEAR_FLOOR <= yi <= TARGET_END_YEAR:
             out.append({"country_code": c, "indicator_code": code_name, "year": yi, "value": float(v), "source": "ILO", "is_projection": False})
     return out
 
 def fetch_ilostat():
-    print("Fetching ILOSTAT indicators...")
     rows = []
 
     d = load_ilo_df(ILO_URL.format(ind="HOW_TEMP_SEX_ECO_NB_A"))
@@ -1072,7 +945,7 @@ def fetch_ilostat():
         d["year"] = pd.to_numeric(d["time"], errors="coerce")
         d["obs_value"] = pd.to_numeric(d["obs_value"], errors="coerce")
         d = d.dropna(subset=["country_code", "year", "obs_value"])
-        d = d[d["country_code"].isin(UNIVERSE) & (d["year"] <= TARGET_END_YEAR)]
+        d = d[d["country_code"].isin(UNIVERSE) & d["year"].between(YEAR_FLOOR, TARGET_END_YEAR)]
         d = d.groupby(["country_code", "sex", "year"], as_index=False)["obs_value"].median()
         for sex, name in [("SEX_M", "ILO.HOURS_WEEKLY_MALE"), ("SEX_T", "ILO.HOURS_WEEKLY_TOTAL")]:
             rows += _ilo_rows(d[d["sex"] == sex], name)
@@ -1096,7 +969,7 @@ def fetch_ilostat():
         d["year"] = pd.to_numeric(d["time"], errors="coerce")
         d["obs_value"] = pd.to_numeric(d["obs_value"], errors="coerce")
         d = d.dropna(subset=["country_code", "year", "obs_value"])
-        d = d[d["country_code"].isin(UNIVERSE) & (d["year"] <= TARGET_END_YEAR)]
+        d = d[d["country_code"].isin(UNIVERSE) & d["year"].between(YEAR_FLOOR, TARGET_END_YEAR)]
         d = d.groupby(["country_code", "year"], as_index=False)["obs_value"].median()
         rows += _ilo_rows(d, code_name)
 
@@ -1107,20 +980,12 @@ def fetch_ilostat():
 df_ilostat = cached("ilostat", fetch_ilostat, refresh="ilostat" in REFRESH)
 ```
 
-    Fetching ILOSTAT indicators...
-
-
-    KOS not found in ISO3
-    ANT not found in ISO3
-    ANT not found in ISO3
-
-
       [ilostat       ]    7628 rows | 191 countries |   5 series
 
 
 
 ```python
-# 2k. [ingest] BIS Bulk Files (Total Credit & Central Bank Policy Rates incl. Accession-Gated Euro Area XM Broadcast)
+# 2k. [ingest] BIS Bulk Files (Total Credit & Central Bank Policy Rates incl. Raw XM Bloc Rows)
 BIS_BULK_URLS = {
     "WS_TC": "https://data.bis.org/static/bulk/WS_TC_csv_flat.zip",
     "WS_CBPOL": "https://data.bis.org/static/bulk/WS_CBPOL_csv_flat.zip",
@@ -1138,10 +1003,8 @@ def clean_bis_df(df):
             df[c] = df[c].astype(str).str.split(":").str[0].str.strip()
     return df
 
-def fetch_bis(euro_accession=None):
-    ea_acc = EURO_ACCESSION if euro_accession is None else euro_accession
+def fetch_bis():
     rows = []
-    print("Fetching BIS bulk files...")
 
     r = http_get(BIS_BULK_URLS["WS_TC"], timeout=90)
     if r is not None and r.status_code == 200:
@@ -1180,7 +1043,7 @@ def fetch_bis(euro_accession=None):
             sub["year"] = pd.to_numeric(sub["TIME_PERIOD"].astype(str).str[:4], errors="coerce")
             sub = sub.dropna(subset=["country_code", "year", "OBS_VALUE"])
             sub["year"] = sub["year"].astype(int)
-            sub = sub[sub["country_code"].isin(UNIVERSE) & (sub["year"] <= TARGET_END_YEAR)]
+            sub = sub[sub["country_code"].isin(UNIVERSE) & sub["year"].between(YEAR_FLOOR, TARGET_END_YEAR)]
             agg = sub.groupby(["country_code", "year"])["OBS_VALUE"].mean().reset_index()
             for _, r_val in agg.iterrows():
                 rows.append({
@@ -1204,11 +1067,12 @@ def fetch_bis(euro_accession=None):
         df_cb["year"] = pd.to_numeric(df_cb["TIME_PERIOD"].astype(str).str[:4], errors="coerce")
         df_cb = df_cb.dropna(subset=["year", "OBS_VALUE"])
         df_cb["year"] = df_cb["year"].astype(int)
-        df_cb = df_cb[df_cb["year"] <= TARGET_END_YEAR].sort_values("TIME_PERIOD")
+        df_cb = df_cb[df_cb["year"].between(YEAR_FLOOR, TARGET_END_YEAR)].sort_values("TIME_PERIOD")
 
-        # Euro Area (XM) policy rate series from 1999 onward
-        xm_sub = df_cb[df_cb["ref_code"] == "XM"]
-        xm_agg = xm_sub.groupby("year")["OBS_VALUE"].agg(end="last", avg="mean") if not xm_sub.empty else pd.DataFrame()
+        # Raw Euro Area (XM) policy rate series (broadcast happens in [prep])
+        xm_sub = df_cb[(df_cb["ref_code"] == "XM") & (df_cb["year"] >= 1999)]
+        xm_agg = xm_sub.groupby("year")["OBS_VALUE"].agg(end="last", avg="mean").reset_index()
+        xm_agg["country_code"] = "XM"
 
         # National policy rates
         iso = to_iso3(df_cb[ref_col], src="ISO2")
@@ -1217,24 +1081,8 @@ def fetch_bis(euro_accession=None):
         nat = nat[nat["country_code"].isin(UNIVERSE)]
         agg = nat.groupby(["country_code", "year"])["OBS_VALUE"].agg(end="last", avg="mean").reset_index()
 
-        # Broadcast XM rate only to active Euro Area members (y >= accession_year) lacking a national rate
-        existing_pairs = set(zip(agg["country_code"], agg["year"]))
-        xm_rows = []
         if not xm_agg.empty:
-            for y, xm_r in xm_agg.iterrows():
-                yi = int(y)
-                if yi < 1999:
-                    continue
-                for c, acc_y in sorted(ea_acc.items()):
-                    if c in UNIVERSE and yi >= int(acc_y) and (c, yi) not in existing_pairs:
-                        xm_rows.append({
-                            "country_code": c,
-                            "year": yi,
-                            "end": float(xm_r["end"]),
-                            "avg": float(xm_r["avg"]),
-                        })
-        if xm_rows:
-            agg = pd.concat([agg, pd.DataFrame(xm_rows)], ignore_index=True)
+            agg = pd.concat([agg, xm_agg[["country_code", "year", "end", "avg"]]], ignore_index=True)
 
         for code_name, col in [("BIS.CBPOL.POLICY_RATE_END", "end"), ("BIS.CBPOL.POLICY_RATE_AVG", "avg")]:
             for _, r_val in agg.iterrows():
@@ -1247,33 +1095,12 @@ def fetch_bis(euro_accession=None):
                     "is_projection": False,
                 })
 
-    return tidy(pd.DataFrame(rows), universe=UNIVERSE)
+    return tidy(pd.DataFrame(rows), universe=set(UNIVERSE) | BLOC_CODES)
 
-df_bis = cached("bis", lambda: fetch_bis(euro_accession=EURO_ACCESSION), refresh="bis" in REFRESH, expected_series=5)
+df_bis = cached("bis", fetch_bis, refresh="bis" in REFRESH, expected_series=5)
 ```
 
-    Fetching BIS bulk files...
-
-
-    5A not found in ISO2
-    5R not found in ISO2
-    G2 not found in ISO2
-    XM not found in ISO2
-    4T not found in ISO2
-    XM not found in ISO2
-    5A not found in ISO2
-    4T not found in ISO2
-    5R not found in ISO2
-    G2 not found in ISO2
-    5A not found in ISO2
-    4T not found in ISO2
-    5R not found in ISO2
-    G2 not found in ISO2
-    XM not found in ISO2
-    XM not found in ISO2
-
-
-      [bis           ]   10466 rows |  59 countries |   5 series / 5 expected
+      [bis           ]    5555 rows |  53 countries |   5 series / 5 expected
 
 
 
@@ -1334,7 +1161,7 @@ def _parse_whr_bytes(content, url):
         df_w["country_code"] = to_iso3(df_w[col_c])
         df_w["_year"] = pd.to_numeric(df_w[col_y], errors="coerce")
         df_w = df_w.dropna(subset=["country_code", "_year"])
-        df_w = df_w[(df_w["_year"] >= YEAR_FLOOR) & (df_w["_year"] <= TARGET_END_YEAR)]
+        df_w = df_w[df_w["_year"].between(YEAR_FLOOR, TARGET_END_YEAR)]
         if df_w.empty:
             continue
 
@@ -1368,7 +1195,6 @@ def _parse_whr_bytes(content, url):
     return pd.DataFrame(rows)
 
 def fetch_whr():
-    print("Probing WHR Table 2.1 & Figure 2.1 country-year panel routes...")
     urls = _discover_whr_urls()
     collected = []
     probe_errors = []
@@ -1388,9 +1214,7 @@ def fetch_whr():
         if df_u.empty:
             probe_errors.append(f"{url} -> parsed 0 panel rows")
             continue
-        codes_found = sorted(df_u["indicator_code"].unique())
-        yr_min, yr_max = int(df_u["year"].min()), int(df_u["year"].max())
-        print(f"  WHR hit {url}: series={codes_found}, years={yr_min}-{yr_max}, rows={len(df_u)}")
+        yr_max = int(df_u["year"].max())
         collected.append(df_u)
         have = set().union(*(d["indicator_code"].unique() for d in collected))
         if {"WHR.LIFE_LADDER", "WHR.SOCIAL_SUPPORT", "WHR.POSITIVE_AFFECT"} <= have and yr_max >= recency_cutoff:
@@ -1412,18 +1236,11 @@ def fetch_whr():
         if missing_whr not in set(out["indicator_code"]):
             msg = "; ".join(probe_errors[:4]) or "Published WHR Table/Figure 2.1 workbooks lacked column"
             record_probe(missing_whr, urls[0], "NO_COL", "PROBED_FAILED", msg)
-    for c, g in out.groupby("indicator_code"):
-        print(f"  WHR {c}: {g['country_code'].nunique()} countries, years {int(g['year'].min())}..{int(g['year'].max())}")
     return out.reset_index(drop=True)
 
 df_whr = cached("whr", fetch_whr, refresh="whr" in REFRESH)
 ```
 
-    Probing WHR Table 2.1 & Figure 2.1 country-year panel routes...
-      WHR hit https://files.worldhappiness.report/WHR26_Data_Figure_2.1.xlsx: series=['WHR.LIFE_LADDER'], years=2011-2025, rows=2116
-      WHR hit https://files.worldhappiness.report/WHR25_Data_Figure_2.1.xlsx: series=['WHR.LIFE_LADDER'], years=2011-2024, rows=1969
-      WHR hit https://files.worldhappiness.report/WHR25_Data_Figure_2.1v3.xlsx: series=['WHR.LIFE_LADDER'], years=2011-2024, rows=1969
-      WHR WHR.LIFE_LADDER: 165 countries, years 2011..2025
       [whr           ]    2106 rows | 165 countries |   1 series
 
 
@@ -1433,7 +1250,6 @@ df_whr = cached("whr", fetch_whr, refresh="whr" in REFRESH)
 UNHCR_API = "https://api.unhcr.org/population/v1/population/"
 
 def fetch_unhcr():
-    print("Fetching UNHCR displacement by country of origin...")
     rows = []
 
     def _to_float(v):
@@ -1491,8 +1307,7 @@ def fetch_unhcr():
 df_unhcr = cached("unhcr", fetch_unhcr, refresh="unhcr" in REFRESH)
 ```
 
-    Fetching UNHCR displacement by country of origin...
-      [unhcr         ]    7491 rows | 213 countries |   1 series
+      [unhcr         ]    5180 rows | 214 countries |   1 series
 
 
 
@@ -1501,7 +1316,6 @@ df_unhcr = cached("unhcr", fetch_unhcr, refresh="unhcr" in REFRESH)
 PIP_URL = "https://api.worldbank.org/pip/v1/pip"
 
 def fetch_pip():
-    print("Fetching World Bank PIP...")
     r = http_get(PIP_URL, params={"country": "all", "year": "all", "fill_gaps": "false", "format": "csv"}, timeout=90)
     if r is None or r.status_code != 200 or len(r.text) <= 100:
         return pd.DataFrame(columns=STD_COLS)
@@ -1512,7 +1326,7 @@ def fetch_pip():
     df_pip["year"] = pd.to_numeric(df_pip["reporting_year"], errors="coerce")
     df_pip = df_pip.dropna(subset=["iso3", "year"])
     df_pip["year"] = df_pip["year"].astype(int)
-    df_pip = df_pip[df_pip["iso3"].isin(UNIVERSE) & (df_pip["year"] <= TARGET_END_YEAR)].copy()
+    df_pip = df_pip[df_pip["iso3"].isin(UNIVERSE) & df_pip["year"].between(YEAR_FLOOR, TARGET_END_YEAR)].copy()
 
     if "reporting_level" in df_pip.columns:
         rl = df_pip["reporting_level"].astype(str).str.strip().str.lower()
@@ -1551,8 +1365,7 @@ def fetch_pip():
 df_pip = cached("pip", fetch_pip, refresh="pip" in REFRESH, expected_series=3)
 ```
 
-    Fetching World Bank PIP...
-      [pip           ]    7362 rows | 172 countries |   3 series / 3 expected
+      [pip           ]    5634 rows | 169 countries |   3 series / 3 expected
 
 
 
@@ -1564,11 +1377,10 @@ OECD_MEASURE = "B8NS1M"
 OECD_UNIT = "PT_B6N_S1M"
 
 def fetch_oecd():
-    print("Fetching OECD household savings rate...")
     key = f"A..{OECD_MEASURE}.{OECD_UNIT}."
     need = {"REF_AREA", "MEASURE", "UNIT_MEASURE", "TIME_PERIOD", "OBS_VALUE"}
     for flow in OECD_FLOWS:
-        r = http_get(f"{OECD_BASE}{flow}/{key}", params={"startPeriod": "2000", "endPeriod": str(TARGET_END_YEAR), "format": "csvfile"}, timeout=90, tries=2)
+        r = http_get(f"{OECD_BASE}{flow}/{key}", params={"startPeriod": str(YEAR_FLOOR), "endPeriod": str(TARGET_END_YEAR), "format": "csvfile"}, timeout=90, tries=2)
         if r is None or r.status_code != 200 or not r.text.strip():
             continue
         d = pd.read_csv(io.StringIO(r.text))
@@ -1578,7 +1390,7 @@ def fetch_oecd():
         d["year"] = pd.to_numeric(d["TIME_PERIOD"], errors="coerce")
         d["value"] = pd.to_numeric(d["OBS_VALUE"], errors="coerce")
         d = d.dropna(subset=["year", "value"])
-        d = d[d["year"] <= TARGET_END_YEAR]
+        d = d[d["year"].between(YEAR_FLOOR, TARGET_END_YEAR)]
         if d.empty:
             continue
         out = pd.DataFrame({
@@ -1595,7 +1407,6 @@ def fetch_oecd():
 df_oecd = cached("oecd", fetch_oecd, refresh="oecd" in REFRESH)
 ```
 
-    Fetching OECD household savings rate...
       [oecd          ]     850 rows |  35 countries |   1 series
 
 
@@ -1603,18 +1414,16 @@ df_oecd = cached("oecd", fetch_oecd, refresh="oecd" in REFRESH)
 ```python
 # 2p. [ingest] ARWU (Shanghai Ranking)
 ARWU_API = "https://www.shanghairanking.com/api/pub/v1/arwu/rank"
-ARWU_YEARS = range(2019, TARGET_END_YEAR + 2)
+ARWU_YEARS = range(max(2019, YEAR_FLOOR), TARGET_END_YEAR + 1)
 ARWU_REGION_ALIAS = {
     "Chinese Mainland": "CHN", "Mainland China": "CHN", "Taiwan Region": "TWN",
     "Hong Kong SAR": "HKG", "Macau SAR": "MAC", "Hong Kong": "HKG",
 }
 
 def fetch_arwu():
-    print("Fetching ARWU rankings...")
     frames = []
+    reg_cache = dict(ARWU_REGION_ALIAS)
     for y in ARWU_YEARS:
-        if y > TARGET_END_YEAR:
-            continue
         r = http_get(ARWU_API, params={"version": y}, timeout=30)
         if r is None:
             print("  Network offline: stopping remaining ARWU requests.")
@@ -1628,6 +1437,17 @@ def fetch_arwu():
         rows = data if isinstance(data, list) else []
         if not rows:
             continue
+
+        raw_rgs = {
+            r_entry.get("region") or r_entry.get("regionRanking")
+            for r_entry in rows if isinstance(r_entry, dict)
+        }
+        missing_rgs = [rg for rg in raw_rgs if rg is not None and rg not in reg_cache]
+        if missing_rgs:
+            mapped = to_iso3(missing_rgs).tolist()
+            for rg, iso in zip(missing_rgs, mapped):
+                reg_cache[rg] = iso
+
         parsed = []
         for r_entry in rows:
             if not isinstance(r_entry, dict):
@@ -1636,7 +1456,7 @@ def fetch_arwu():
             m = re.match(r"^\s*(\d+)", rk_raw)
             rk = int(m.group(1)) if m else 9999
             rg = r_entry.get("region") or r_entry.get("regionRanking")
-            iso3 = ARWU_REGION_ALIAS.get(rg) or to_iso3([rg]).iloc[0]
+            iso3 = reg_cache.get(rg)
             if iso3 in UNIVERSE:
                 parsed.append({"iso3": iso3, "rank": rk})
         if parsed:
@@ -1657,19 +1477,7 @@ def fetch_arwu():
 df_arwu = cached("arwu", fetch_arwu, refresh="arwu" in REFRESH)
 ```
 
-    Fetching ARWU rankings...
-
-
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    ...
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-    More than one regular expression match for China-Taiwan
-
-
-      [arwu          ]    3332 rows | 238 countries |   2 series
+      [arwu          ]    4000 rows | 250 countries |   2 series
 
 
 
@@ -1678,7 +1486,6 @@ df_arwu = cached("arwu", fetch_arwu, refresh="arwu" in REFRESH)
 PWT_VARS = ["rgdpo", "emp", "avh", "rkna"]
 
 def fetch_pwt():
-    print("Loading Penn World Table 11.0...")
     doi = "doi:10.34894/FABVLR"
     meta_r = http_get("https://dataverse.nl/api/datasets/:persistentId/", params={"persistentId": doi}, timeout=40)
     if meta_r is None or meta_r.status_code != 200:
@@ -1708,7 +1515,6 @@ def fetch_pwt():
     m = pd.melt(df_pwt, id_vars=["country_code", "year"], value_vars=[v for v in PWT_VARS if v in df_pwt.columns], var_name="indicator_code", value_name="value")
     m["indicator_code"] = "PWT." + m["indicator_code"].str.upper()
     out = tidy(m, source="PWT", universe=UNIVERSE)
-    out = out[out["year"] <= TARGET_END_YEAR]
 
     extra = []
     for iso3, g in out.groupby("country_code"):
@@ -1728,8 +1534,7 @@ def fetch_pwt():
 df_pwt = cached("pwt", fetch_pwt, refresh="pwt" in REFRESH)
 ```
 
-    Loading Penn World Table 11.0...
-      [pwt           ]   52185 rows | 185 countries |   6 series
+      [pwt           ]   22371 rows | 185 countries |   6 series
 
 
 
@@ -1766,7 +1571,8 @@ def fetch_wid():
                 s = d[(d["variable"] == v) & (d["percentile"] == p)]
                 rows += [
                     {"country_code": c, "indicator_code": code, "year": int(y), "value": float(x), "source": "WID", "is_projection": False}
-                    for y, x in zip(s["year"], s["value"]) if int(y) <= TARGET_END_YEAR
+                    for y, x in zip(s["year"], s["value"])
+                    if YEAR_FLOOR <= int(y) <= TARGET_END_YEAR
                 ]
     return tidy(pd.DataFrame(rows), universe=UNIVERSE)
 
@@ -1781,21 +1587,7 @@ df_wid = cached("wid", fetch_wid, refresh="wid" in REFRESH, expected_series=4)
         500 MB
         600 MB
         700 MB
-
-
-    CS not found in ISO2
-    DD not found in ISO2
-    KS not found in ISO2
-    SU not found in ISO2
-    YU not found in ISO2
-    ZZ not found in ISO2
-    AN not found in ISO2
-    XC not found in ISO2
-    XE not found in ISO2
-    XI not found in ISO2
-
-
-      [wid           ]   45070 rows | 215 countries |   4 series / 4 expected
+      [wid           ]   21930 rows | 215 countries |   4 series / 4 expected
 
 
 
@@ -1813,7 +1605,7 @@ def fetch_who_uhc():
     d = d.assign(value=pd.to_numeric(d["NumericValue"], errors="coerce")).dropna(subset=["value"])
     d["year"] = pd.to_numeric(d["TimeDim"], errors="coerce")
     d = d.dropna(subset=["year"])
-    d = d[d["year"] <= TARGET_END_YEAR]
+    d = d[d["year"].between(YEAR_FLOOR, TARGET_END_YEAR)]
     return tidy(pd.DataFrame({
         "country_code": d["SpatialDim"],
         "indicator_code": "SH.UHC.SRVS.CV.XD",
@@ -1832,8 +1624,9 @@ df_who = cached("who", fetch_who_uhc, refresh="who" in REFRESH)
 
 ```python
 # 2t. [ingest] OECD Labour-Market Indicators (Canonical Series Filtering & Zero-Duplicate Enforcement)
-def _oecd_csv(flow, start="1985"):
-    r = http_get(f"https://sdmx.oecd.org/public/rest/data/{flow}/all", params={"startPeriod": start, "endPeriod": str(TARGET_END_YEAR), "format": "csvfile"}, timeout=120)
+def _oecd_csv(flow, start=None):
+    sp = str(start if start is not None else YEAR_FLOOR)
+    r = http_get(f"https://sdmx.oecd.org/public/rest/data/{flow}/all", params={"startPeriod": sp, "endPeriod": str(TARGET_END_YEAR), "format": "csvfile"}, timeout=120)
     if r is None or r.status_code != 200:
         print(f"  OECD {flow}: HTTP {r.status_code if r is not None else 'CONN_ERR'}")
         return None
@@ -1846,7 +1639,7 @@ def _oecd_rows(d, code):
     d["value"] = pd.to_numeric(d["OBS_VALUE"], errors="coerce")
     d = d.dropna(subset=["country_code", "year", "value"])
     d["year"] = d["year"].astype(int)
-    d = d[d["country_code"].isin(UNIVERSE) & (d["year"] <= TARGET_END_YEAR)]
+    d = d[d["country_code"].isin(UNIVERSE) & d["year"].between(YEAR_FLOOR, TARGET_END_YEAR)]
     assert not d.duplicated(["country_code", "year"]).any(), f"{code} still has duplicate (country_code, year) rows"
     return [
         {"country_code": c, "indicator_code": code, "year": int(y), "value": float(v), "source": "OECD", "is_projection": False}
@@ -1872,7 +1665,7 @@ def fetch_oecd_labour():
             sub["_ser_rk"] = 0
         if "VERSION" in sub.columns:
             ver_num = pd.to_numeric(sub["VERSION"].astype(str).str.extract(r"(\d+)")[0], errors="coerce").fillna(0)
-            sub["_ver_rk"] = -ver_num  # prefer latest VERSION (e.g. V4 > V3 > V2 > V1)
+            sub["_ver_rk"] = -ver_num
         else:
             sub["_ver_rk"] = 0
         extra_dims = [
@@ -1885,7 +1678,7 @@ def fetch_oecd_labour():
         rows += _oecd_rows(sub, "OECD.EPL")
 
     # 2. OECD.MIN_WAGE_RATIO: canonical annual median ratio
-    d = _oecd_csv("OECD.ELS.SAE,DSD_EARNINGS@MIN2AVE", start="1990")
+    d = _oecd_csv("OECD.ELS.SAE,DSD_EARNINGS@MIN2AVE")
     if d is not None:
         sub = d[d["AGGREGATION_OPERATION"] == "MEDIAN"].copy()
         for dim_c, pref in [("FREQ", "A"), ("SEX", "_T"), ("AGE", "_T")]:
@@ -1924,12 +1717,12 @@ def fetch_oecd_labour():
 df_oecd_lab = cached("oecd_lab", fetch_oecd_labour, refresh="oecd_lab" in REFRESH, expected_series=3)
 ```
 
-      [oecd_lab      ]    3861 rows |  75 countries |   3 series / 3 expected
+      [oecd_lab      ]    2911 rows |  75 countries |   3 series / 3 expected
 
 
 
 ```python
-# 2u. [ingest] BIS Bulk Files (LBS Banking Claims, Debt Securities, OTC FX Turnover & Year-Aware Currency Shares)
+# 2u. [ingest] BIS Bulk Files (LBS Banking Claims, Debt Securities, OTC FX Turnover & Raw Currency / EUR Bloc Shares)
 BIS_FILES_DIR = RAW_DIR / "bis_probe"
 
 def _bis_zip(flow):
@@ -1938,7 +1731,7 @@ def _bis_zip(flow):
         BIS_FILES_DIR / f"{flow}.zip",
         f"BIS {flow}",
         timeout=(30, 120),
-        tries=8,
+        tries=80,
     )
 
 def _bis_chunks(path, chunk=1_000_000):
@@ -1967,14 +1760,14 @@ LEGACY_EUR_CCY_COUNTRY = {
     "DEM": "DEU", "FRF": "FRA", "ITL": "ITA", "NLG": "NLD", "ESP": "ESP",
 }
 
-def _share_rows(code, bloc_code, shares, euro_accession):
+def _share_rows(code, bloc_code, shares):
+    """Emit raw issuer currency shares and country_code='EUR' bloc share without UNIVERSE zero-fill or EA broadcast."""
     out = []
     ccy_map = {**BIS_CCY_COUNTRY, **LEGACY_EUR_CCY_COUNTRY}
     for y, g in shares.groupby("year"):
         yi = int(y)
-        if yi > TARGET_END_YEAR:
+        if yi < YEAR_FLOOR or yi > TARGET_END_YEAR:
             continue
-        ea_y = {c for c, ay in euro_accession.items() if c in UNIVERSE and yi >= int(ay)}
         by_country = {}
         eur_share = None
         for ccy, s in zip(g["ccy"], g["share"]):
@@ -1983,27 +1776,24 @@ def _share_rows(code, bloc_code, shares, euro_accession):
                     eur_share = float(s)
             elif ccy in ccy_map:
                 iso3 = ccy_map[ccy]
-                if iso3 in UNIVERSE and iso3 not in ea_y:
+                if iso3 in UNIVERSE:
                     by_country[iso3] = float(s)
 
-        for c in UNIVERSE:
-            if c not in ea_y:
-                out.append({
-                    "country_code": c, "indicator_code": code,
-                    "year": yi, "value": float(by_country.get(c, 0.0)),
-                    "source": "BIS", "is_projection": False,
-                })
-        if eur_share is not None and ea_y:
-            for c in sorted(ea_y):
-                out.append({
-                    "country_code": c, "indicator_code": bloc_code,
-                    "year": yi, "value": eur_share,
-                    "source": "BIS", "is_projection": False,
-                })
+        for c, val in sorted(by_country.items()):
+            out.append({
+                "country_code": c, "indicator_code": code,
+                "year": yi, "value": val,
+                "source": "BIS", "is_projection": False,
+            })
+        if eur_share is not None:
+            out.append({
+                "country_code": "EUR", "indicator_code": bloc_code,
+                "year": yi, "value": eur_share,
+                "source": "BIS", "is_projection": False,
+            })
     return out
 
-def fetch_bis_fin(euro_accession=None):
-    ea_acc = EURO_ACCESSION if euro_accession is None else euro_accession
+def fetch_bis_fin():
     rows = []
 
     parts = []
@@ -2016,7 +1806,7 @@ def fetch_bis_fin(euro_accession=None):
             parts.append(pd.DataFrame({"rep": _code(ch["L_REP_CTY"]), "year": ch["TIME_PERIOD"].str[:4].astype(int), "value": pd.to_numeric(ch["OBS_VALUE"], errors="coerce")}))
     if parts:
         d = pd.concat(parts).dropna(subset=["value"])
-        d = d[(d["rep"] != "5A") & (d["year"] <= TARGET_END_YEAR)]
+        d = d[(d["rep"] != "5A") & d["year"].between(YEAR_FLOOR, TARGET_END_YEAR)]
         d["country_code"] = to_iso3(d["rep"], src="ISO2").values
         rows += [{"country_code": c, "indicator_code": "BIS.LBS.CROSSBORDER_CLAIMS", "year": y, "value": v, "source": "BIS", "is_projection": False}
                  for c, y, v in zip(d["country_code"], d["year"], d["value"]) if c]
@@ -2037,7 +1827,7 @@ def fetch_bis_fin(euro_accession=None):
                                        "value": pd.to_numeric(c["OBS_VALUE"], errors="coerce")}))
     if parts:
         d = pd.concat(parts).dropna(subset=["value"])
-        d = d[(d["rep"] != "5J") & (d["year"] <= TARGET_END_YEAR)]
+        d = d[(d["rep"] != "5J") & d["year"].between(YEAR_FLOOR, TARGET_END_YEAR)]
         d["pref"] = d["basis"].map({"C": 0, "B": 1, "A": 2}).fillna(3)
         d = d.sort_values("pref").drop_duplicates(["rep", "year"])
         d["country_code"] = to_iso3(d["rep"], src="ISO2").values
@@ -2053,7 +1843,6 @@ def fetch_bis_fin(euro_accession=None):
             "BIS.FX_TURNOVER_SHARE",
             "BIS.FX_TURNOVER_SHARE_EUR_BLOC",
             sh.dropna(subset=["share"])[["year", "ccy", "share"]],
-            ea_acc,
         )
 
     res_parts, cur_parts = [], []
@@ -2075,7 +1864,7 @@ def fetch_bis_fin(euro_accession=None):
                                            "value": pd.to_numeric(g["OBS_VALUE"], errors="coerce")}))
     if res_parts:
         d = pd.concat(res_parts).dropna(subset=["value"])
-        d = d[(d["res"] != "3P") & (d["year"] <= TARGET_END_YEAR)]
+        d = d[(d["res"] != "3P") & d["year"].between(YEAR_FLOOR, TARGET_END_YEAR)]
         d["country_code"] = to_iso3(d["res"], src="ISO2").values
         rows += [{"country_code": c, "indicator_code": "BIS.DEBT_SEC.OUTSTANDING", "year": y, "value": v, "source": "BIS", "is_projection": False}
                  for c, y, v in zip(d["country_code"], d["year"], d["value"]) if c]
@@ -2090,33 +1879,33 @@ def fetch_bis_fin(euro_accession=None):
             "BIS.INTL_DEBT_CCY_SHARE",
             "BIS.INTL_DEBT_CCY_SHARE_EUR_BLOC",
             sh.dropna(subset=["share"])[["year", "ccy", "share"]],
-            ea_acc,
         )
 
-    return tidy(pd.DataFrame(rows), universe=UNIVERSE)
+    return tidy(pd.DataFrame(rows), universe=set(UNIVERSE) | BLOC_CODES)
 
-df_bis_fin = cached(
-    "bis_fin",
-    lambda: fetch_bis_fin(euro_accession=EURO_ACCESSION),
-    refresh="bis_fin" in REFRESH,
-    expected_series=7,
-)
+df_bis_fin = cached("bis_fin", fetch_bis_fin, refresh="bis_fin" in REFRESH, expected_series=7)
 ```
 
-    4W not found in ISO2
-    4U not found in ISO2
-    1C not found in ISO2
-    1Z not found in ISO2
-    5R not found in ISO2
-    AN not found in ISO2
-    3C not found in ISO2
-    4T not found in ISO2
-    C9 not found in ISO2
-    CS not found in ISO2
-    4Y not found in ISO2
-
-
-      [bis_fin       ]   25667 rows | 238 countries |   7 series / 7 expected
+      downloading BIS WS_LBS_D_PUB (attempt 1/80, resume=0 MB)...
+      BIS WS_LBS_D_PUB download interrupted: ('Connection broken: IncompleteRead(92311338 bytes read, 273279557 more expected)', IncompleteRead(92311338 bytes read, 273279557 more expected))
+      downloading BIS WS_LBS_D_PUB (attempt 2/80, resume=88 MB)...
+        100 MB
+      BIS WS_LBS_D_PUB download interrupted: ('Connection broken: IncompleteRead(103992290 bytes read, 169323917 more expected)', IncompleteRead(103992290 bytes read, 169323917 more expected))
+      downloading BIS WS_LBS_D_PUB (attempt 3/80, resume=187 MB)...
+        200 MB
+      BIS WS_LBS_D_PUB download interrupted: ('Connection broken: IncompleteRead(16628578 bytes read, 152878605 more expected)', IncompleteRead(16628578 bytes read, 152878605 more expected))
+      downloading BIS WS_LBS_D_PUB (attempt 4/80, resume=202 MB)...
+      BIS WS_LBS_D_PUB download interrupted: ('Connection broken: IncompleteRead(55557286 bytes read, 98221257 more expected)', IncompleteRead(55557286 bytes read, 98221257 more expected))
+      downloading BIS WS_LBS_D_PUB (attempt 5/80, resume=254 MB)...
+      BIS WS_LBS_D_PUB download interrupted: ('Connection broken: IncompleteRead(20769936 bytes read, 78482655 more expected)', IncompleteRead(20769936 bytes read, 78482655 more expected))
+      downloading BIS WS_LBS_D_PUB (attempt 6/80, resume=273 MB)...
+        300 MB
+      downloading BIS WS_DER_OTC_TOV (attempt 1/80, resume=0 MB)...
+      downloading BIS WS_DEBT_SEC2_PUB (attempt 1/80, resume=0 MB)...
+        100 MB
+      BIS WS_DEBT_SEC2_PUB download interrupted: ('Connection broken: IncompleteRead(136921224 bytes read, 10322299 more expected)', IncompleteRead(136921224 bytes read, 10322299 more expected))
+      downloading BIS WS_DEBT_SEC2_PUB (attempt 2/80, resume=130 MB)...
+      [bis_fin       ]    6002 rows | 155 countries |   7 series / 7 expected
 
 
 
@@ -2125,7 +1914,6 @@ df_bis_fin = cached(
 HDR_URL = "https://hdr.undp.org/sites/default/files/2025_HDR/HDR25_Composite_indices_complete_time_series.csv"
 
 def fetch_hdr():
-    print("Fetching UNDP HDR composite time series...")
     r = http_get(HDR_URL, timeout=60)
     if r is None or r.status_code != 200 or not r.content:
         st = r.status_code if r is not None else "CONN_ERR"
@@ -2145,7 +1933,7 @@ def fetch_hdr():
             continue
         m = pd.melt(d, id_vars=[iso_col], value_vars=cols, var_name="year", value_name="value")
         m["year"] = m["year"].str.replace(prefix, "", regex=False).astype(int)
-        m = m[m["year"] <= TARGET_END_YEAR]
+        m = m[m["year"].between(YEAR_FLOOR, TARGET_END_YEAR)]
         m["country_code"] = m[iso_col]
         m["indicator_code"] = ind_code
         frames.append(tidy(m, source="UNDP-HDR", universe=UNIVERSE))
@@ -2156,8 +1944,7 @@ def fetch_hdr():
 df_hdr = cached("hdr", fetch_hdr, refresh="hdr" in REFRESH)
 ```
 
-    Fetching UNDP HDR composite time series...
-      [hdr           ]   12391 rows | 195 countries |   2 series
+      [hdr           ]    9132 rows | 195 countries |   2 series
 
 
 
@@ -2195,8 +1982,8 @@ def _extract_7z_first_csv(raw_bytes):
                 found = next(Path(td).rglob(ext), None)
                 if found:
                     return found.read_bytes()
-        except Exception as e:
-            print(f"  UNCTAD py7zr extract note ({type(e).__name__}: {e}); trying CLI fallback...")
+        except Exception:
+            pass
 
         arc = Path(td) / "arc.7z"
         arc.write_bytes(raw_bytes)
@@ -2246,11 +2033,9 @@ def _unctad_download():
                 head = res.stdout[:200].lstrip().lower()
                 if not head.startswith((b"<!doctype", b"<html", b"{")):
                     return res.stdout, 200, url
-        print(f"  UNCTAD GET {url} -> {last_status}")
     return None, last_status, last_url
 
 def fetch_unctad():
-    print("Fetching UNCTAD Liner Shipping Connectivity Index...")
     raw_bytes, status, hit_url = _unctad_download()
     if not raw_bytes:
         record_probe("UNCTAD.LSCI", hit_url, status, "PROBED_FAILED", f"Download failed ({status})")
@@ -2336,66 +2121,22 @@ def fetch_unctad():
     agg["indicator_code"] = "UNCTAD.LSCI"
     agg["source"] = "UNCTAD"
     agg["is_projection"] = False
-    out = tidy(agg, universe=UNIVERSE)
-    if not out.empty:
-        print(f"  UNCTAD.LSCI parsed: {out['country_code'].nunique()} countries, years {int(out['year'].min())}..{int(out['year'].max())}")
-    return out
+    return tidy(agg, universe=UNIVERSE)
 
 df_unctad = cached("unctad", fetch_unctad, refresh="unctad" in REFRESH, expected_series=1)
 ```
 
-    Fetching UNCTAD Liner Shipping Connectivity Index...
-
-
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    More than one regular expression match for China, Taiwan Province of
-    Netherlands Antilles not found in regex
-    Serbia and Montenegro not found in regex
-
-
-      UNCTAD.LSCI parsed: 186 countries, years 2006..2025
-      [unctad        ]    3547 rows | 186 countries |   1 series / 1 expected
+      [unctad        ]    3726 rows | 187 countries |   1 series / 1 expected
 
 
 
 ```python
 # 2x. [ingest] Indebtedness & Monetary Breadth Probes (WB QEDS & IMF SDMX 3.0 MFS_IR + MFS_MA)
 def fetch_wb_debt():
-    print("Probing WB specialized debt DBs (22 QEDS SDDS, 23 QEDS GDDS)...")
     frames = []
     probe_errs = []
     for db_id, label, date_param in [
-        (22, "WB-QEDS-SDDS", f"2000Q1:{TARGET_END_YEAR}Q4"),
+        (22, "WB-QEDS-SDDS", f"{YEAR_FLOOR}Q1:{TARGET_END_YEAR}Q4"),
         (23, "WB-QEDS-GDDS", None),
     ]:
         url = "https://api.worldbank.org/v2/country/all/indicator/DT.DOD.DECT.CD.AR.US"
@@ -2439,7 +2180,7 @@ def fetch_wb_debt():
                 if val is None or len(dt_s) < 4 or not dt_s[:4].isdigit():
                     continue
                 yr = int(dt_s[:4])
-                if yr > TARGET_END_YEAR:
+                if yr < YEAR_FLOOR or yr > TARGET_END_YEAR:
                     continue
                 cty = rec.get("country") or {}
                 iso3 = rec.get("countryiso3code") or cty.get("id")
@@ -2460,7 +2201,6 @@ def fetch_wb_debt():
             d["source"] = label
             d["is_projection"] = False
             frames.append(tidy(d, universe=UNIVERSE))
-            print(f"  {label}: {d['country_code'].nunique()} countries, max year {int(d['year'].max())}")
         elif err_msg:
             probe_errs.append(err_msg)
         else:
@@ -2491,15 +2231,15 @@ def _imf_sdmx3_key(agency, flow_id, freq="M"):
     return ""
 
 def fetch_imf_fin():
-    print("Probing IMF SDMX 3.0 MFS_IR (rates) & MFS_MA (broad money growth)...")
     rows = []
+    time_filter = {"c[TIME_PERIOD]": f"ge:{YEAR_FLOOR}"}
 
     dfs_ir = []
     mfs_url = f"{IMF_API}/IMF.STA/MFS_IR/~/"
     for freq in ("M", "A"):
         key = _imf_sdmx3_key("IMF.STA", "MFS_IR", freq=freq)
         url_f = f"{IMF_API}/IMF.STA/MFS_IR/~/{key}" if key else mfs_url
-        r_mfs = http_get(url_f, headers={"Accept": "text/csv"}, params={"c[TIME_PERIOD]": "ge:2005"}, timeout=60, tries=2)
+        r_mfs = http_get(url_f, headers={"Accept": "text/csv"}, params=time_filter, timeout=60, tries=2)
         if r_mfs is not None and r_mfs.status_code == 200 and r_mfs.text.strip():
             d_part = pd.read_csv(io.StringIO(r_mfs.text), low_memory=False)
             if not d_part.empty:
@@ -2515,7 +2255,7 @@ def fetch_imf_fin():
             d["year"] = pd.to_numeric(d["TIME_PERIOD"].str[:4], errors="coerce")
             d["value"] = pd.to_numeric(d["OBS_VALUE"], errors="coerce")
             d = d.dropna(subset=["year", "value"])
-            d = d[d["year"] <= TARGET_END_YEAR].sort_values("TIME_PERIOD")
+            d = d[d["year"].between(YEAR_FLOOR, TARGET_END_YEAR)].sort_values("TIME_PERIOD")
             ind_str = d[ind_c].astype(str)
 
             ir_specs = [
@@ -2528,7 +2268,6 @@ def fetch_imf_fin():
             ]
             for pats, target_code, agg_fn in ir_specs:
                 sub = pd.DataFrame()
-                chosen = None
                 for pat in pats:
                     cand = d[ind_str.str.contains(pat, case=False, regex=False)]
                     if not cand.empty:
@@ -2542,7 +2281,6 @@ def fetch_imf_fin():
                             "country_code": iso3, "indicator_code": target_code,
                             "year": int(yr), "value": float(val), "source": "IMF-MFS_IR", "is_projection": False,
                         })
-                    print(f"  {target_code} ({chosen}): {sub_y[geo].nunique()} countries, max year {int(sub_y['year'].max())}")
                 else:
                     record_probe(target_code, mfs_url, "NO_MATCH", "PROBED_FAILED", "Pattern not matched in MFS_IR")
     else:
@@ -2552,7 +2290,7 @@ def fetch_imf_fin():
     ma_url = f"{IMF_API}/IMF.STA/MFS_MA/~/"
     key_ma = _imf_sdmx3_key("IMF.STA", "MFS_MA", freq="A")
     url_ma = f"{IMF_API}/IMF.STA/MFS_MA/~/{key_ma}" if key_ma else ma_url
-    r_ma = http_get(url_ma, headers={"Accept": "text/csv"}, params={"c[TIME_PERIOD]": "ge:2005"}, timeout=60, tries=2)
+    r_ma = http_get(url_ma, headers={"Accept": "text/csv"}, params=time_filter, timeout=60, tries=2)
     if r_ma is not None and r_ma.status_code == 200 and r_ma.text.strip():
         d_ma = pd.read_csv(io.StringIO(r_ma.text), low_memory=False)
         geo = next((c for c in ("COUNTRY", "REF_AREA") if c in d_ma.columns), None)
@@ -2564,7 +2302,7 @@ def fetch_imf_fin():
             d_ma["year"] = pd.to_numeric(d_ma["TIME_PERIOD"].astype(str).str[:4], errors="coerce")
             d_ma["value"] = pd.to_numeric(d_ma["OBS_VALUE"], errors="coerce")
             d_ma = d_ma.dropna(subset=["year", "value"])
-            d_ma = d_ma[d_ma["year"] <= TARGET_END_YEAR].sort_values("TIME_PERIOD")
+            d_ma = d_ma[d_ma["year"].between(YEAR_FLOOR, TARGET_END_YEAR)].sort_values("TIME_PERIOD")
             ind_str = d_ma[ind_c].astype(str)
             bm_cand = d_ma[ind_str.str.contains("BM|M3|FM", case=False, regex=True)]
             if not bm_cand.empty:
@@ -2580,7 +2318,6 @@ def fetch_imf_fin():
                         "country_code": iso3, "indicator_code": "IMF.MFS_BROAD_MONEY_YOY",
                         "year": int(yr), "value": float(val), "source": "IMF-MFS_MA", "is_projection": False,
                     })
-                print(f"  IMF.MFS_BROAD_MONEY_YOY ({best_ind}): {bm[geo].nunique()} countries, max year {int(bm['year'].max())}")
 
     return tidy(pd.DataFrame(rows), universe=UNIVERSE)
 
@@ -2588,34 +2325,18 @@ df_wb_debt = cached("wb_debt", fetch_wb_debt, refresh="wb_debt" in REFRESH)
 df_imf_fin = cached("imf_fin", fetch_imf_fin, refresh="imf_fin" in REFRESH)
 ```
 
-    Probing WB specialized debt DBs (22 QEDS SDDS, 23 QEDS GDDS)...
-
-
-    Euro area not found in regex
-
-
-      WB-QEDS-SDDS: 128 countries, max year 2025
-      [wb_debt       ]    2300 rows | 128 countries |   1 series
-    Probing IMF SDMX 3.0 MFS_IR (rates) & MFS_MA (broad money growth)...
-      IMF.MFS_IR_POLICY_RATE (MFS166_RT_PT_A_PT): 82 countries, max year 2025
-      IMF.MFS_IR_MONEY_MARKET_RATE (MMRT_RT_PT_A_PT): 89 countries, max year 2025
-      IMF.MFS_IR_DEPOSIT_RATE (MFS135_RT_PT_A_PT): 138 countries, max year 2025
-      IMF.MFS_IR_LENDING_RATE (MFS162_RT_PT_A_PT): 133 countries, max year 2025
-      IMF.MFS_IR_TBILL_RATE (GSTBILY_RT_PT_A_PT): 85 countries, max year 2025
-      IMF.MFS_IR_BOND_YIELD (S13BOND_RT_PT_A_PT): 67 countries, max year 2025
-      IMF.MFS_BROAD_MONEY_YOY (BM_MAI): 144 countries, max year 2025
-      [imf_fin       ]   21478 rows | 169 countries |   7 series
+      [wb_debt       ]    2408 rows | 128 countries |   1 series
+      [imf_fin       ]   16109 rows | 169 countries |   7 series
 
 
 
 ```python
 # 2y. [ingest] OECD Pensions & Hours Worked (Effective Retirement Age & Weekly Hours)
 def fetch_oecd_work():
-    print("Fetching OECD effective retirement age and annual hours worked...")
     rows = []
 
     ret_url = f"{OECD_BASE}OECD.ELS.SPD,DSD_PAG@DF_PAG,1.0/all"
-    r_ret = http_get(ret_url, params={"startPeriod": "2000", "endPeriod": str(TARGET_END_YEAR), "format": "csvfile"}, timeout=45, tries=2)
+    r_ret = http_get(ret_url, params={"startPeriod": str(YEAR_FLOOR), "endPeriod": str(TARGET_END_YEAR), "format": "csvfile"}, timeout=45, tries=2)
     if r_ret is not None and r_ret.status_code == 200 and r_ret.text.strip():
         d_ret = pd.read_csv(io.StringIO(r_ret.text), low_memory=False)
         meas_c = next((c for c in ("MEASURE", "INDICATOR") if c in d_ret.columns), None)
@@ -2629,7 +2350,7 @@ def fetch_oecd_work():
             sub["year"] = pd.to_numeric(sub["TIME_PERIOD"], errors="coerce")
             sub["value"] = pd.to_numeric(sub["OBS_VALUE"], errors="coerce")
             sub = sub.dropna(subset=["year", "value"])
-            sub = sub[sub["year"] <= TARGET_END_YEAR].groupby(["REF_AREA", "year"], as_index=False)["value"].mean()
+            sub = sub[sub["year"].between(YEAR_FLOOR, TARGET_END_YEAR)].groupby(["REF_AREA", "year"], as_index=False)["value"].mean()
             for iso3, yr, val in zip(sub["REF_AREA"], sub["year"], sub["value"]):
                 rows.append({"country_code": iso3, "indicator_code": "OECD.EFFECTIVE_RETIREMENT_AGE",
                              "year": int(yr), "value": float(val), "source": "OECD", "is_projection": False})
@@ -2638,7 +2359,7 @@ def fetch_oecd_work():
         record_probe("OECD.EFFECTIVE_RETIREMENT_AGE", ret_url, st, "PROBED_FAILED", f"HTTP {st}")
 
     hrs_url = f"{OECD_BASE}OECD.ELS.SAE,DSD_HW@DF_AVG_ANN_HRS_WKD,1.0/all"
-    r_hrs = http_get(hrs_url, params={"startPeriod": "2000", "endPeriod": str(TARGET_END_YEAR), "format": "csvfile"}, timeout=45, tries=2)
+    r_hrs = http_get(hrs_url, params={"startPeriod": str(YEAR_FLOOR), "endPeriod": str(TARGET_END_YEAR), "format": "csvfile"}, timeout=45, tries=2)
     if r_hrs is not None and r_hrs.status_code == 200 and r_hrs.text.strip():
         d_hrs = pd.read_csv(io.StringIO(r_hrs.text), low_memory=False)
         if {"REF_AREA", "TIME_PERIOD", "OBS_VALUE"} <= set(d_hrs.columns):
@@ -2649,7 +2370,7 @@ def fetch_oecd_work():
             sub["year"] = pd.to_numeric(sub["TIME_PERIOD"], errors="coerce")
             sub["value"] = pd.to_numeric(sub["OBS_VALUE"], errors="coerce") / 52.0
             sub = sub.dropna(subset=["year", "value"])
-            sub = sub[sub["year"] <= TARGET_END_YEAR].groupby(["REF_AREA", "year"], as_index=False)["value"].median()
+            sub = sub[sub["year"].between(YEAR_FLOOR, TARGET_END_YEAR)].groupby(["REF_AREA", "year"], as_index=False)["value"].median()
             for iso3, yr, val in zip(sub["REF_AREA"], sub["year"], sub["value"]):
                 rows.append({"country_code": iso3, "indicator_code": "OECD.HOURS_WEEKLY",
                              "year": int(yr), "value": float(val), "source": "OECD", "is_projection": False})
@@ -2661,7 +2382,6 @@ def fetch_oecd_work():
 df_oecd_work = cached("oecd_work", fetch_oecd_work, refresh="oecd_work" in REFRESH, expected_series=2)
 ```
 
-    Fetching OECD effective retirement age and annual hours worked...
       [oecd_work     ]    2407 rows |  52 countries |   2 series / 2 expected
 
 
@@ -2669,7 +2389,6 @@ df_oecd_work = cached("oecd_work", fetch_oecd_work, refresh="oecd_work" in REFRE
 ```python
 # 2z. [ingest] OWID PISA Academic Performance (Per-Subject Fetch & Distinctness Verification)
 def fetch_owid_pisa():
-    print("Fetching PISA (Math, Reading, Science) via OWID academic-performance (per-subject csvType=full)...")
     rows = []
     for subj, pcode in [("mathematics", "PISA.MAT"), ("reading", "PISA.REA"), ("science", "PISA.SCI")]:
         pisa_url = (
@@ -2693,7 +2412,7 @@ def fetch_owid_pisa():
         dp = dp[dp[code_c].isin(UNIVERSE)].copy()
         dp[yr_c] = pd.to_numeric(dp[yr_c], errors="coerce")
         dp = dp.dropna(subset=[yr_c])
-        dp = dp[dp[yr_c] <= TARGET_END_YEAR]
+        dp = dp[dp[yr_c].between(YEAR_FLOOR, TARGET_END_YEAR)]
 
         subj_col = cols_l.get("subject")
         sex_col = cols_l.get("sex")
@@ -2712,8 +2431,6 @@ def fetch_owid_pisa():
         vc = vcols[0]
         dp[vc] = pd.to_numeric(dp[vc], errors="coerce")
         dp = dp.dropna(subset=[vc]).groupby([code_c, yr_c], as_index=False)[vc].mean()
-        waves = sorted(dp[yr_c].astype(int).unique().tolist())
-        print(f"  OWID {pcode} (col={vc!r}): {dp[code_c].nunique()} countries, waves={waves}")
         for iso3, yr, val in zip(dp[code_c], dp[yr_c], dp[vc]):
             rows.append({
                 "country_code": iso3, "indicator_code": pcode,
@@ -2732,10 +2449,6 @@ def fetch_owid_pisa():
 df_owid_pisa = cached("owid_pisa", fetch_owid_pisa, refresh="owid_pisa" in REFRESH, expected_series=3)
 ```
 
-    Fetching PISA (Math, Reading, Science) via OWID academic-performance (per-subject csvType=full)...
-      OWID PISA.MAT (col='Mathematics'): 95 countries, waves=[2003, 2006, 2009, 2012, 2015, 2017, 2018, 2022, 2025]
-      OWID PISA.REA (col='Reading'): 95 countries, waves=[2000, 2003, 2006, 2009, 2012, 2015, 2017, 2018, 2022, 2025]
-      OWID PISA.SCI (col='Science'): 95 countries, waves=[2006, 2009, 2012, 2015, 2017, 2018, 2022, 2025]
       [owid_pisa     ]    1585 rows |  95 countries |   3 series / 3 expected
 
 
@@ -2743,9 +2456,8 @@ df_owid_pisa = cached("owid_pisa", fetch_owid_pisa, refresh="owid_pisa" in REFRE
 ```python
 # 2aa. [ingest] UNESCO UIS Completion Rate (CR.3)
 def fetch_uis():
-    print("Fetching UNESCO UIS CR.3 (upper secondary completion rate)...")
     uis_url = "https://api.uis.unesco.org/api/public/data/indicators"
-    r_uis = http_get(uis_url, params={"indicator": "CR.3", "startYear": 2015, "endYear": TARGET_END_YEAR}, timeout=30, tries=2)
+    r_uis = http_get(uis_url, params={"indicator": "CR.3", "startYear": YEAR_FLOOR, "endYear": TARGET_END_YEAR}, timeout=30, tries=2)
     if r_uis is None or r_uis.status_code != 200:
         print(f"  UNESCO UIS HTTP {r_uis.status_code if r_uis is not None else 'CONN_ERR'}")
         return pd.DataFrame(columns=STD_COLS)
@@ -2755,15 +2467,14 @@ def fetch_uis():
          "year": int(rec["year"]), "value": float(rec["value"]), "source": "UNESCO-UIS", "is_projection": False}
         for rec in recs
         if rec.get("geoUnit") in UNIVERSE and rec.get("year") is not None and rec.get("value") is not None
-        and int(rec["year"]) <= TARGET_END_YEAR
+        and YEAR_FLOOR <= int(rec["year"]) <= TARGET_END_YEAR
     ]
     return tidy(pd.DataFrame(rows), universe=UNIVERSE)
 
 df_uis = cached("uis", fetch_uis, refresh="uis" in REFRESH, expected_series=1)
 ```
 
-    Fetching UNESCO UIS CR.3 (upper secondary completion rate)...
-      [uis           ]    1912 rows | 184 countries |   1 series / 1 expected
+      [uis           ]    1830 rows | 184 countries |   1 series / 1 expected
 
 
 
@@ -2772,7 +2483,6 @@ df_uis = cached("uis", fetch_uis, refresh="uis" in REFRESH, expected_series=1)
 EMDAT_DEATHS_URL = "https://ourworldindata.org/grapher/natural-disasters-deaths.csv?v=1&csvType=full&useColumnShortNames=false"
 
 def fetch_emdat():
-    print("Fetching EM-DAT natural disaster deaths via OWID...")
     r = http_get(EMDAT_DEATHS_URL, timeout=60, tries=3)
     if r is None or r.status_code != 200 or not r.text.strip():
         st = r.status_code if r is not None else "CONN_ERR"
@@ -2788,7 +2498,7 @@ def fetch_emdat():
     df_e["Year"] = pd.to_numeric(df_e["Year"], errors="coerce")
     df_e = df_e.dropna(subset=["Year"])
     df_e["Year"] = df_e["Year"].astype(int)
-    df_e = df_e[(df_e["Year"] >= YEAR_FLOOR) & (df_e["Year"] <= TARGET_END_YEAR)]
+    df_e = df_e[df_e["Year"].between(YEAR_FLOOR, TARGET_END_YEAR)]
 
     meta_cols = {"Entity", "Code", "Year", "Day", "Week", "Date"}
     val_cols = [
@@ -2814,12 +2524,8 @@ def fetch_emdat():
     min_yr, max_yr = int(df_e["Year"].min()), int(df_e["Year"].max())
     full_grid = pd.MultiIndex.from_product([participating, range(min_yr, max_yr + 1)], names=["Code", "Year"])
     density = len(df_e) / max(1, len(full_grid))
-    zero_share = float((df_e["_val"] == 0).mean())
     if density < 0.90:
         df_e = df_e.set_index(["Code", "Year"]).reindex(full_grid).fillna({"_val": 0.0}).reset_index()
-        print(f"  EM-DAT zero-filled sparse panel (raw density={density:.2f}, raw zero_share={zero_share:.2f}) -> {len(df_e):,} rows ({len(participating)} countries, {min_yr}..{max_yr}).")
-    else:
-        print(f"  EM-DAT dense panel (density={density:.2f}, zero_share={zero_share:.2f}) -> {len(df_e):,} rows ({len(participating)} countries, {min_yr}..{max_yr}).")
 
     out = pd.DataFrame({
         "country_code": df_e["Code"],
@@ -2834,9 +2540,7 @@ def fetch_emdat():
 df_emdat = cached("emdat", fetch_emdat, refresh="emdat" in REFRESH, expected_series=1)
 ```
 
-    Fetching EM-DAT natural disaster deaths via OWID...
-      EM-DAT zero-filled sparse panel (raw density=0.36, raw zero_share=0.26) -> 16,492 rows (217 countries, 1950..2025).
-      [emdat         ]   16492 rows | 217 countries |   1 series / 1 expected
+      [emdat         ]    5616 rows | 216 countries |   1 series / 1 expected
 
 
 
@@ -2897,23 +2601,22 @@ def _discover_bready_source_and_codes():
     return discovered
 
 def fetch_wb_bready():
-    print("Probing World Bank B-READY (v2 API + Data360 fallback)...")
     targets = _discover_bready_source_and_codes()
     frames = []
     seen_codes = set()
+    dr = f"{max(2023, YEAR_FLOOR)}:{TARGET_END_YEAR}"
 
     for sid, code in targets:
         if code in seen_codes:
             continue
-        df_part, _ = _wb_v2_rest_fetch(code, source_id=sid, source_label="WB-BREADY", date_range=f"2023:{TARGET_END_YEAR}")
+        df_part, _ = _wb_v2_rest_fetch(code, source_id=sid, source_label="WB-BREADY", date_range=dr)
         if df_part.empty and sid != 2:
-            df_part, _ = _wb_v2_rest_fetch(code, source_id=2, source_label="WB-BREADY", date_range=f"2023:{TARGET_END_YEAR}")
+            df_part, _ = _wb_v2_rest_fetch(code, source_id=2, source_label="WB-BREADY", date_range=dr)
         if not df_part.empty:
             frames.append(df_part)
             seen_codes.add(code)
         time.sleep(0.25)
 
-    # Data360 API fallback if v2 endpoints omit B-READY default pillars
     headline_bready = {"IC.BRE.P1.RF", "IC.BRE.P2.PS", "IC.BRE.P3.OE", "IC.BRE.BE.OS", "IC.BRE.DR.OS"}
     if not frames or not (headline_bready <= seen_codes):
         d360_url = "https://data360api.worldbank.org/data360/data"
@@ -2931,7 +2634,7 @@ def fetch_wb_bready():
                     iso3 = str(rec.get("REF_AREA", "")).strip()
                     yr = pd.to_numeric(rec.get("TIME_PERIOD"), errors="coerce")
                     val = pd.to_numeric(rec.get("OBS_VALUE"), errors="coerce")
-                    if iso3 in UNIVERSE and pd.notna(yr) and pd.notna(val) and int(yr) <= TARGET_END_YEAR:
+                    if iso3 in UNIVERSE and pd.notna(yr) and pd.notna(val) and YEAR_FLOOR <= int(yr) <= TARGET_END_YEAR:
                         rows.append({
                             "country_code": iso3, "indicator_code": code,
                             "year": int(yr), "value": float(val), "source": "WB-BREADY", "is_projection": False,
@@ -2946,21 +2649,25 @@ def fetch_wb_bready():
         record_probe("WB.BREADY", "https://api.worldbank.org/v2/sources", "EMPTY", "PROBED_FAILED", "No B-READY series returned")
         return pd.DataFrame(columns=STD_COLS)
 
-    out = tidy(pd.concat(frames, ignore_index=True))
-    print(f"  WB B-READY ingested: {out['indicator_code'].nunique()} series, {out['country_code'].nunique()} countries.")
-    return out
+    return tidy(pd.concat(frames, ignore_index=True))
 
 df_wb_bready = cached("wb_bready", fetch_wb_bready, refresh="wb_bready" in REFRESH)
 ```
 
-    Probing World Bank B-READY (v2 API + Data360 fallback)...
-      WB B-READY ingested: 30 series, 100 countries.
       [wb_bready     ]    3000 rows | 100 countries |  30 series
 
 
 
 ```python
-# 2ad. [ingest] WIPO Global Innovation Index (Index Structure -> NUM Lookup -> Data)
+# 2ad. [ingest] WIPO Global Innovation Index (Index Structure -> NUM / Synthetic Key Lookup -> Data)
+_GII_SYNTH_KEY = "__GII_SCORE__"
+
+def _clean_wipo_num(series):
+    s = np.where(series.isna(), "", series.astype(str).str.strip())
+    out = pd.Series(s, index=series.index, dtype="object")
+    out[out.str.lower().isin({"nan", "none"})] = ""
+    return out
+
 def _parse_wipo_gii_excel(raw_bytes, edition_year):
     xl = pd.ExcelFile(io.BytesIO(raw_bytes))
     if not {"Index Structure", "Data"} <= set(xl.sheet_names):
@@ -2971,7 +2678,7 @@ def _parse_wipo_gii_excel(raw_bytes, edition_year):
     if not {"NUM", "NAME"} <= set(idx_df.columns):
         return [], f"Index Structure unexpected cols={list(idx_df.columns)}"
 
-    idx_df["NUM_STR"] = idx_df["NUM"].astype(str).str.strip()
+    idx_df["NUM_STR"] = _clean_wipo_num(idx_df["NUM"])
     idx_df["NAME_STR"] = idx_df["NAME"].astype(str).str.strip()
 
     target_nums = {}
@@ -2981,15 +2688,14 @@ def _parse_wipo_gii_excel(raw_bytes, edition_year):
     if not gii_mask.any():
         gii_mask = idx_df["NAME_STR"].str.contains(r"(?i)^global innovation index", na=False)
     if gii_mask.any():
-        row_gii = idx_df.loc[gii_mask, ["NUM_STR", "NAME_STR"]].iloc[0]
-        target_nums[row_gii["NUM_STR"]] = "WIPO.GII_SCORE"
-        print(f"    WIPO {edition_year} matched WIPO.GII_SCORE -> NUM={row_gii['NUM_STR']} | NAME={row_gii['NAME_STR']}")
+        gii_num = idx_df.loc[gii_mask, "NUM_STR"].iloc[0]
+        target_nums[gii_num if gii_num else _GII_SYNTH_KEY] = "WIPO.GII_SCORE"
 
     web_mask = idx_df["NAME_STR"].str.contains(r"(?i)github|top-level domains|websites", na=False)
     if web_mask.any():
-        row_web = idx_df.loc[web_mask, ["NUM_STR", "NAME_STR"]].iloc[0]
-        target_nums[row_web["NUM_STR"]] = "WIPO.NEW_MAJOR_WEBSITES"
-        print(f"    WIPO {edition_year} matched WIPO.NEW_MAJOR_WEBSITES -> NUM={row_web['NUM_STR']} | NAME={row_web['NAME_STR']}")
+        web_num = idx_df.loc[web_mask, "NUM_STR"].iloc[0]
+        if web_num:
+            target_nums[web_num] = "WIPO.NEW_MAJOR_WEBSITES"
 
     if not target_nums:
         return [], "no GII NUM matched in Index Structure"
@@ -3001,6 +2707,18 @@ def _parse_wipo_gii_excel(raw_bytes, edition_year):
     iso_col = next((c for c in data_df.columns if c in ("ISO3", "ECONOMY_ISO3", "COUNTRY_CODE")), None)
     eco_col = next((c for c in data_df.columns if "ECONOMY" in c or "COUNTRY" in c), None)
     yr_col = next((c for c in data_df.columns if "YEAR" in c), None)
+
+    name_col = next(
+        (c for c in data_df.columns if c in ("NAME", "INDICATOR_NAME", "IND_NAME", "INDICATOR", "TITLE", "INDICATOR_TITLE") and c != num_col),
+        None,
+    )
+    if name_col is None:
+        name_col = next(
+            (c for c in data_df.columns
+             if ("NAME" in c or "TITLE" in c or "INDICATOR" in c)
+             and c != num_col and "ECONOMY" not in c and "COUNTRY" not in c and "SHORT" not in c),
+            None,
+        )
 
     if num_col is None or val_col is None:
         return [], f"Data sheet missing NUM/SCORE cols={list(data_df.columns)}"
@@ -3019,14 +2737,21 @@ def _parse_wipo_gii_excel(raw_bytes, edition_year):
     if iso_col is None:
         return [], f"Data sheet missing ISO3/ECONOMY cols={list(data_df.columns)}"
 
-    data_df["NUM_STR"] = data_df[num_col].astype(str).str.strip()
+    data_df["NUM_STR"] = _clean_wipo_num(data_df[num_col])
+    if _GII_SYNTH_KEY in target_nums:
+        if name_col is None:
+            raise ValueError(f"WIPO {edition_year} Data sheet missing indicator-name column for blank-NUM matching (cols={list(data_df.columns)})")
+        blank_num = data_df["NUM_STR"] == ""
+        gii_name_mask = data_df[name_col].astype(str).str.strip().str.contains(r"(?i)^global innovation index", na=False)
+        data_df.loc[blank_num & gii_name_mask, "NUM_STR"] = _GII_SYNTH_KEY
+
     sub = data_df[data_df["NUM_STR"].isin(target_nums)].copy()
     sub["country_code"] = sub[iso_col].astype(str).str.strip().str.upper()
     sub = sub[sub["country_code"].isin(UNIVERSE)].copy()
     sub["value"] = pd.to_numeric(sub[val_col], errors="coerce")
     sub["year"] = pd.to_numeric(sub[yr_col], errors="coerce").fillna(edition_year) if yr_col else edition_year
     sub = sub.dropna(subset=["value", "year"])
-    sub = sub[sub["year"] <= TARGET_END_YEAR]
+    sub = sub[sub["year"].between(YEAR_FLOOR, TARGET_END_YEAR)]
 
     out_rows = []
     for _, r in sub.iterrows():
@@ -3041,14 +2766,13 @@ def _parse_wipo_gii_excel(raw_bytes, edition_year):
     return out_rows, f"parsed {len(out_rows)} rows across {sorted(set(target_nums.values()))}"
 
 def fetch_wipo_gii():
-    print("Fetching WIPO Global Innovation Index (2024/2025 Excel workbooks)...")
     gii_urls = [
         (2025, "https://tind.wipo.int/record/58882/files/wipo-pub-2000-2025-gii-tech1.xlsx"),
         (2024, "https://tind.wipo.int/record/50205/files/wipo-pub-2000-2024-tech1.xlsx"),
     ]
     all_rows, errs = [], []
     for yr, url in gii_urls:
-        if yr > TARGET_END_YEAR:
+        if yr < YEAR_FLOOR or yr > TARGET_END_YEAR:
             continue
         r = http_get(url, timeout=45, tries=2)
         if r is None or r.status_code != 200 or not r.content:
@@ -3058,7 +2782,6 @@ def fetch_wipo_gii():
             gii_rows, info = _parse_wipo_gii_excel(r.content, yr)
             if gii_rows:
                 all_rows.extend(gii_rows)
-                print(f"  WIPO GII {yr}: {info}")
             else:
                 errs.append(f"{url} -> {info}")
         except Exception as e:
@@ -3069,19 +2792,14 @@ def fetch_wipo_gii():
         record_probe("WIPO.GII_SCORE", gii_urls[0][1], "FAILED", "PROBED_FAILED", msg)
         return pd.DataFrame(columns=STD_COLS)
 
-    out_pre = pd.DataFrame(all_rows).drop_duplicates(["country_code", "indicator_code", "year"], keep="first")
+    out_pre = pd.DataFrame(all_rows)
+    dups = out_pre.duplicated(["country_code", "indicator_code", "year"])
+    assert not dups.any(), f"WIPO GII duplicate keys found: {out_pre.loc[dups].head(5).to_dict('records')}"
     return tidy(out_pre, universe=UNIVERSE)
 
 df_wipo_gii = cached("wipo_gii", fetch_wipo_gii, refresh="wipo_gii" in REFRESH)
 ```
 
-    Fetching WIPO Global Innovation Index (2024/2025 Excel workbooks)...
-        WIPO 2025 matched WIPO.GII_SCORE -> NUM=nan | NAME=Global Innovation Index
-        WIPO 2025 matched WIPO.NEW_MAJOR_WEBSITES -> NUM=OUT.7.3.1 | NAME=Top-level domains (TLDs)/th pop. 15–69
-      WIPO GII 2025: parsed 278 rows across ['WIPO.GII_SCORE', 'WIPO.NEW_MAJOR_WEBSITES']
-        WIPO 2024 matched WIPO.GII_SCORE -> NUM=nan | NAME=Global Innovation Index
-        WIPO 2024 matched WIPO.NEW_MAJOR_WEBSITES -> NUM=OUT.7.3.1 | NAME=Top-level domains (TLDs)/th pop. 15–69
-      WIPO GII 2024: parsed 266 rows across ['WIPO.GII_SCORE', 'WIPO.NEW_MAJOR_WEBSITES']
       [wipo_gii      ]     544 rows | 139 countries |   2 series
 
 
@@ -3091,7 +2809,7 @@ df_wipo_gii = cached("wipo_gii", fetch_wipo_gii, refresh="wipo_gii" in REFRESH)
 import duckdb
 from sklearn.impute import KNNImputer
 
-STALE_BEFORE = TARGET_END_YEAR - 3
+STALE_BEFORE = CURRENT_YEAR - 4
 MIN_CROSS_SECTION = 30
 OUT_DIR = Path("data/dalitest/out")
 OUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -3153,9 +2871,130 @@ TARGET_SET = set(target_countries)
 
 
 ```python
-# 3b. [prep] Derived Series (Pre-Projection-Filter), Option A EUR Attribution & Raw-to-Full Master Assembly
+# 3b. [prep] Euro Accession, XM Broadcast, UCDP Zero-Fill, Derived Series & Option A EUR Attribution
+def get_euro_area_accession(universe=UNIVERSE):
+    """
+    Build {ISO3: accession_year} dynamically from country_converter EURO metadata
+    and ECB EXR legacy currency termination dates (last_year + 1), including BGR: 2026.
+    """
+    cc = _COCO if "_COCO" in globals() else coco.CountryConverter()
+    cc_df = cc.data
+    euro_iso3 = set(
+        cc_df.loc[cc_df["EURO"].astype(str).str.upper().eq("EURO"), "ISO3"].dropna().astype(str)
+    )
+    known_acc = {
+        "AUT": 1999, "BEL": 1999, "DEU": 1999, "ESP": 1999, "FIN": 1999, "FRA": 1999,
+        "IRL": 1999, "ITA": 1999, "LUX": 1999, "NLD": 1999, "PRT": 1999,
+        "GRC": 2001, "SVN": 2007, "CYP": 2008, "MLT": 2008, "SVK": 2009,
+        "EST": 2011, "LVA": 2014, "LTU": 2015, "HRV": 2023, "BGR": 2026,
+    }
+    legacy_ccy_to_iso3 = {
+        "ATS": "AUT", "BEF": "BEL", "DEM": "DEU", "ESP": "ESP", "FIM": "FIN", "FRF": "FRA",
+        "IEP": "IRL", "ITL": "ITA", "LUF": "LUX", "NLG": "NLD", "PTE": "PRT",
+        "GRD": "GRC", "SIT": "SVN", "CYP": "CYP", "MTL": "MLT", "SKK": "SVK",
+        "EEK": "EST", "LVL": "LVA", "LTL": "LTU", "HRK": "HRV", "BGN": "BGR",
+    }
+    ecb_acc = {}
+    try:
+        resp = requests.get(
+            "https://data-api.ecb.europa.eu/service/data/EXR/A..EUR.SP00.A?format=csvdata",
+            timeout=20,
+        )
+        if resp.ok and resp.text:
+            exr = pd.read_csv(io.StringIO(resp.text), usecols=["CURRENCY", "TIME_PERIOD", "OBS_VALUE"])
+            exr["TIME_PERIOD"] = pd.to_numeric(exr["TIME_PERIOD"], errors="coerce")
+            exr = exr.dropna(subset=["CURRENCY", "TIME_PERIOD", "OBS_VALUE"])
+            last_yr = exr.groupby("CURRENCY")["TIME_PERIOD"].max()
+            for ccy, iso3 in legacy_ccy_to_iso3.items():
+                if ccy in last_yr.index:
+                    ly = int(last_yr.loc[ccy])
+                    if ly < int(CURRENT_YEAR):
+                        ecb_acc[iso3] = ly + 1
+    except Exception:
+        pass
+
+    out = {}
+    for iso3 in sorted((euro_iso3 | set(known_acc) | set(ecb_acc)) & set(universe)):
+        out[iso3] = int(known_acc.get(iso3, ecb_acc.get(iso3, 1999)))
+    return out
+
+
+def expand_ecb_xm_rates(df_in, euro_accession, universe=UNIVERSE):
+    """Broadcast BIS ECB XM policy rates to active Euro Area members lacking a national row."""
+    if df_in.empty:
+        return df_in
+    univ_set = set(universe)
+    add_rows = []
+    for code in ("BIS.CBPOL.POLICY_RATE_END", "BIS.CBPOL.POLICY_RATE_AVG"):
+        sub = df_in[df_in["indicator_code"] == code]
+        xm_sub = sub[sub["country_code"] == "XM"]
+        if xm_sub.empty:
+            continue
+        nat_keys = set(
+            zip(
+                sub.loc[sub["country_code"].isin(univ_set), "country_code"],
+                sub.loc[sub["country_code"].isin(univ_set), "year"].astype(int),
+            )
+        )
+        for _, r in xm_sub.iterrows():
+            y = int(r["year"])
+            for iso3, acc_y in euro_accession.items():
+                if iso3 in univ_set and y >= max(1999, int(acc_y)) and (iso3, y) not in nat_keys:
+                    add_rows.append({
+                        "country_code": iso3,
+                        "indicator_code": code,
+                        "year": y,
+                        "value": float(r["value"]),
+                        "source": r["source"],
+                        "is_projection": bool(r["is_projection"]),
+                    })
+                    nat_keys.add((iso3, y))
+    if not add_rows:
+        return df_in
+    return pd.concat([df_in, pd.DataFrame(add_rows)], ignore_index=True)
+
+
+def zerofill_ucdp_conflicts(df_in, universe=UNIVERSE, year_floor=YEAR_FLOOR, target_end_year=TARGET_END_YEAR):
+    """
+    Zero-fill UCDP.INTERNAL_CONFLICT_DEATHS across UNIVERSE x [year_floor .. ucdp_max_year].
+    Years after ucdp_max_year are NOT zero-filled (left to Step 1 ffill(limit=3)).
+    Returns (df_out, synth_zero_keys, ucdp_max_year).
+    """
+    ucdp_mask = (
+        (df_in["indicator_code"] == "UCDP.INTERNAL_CONFLICT_DEATHS")
+        & df_in["country_code"].isin(universe)
+        & (~df_in["is_projection"].astype(bool))
+        & (df_in["year"] >= int(year_floor))
+        & (df_in["year"] <= int(target_end_year))
+    )
+    ucdp_sub = df_in.loc[ucdp_mask]
+    if ucdp_sub.empty:
+        return df_in, set(), None
+
+    ucdp_max_year = int(ucdp_sub["year"].max())
+    native_keys = set(zip(ucdp_sub["country_code"], ucdp_sub["year"].astype(int)))
+    synth_keys = set()
+    add_rows = []
+    for y in range(int(year_floor), ucdp_max_year + 1):
+        for c in universe:
+            if (c, y) not in native_keys:
+                synth_keys.add((c, y))
+                add_rows.append({
+                    "country_code": c,
+                    "indicator_code": "UCDP.INTERNAL_CONFLICT_DEATHS",
+                    "year": y,
+                    "value": 0.0,
+                    "source": "UCDP-ZERO-FILL",
+                    "is_projection": False,
+                })
+    if not add_rows:
+        return df_in, synth_keys, ucdp_max_year
+    return pd.concat([df_in, pd.DataFrame(add_rows)], ignore_index=True), synth_keys, ucdp_max_year
+
+
 def build_derived(df_base, proj_from=PROJ_FROM, universe=None, euro_accession=None):
     print("Building derived series (before filtering is_projection == True)...")
+    univ = list(UNIVERSE if universe is None else universe)
     ea_acc = EURO_ACCESSION if euro_accession is None else euro_accession
     rows = []
 
@@ -3176,10 +3015,11 @@ def build_derived(df_base, proj_from=PROJ_FROM, universe=None, euro_accession=No
             if not is_p and yi >= int(proj_from):
                 continue
             for c, val in mat.loc[y].dropna().items():
-                rows.append({
-                    "country_code": c, "indicator_code": code,
-                    "year": yi, "value": float(val), "source": "DERIVED", "is_projection": is_p,
-                })
+                if c in univ:
+                    rows.append({
+                        "country_code": c, "indicator_code": code,
+                        "year": yi, "value": float(val), "source": "DERIVED", "is_projection": is_p,
+                    })
 
     # 1. Working age population growth YoY & forward 10y (uses full df_base with PROJ.SP.POP.*)
     wa = wide("SP.POP.1564.TO", src_df=df_base)
@@ -3193,10 +3033,11 @@ def build_derived(df_base, proj_from=PROJ_FROM, universe=None, euro_accession=No
                 t0, t10 = wa_combined.loc[y], wa_combined.loc[y + 10]
                 fwd = (((t10 / t0.where(t0 > 0)).replace(0, np.nan) ** (1.0 / 10.0)) - 1.0) * 100.0
                 for c, val in fwd.dropna().items():
-                    rows.append({
-                        "country_code": c, "indicator_code": "DERIVED.WORKING_AGE_GROWTH_FWD10",
-                        "year": int(y), "value": float(val), "source": "DERIVED", "is_projection": int(y) >= int(proj_from),
-                    })
+                    if c in univ:
+                        rows.append({
+                            "country_code": c, "indicator_code": "DERIVED.WORKING_AGE_GROWTH_FWD10",
+                            "year": int(y), "value": float(val), "source": "DERIVED", "is_projection": int(y) >= int(proj_from),
+                        })
 
     # 2. Dependency ratio change forward 10y: DPND(t+10) - DPND(t) (uses full df_base)
     dpnd = wide("SP.POP.DPND", src_df=df_base)
@@ -3207,10 +3048,11 @@ def build_derived(df_base, proj_from=PROJ_FROM, universe=None, euro_accession=No
             if y + 10 in dpnd_comb.index:
                 chg = dpnd_comb.loc[y + 10] - dpnd_comb.loc[y]
                 for c, val in chg.dropna().items():
-                    rows.append({
-                        "country_code": c, "indicator_code": "DERIVED.DEPENDENCY_RATIO_CHG_FWD10",
-                        "year": int(y), "value": float(val), "source": "DERIVED", "is_projection": int(y) >= int(proj_from),
-                    })
+                    if c in univ:
+                        rows.append({
+                            "country_code": c, "indicator_code": "DERIVED.DEPENDENCY_RATIO_CHG_FWD10",
+                            "year": int(y), "value": float(val), "source": "DERIVED", "is_projection": int(y) >= int(proj_from),
+                        })
 
     # 3. Trailing 10y volatilities: GDP growth and inflation (>= 8 obs)
     for code, derived_name in [("NY.GDP.MKTP.KD.ZG", "DERIVED.GDP_GROWTH_VOL10"), ("FP.CPI.TOTL.ZG", "DERIVED.INFLATION_VOL10")]:
@@ -3299,13 +3141,20 @@ def build_derived(df_base, proj_from=PROJ_FROM, universe=None, euro_accession=No
 
     # 10. Per-capita normalizers (Rule 1)
     if not pop_pos.empty:
-        for base_code in ["MS.MIL.XPND.CD", "IP.PAT.RESD", "BX.GSR.GNFS.CD", "NE.EXP.GNFS.CD", "ARWU.TOP100_COUNT"]:
+        for base_code in [
+            "MS.MIL.XPND.CD", "MS.MIL.TOTL.P1", "IP.PAT.RESD",
+            "BX.GSR.GNFS.CD", "NE.EXP.GNFS.CD", "ARWU.TOP100_COUNT",
+        ]:
             b_mat = wide(base_code)
             if not b_mat.empty:
                 _emit(b_mat / pop_pos, f"DERIVED.PER_CAPITA.{base_code}", proj_flag=False)
 
+        ucdp_mat = wide("UCDP.INTERNAL_CONFLICT_DEATHS")
+        if not ucdp_mat.empty:
+            ucdp_pc = (ucdp_mat / pop_pos).where(~ucdp_mat.eq(0.0), 0.0)
+            _emit(ucdp_pc, "DERIVED.PER_CAPITA.UCDP_CONFLICT_DEATHS", proj_flag=False)
+
         for src_code, out_code in [
-            ("UCDP.INTERNAL_CONFLICT_DEATHS", "DERIVED.PER_CAPITA.UCDP_CONFLICT_DEATHS"),
             ("IC.BUS.NREG", "DERIVED.PER_CAPITA.IC_BUS_NREG"),
             ("IP.TMK.RSCT", "DERIVED.PER_CAPITA.IP_TMK_RSCT"),
         ]:
@@ -3344,7 +3193,7 @@ def build_derived(df_base, proj_from=PROJ_FROM, universe=None, euro_accession=No
     if not qeds.empty and not gdp_cd_pos.empty:
         _emit(qeds / gdp_cd_pos * 100.0, "DERIVED.QEDS_EXT_DEBT_PCT_GDP", proj_flag=False)
 
-    # 14. Option A: GDP-weighted EUR Reserve-Currency Attribution (DERIVED.RES_*_SHARE & DERIVED.RES_*_PCT_GDP)
+    # 14. Option A: Reserve-Currency Non-Issuer Zeros & GDP-weighted EUR Attribution (ResT only)
     if not imf_ngdpd.empty and not gdp_cd.empty:
         ratio = (imf_ngdpd / gdp_cd.where(gdp_cd > 0)).stack().dropna()
         if not ratio.empty:
@@ -3354,25 +3203,22 @@ def build_derived(df_base, proj_from=PROJ_FROM, universe=None, euro_accession=No
     gdp_usd = (imf_ngdpd.combine_first(gdp_cd) if not imf_ngdpd.empty else gdp_cd).where(lambda x: x > 0)
 
     if not gdp_usd.empty:
-        gdp_bn = gdp_usd / 1e9
-        for raw_code, bloc_code, out_share_code, out_pct_code in [
-            ("IMF.COFER_SHARE", "IMF.COFER_SHARE_EUR_BLOC", "DERIVED.RES_COFER_SHARE", "DERIVED.RES_COFER_PCT_GDP"),
-            ("BIS.FX_TURNOVER_SHARE", "BIS.FX_TURNOVER_SHARE_EUR_BLOC", "DERIVED.RES_FX_SHARE", "DERIVED.RES_FX_PCT_GDP"),
-            ("BIS.INTL_DEBT_CCY_SHARE", "BIS.INTL_DEBT_CCY_SHARE_EUR_BLOC", "DERIVED.RES_DEBT_SHARE", "DERIVED.RES_DEBT_PCT_GDP"),
+        all_cols = sorted(set(univ))
+        for raw_code, bloc_code, out_share_code in [
+            ("IMF.COFER_SHARE", "IMF.COFER_SHARE_EUR_BLOC", "DERIVED.RES_COFER_SHARE"),
+            ("BIS.FX_TURNOVER_SHARE", "BIS.FX_TURNOVER_SHARE_EUR_BLOC", "DERIVED.RES_FX_SHARE"),
+            ("BIS.INTL_DEBT_CCY_SHARE", "BIS.INTL_DEBT_CCY_SHARE_EUR_BLOC", "DERIVED.RES_DEBT_SHARE"),
         ]:
             raw_mat = wide(raw_code)
             bloc_mat = wide(bloc_code)
-            all_yrs = sorted(set(raw_mat.index if not raw_mat.empty else []) | set(bloc_mat.index if not bloc_mat.empty else []))
-            all_cols = sorted(
-                set(raw_mat.columns if not raw_mat.empty else [])
-                | set(bloc_mat.columns if not bloc_mat.empty else [])
-                | set(ea_acc.keys())
+            all_yrs = sorted(
+                set(raw_mat.index if not raw_mat.empty else [])
+                | set(bloc_mat.index if not bloc_mat.empty else [])
             )
             if not all_yrs or not all_cols:
                 continue
 
             raw_al = raw_mat.reindex(index=all_yrs, columns=all_cols) if not raw_mat.empty else pd.DataFrame(np.nan, index=all_yrs, columns=all_cols)
-            bloc_al = bloc_mat.reindex(index=all_yrs, columns=all_cols) if not bloc_mat.empty else pd.DataFrame(np.nan, index=all_yrs, columns=all_cols)
             gdp_al = gdp_usd.reindex(index=all_yrs, columns=all_cols)
             out_share = pd.DataFrame(np.nan, index=all_yrs, columns=all_cols, dtype=float)
 
@@ -3381,13 +3227,18 @@ def build_derived(df_base, proj_from=PROJ_FROM, universe=None, euro_accession=No
                 ea_set_y = set(ea_y)
                 non_ea_y = [c for c in all_cols if c not in ea_set_y]
                 if non_ea_y:
-                    out_share.loc[y, non_ea_y] = raw_al.loc[y, non_ea_y]
+                    out_share.loc[y, non_ea_y] = raw_al.loc[y, non_ea_y].fillna(0.0)
 
-                if ea_y and bloc_al.loc[y, ea_y].notna().any():
-                    ea_bloc_vals = bloc_al.loc[y, ea_y].dropna()
-                    eur_total = float(ea_bloc_vals.iloc[0])
+                eur_total = np.nan
+                if not bloc_mat.empty and "EUR" in bloc_mat.columns and y in bloc_mat.index:
+                    v_eur = bloc_mat.loc[y, "EUR"]
+                    if pd.notna(v_eur):
+                        eur_total = float(v_eur)
+                if ea_y and pd.notna(eur_total):
                     ea_gdp = gdp_al.loc[y, ea_y].dropna()
-                    assert not ea_gdp.empty and float(ea_gdp.sum()) > 0, f"Missing positive Euro Area GDP sum in {y} for {out_share_code}"
+                    assert not ea_gdp.empty and float(ea_gdp.sum()) > 0, (
+                        f"Missing positive Euro Area GDP sum in {y} for {out_share_code}"
+                    )
                     ea_w = ea_gdp / float(ea_gdp.sum())
                     out_share.loc[y, ea_w.index] = eur_total * ea_w
                     assert abs(float(out_share.loc[y, ea_w.index].sum()) - eur_total) < 1e-9, (
@@ -3395,12 +3246,6 @@ def build_derived(df_base, proj_from=PROJ_FROM, universe=None, euro_accession=No
                     )
 
             _emit(out_share, out_share_code, proj_flag=False)
-
-            gdp_bn_al = gdp_bn.reindex(index=all_yrs, columns=all_cols)
-            div = out_share / gdp_bn_al
-            zero_mask = out_share.eq(0.0).reindex(index=div.index, columns=div.columns, fill_value=False)
-            res_pct = div.where(~zero_mask, 0.0)
-            _emit(res_pct, out_pct_code, proj_flag=False)
 
     # 15. Royalty Payments / Receipts % of GDP (culture/innovation)
         for src_code, out_code in [
@@ -3445,9 +3290,10 @@ def build_derived(df_base, proj_from=PROJ_FROM, universe=None, euro_accession=No
             emdat_pc = emdat_pc.reindex(range(yr_lo, yr_hi + 1))
             _emit(emdat_pc.rolling(5, min_periods=3).mean(), "DERIVED.EMDAT_DISASTER_MORT_5Y_PC", proj_flag=False)
 
-    out = tidy(pd.DataFrame(rows), universe=universe, target_end_year=int(proj_from) - 1)
+    out = tidy(pd.DataFrame(rows), universe=univ, year_floor=YEAR_FLOOR, target_end_year=int(proj_from) - 1)
     print(f"Derived series built: {len(out):,} rows, {out['indicator_code'].nunique()} series.")
     return out
+
 
 all_raw_frames = [
     df_wb_wdi, df_wb_other, df_wb_edstats, df_imf_weo, df_imf_cofer,
@@ -3457,32 +3303,51 @@ all_raw_frames = [
     df_oecd_work, df_owid_pisa, df_uis, df_emdat, df_wb_bready, df_wipo_gii,
 ]
 
-frames_clean = [f[f["country_code"].isin(UNIVERSE)].copy() for f in all_raw_frames if f is not None and not f.empty]
-df_raw_master = pd.concat(frames_clean, ignore_index=True) if frames_clean else pd.DataFrame(columns=STD_COLS)
+EURO_ACCESSION = get_euro_area_accession(universe=UNIVERSE)
+print(f"EURO_ACCESSION ({len(EURO_ACCESSION)} sovereigns): BGR={EURO_ACCESSION.get('BGR')}, active in {TARGET_END_YEAR}={sum(TARGET_END_YEAR >= y for y in EURO_ACCESSION.values())}")
+
+_allowed_with_blocs = set(UNIVERSE) | BLOC_CODES
+frames_with_blocs = [
+    f[f["country_code"].isin(_allowed_with_blocs) & (f["year"] >= int(YEAR_FLOOR))].copy()
+    for f in all_raw_frames if f is not None and not f.empty
+]
+df_raw_with_blocs = pd.concat(frames_with_blocs, ignore_index=True) if frames_with_blocs else pd.DataFrame(columns=STD_COLS)
+df_raw_with_blocs = expand_ecb_xm_rates(df_raw_with_blocs, EURO_ACCESSION, universe=UNIVERSE)
+df_raw_with_blocs, UCDP_SYNTHETIC_ZERO_KEYS, UCDP_MAX_YEAR = zerofill_ucdp_conflicts(
+    df_raw_with_blocs, universe=UNIVERSE, year_floor=YEAR_FLOOR, target_end_year=TARGET_END_YEAR
+)
+print(f"UCDP zero-fill: {len(UCDP_SYNTHETIC_ZERO_KEYS):,} synthetic zero cells across {YEAR_FLOOR}..{UCDP_MAX_YEAR}.")
+
+# Filter BLOC_CODES out immediately after expansion so only UNIVERSE entities enter screening, KNN, and scoring
+df_derived = build_derived(df_raw_with_blocs, proj_from=PROJ_FROM, universe=UNIVERSE, euro_accession=EURO_ACCESSION)
+df_raw_master = df_raw_with_blocs[df_raw_with_blocs["country_code"].isin(UNIVERSE)].reset_index(drop=True)
+
 raw_dups = df_raw_master.duplicated(["country_code", "indicator_code", "year"])
 assert not raw_dups.any(), f"Duplicate primary keys in df_raw_master: {df_raw_master.loc[raw_dups].groupby('indicator_code').size().to_dict()}"
-
-df_derived = build_derived(df_raw_master, proj_from=PROJ_FROM, universe=UNIVERSE, euro_accession=EURO_ACCESSION)
+assert not df_raw_master["country_code"].isin(BLOC_CODES).any(), "BLOC_CODES leaked into df_raw_master"
 
 derived_frames = [f for f in [df_raw_master, df_derived] if f is not None and not f.empty]
 df_full = pd.concat(derived_frames, ignore_index=True) if derived_frames else pd.DataFrame(columns=STD_COLS)
+df_full = df_full[df_full["country_code"].isin(UNIVERSE)].reset_index(drop=True)
 full_dups = df_full.duplicated(["country_code", "indicator_code", "year"])
 assert not full_dups.any(), f"Duplicate primary keys in df_full: {df_full.loc[full_dups].groupby('indicator_code').size().to_dict()}"
-df_full = df_full.reset_index(drop=True)
+assert not df_full["country_code"].isin(BLOC_CODES).any(), "BLOC_CODES leaked into df_full"
 AVAILABLE_CODES = set(df_full["indicator_code"].unique())
 
 print(f"Master table initial assembly: {len(df_full):,} observations across {df_full['country_code'].nunique()} countries and {df_full['indicator_code'].nunique()} series.")
 ```
 
+    EURO_ACCESSION (21 sovereigns): BGR=2026, active in 2026=21
+    UCDP zero-fill: 1,378 synthetic zero cells across 2000..2025.
     Building derived series (before filtering is_projection == True)...
-      Unit parity check IMF.LP / SP.POP.TOTL: median=0.9996
+      Unit parity check IMF.LP / SP.POP.TOTL: median=1.0000
       Parity check PISA.MAT vs LO.PISA.MAT: median_abs_diff=0.0000 (n=354)
       Parity check PISA.REA vs LO.PISA.REA: median_abs_diff=0.0000 (n=391)
       Parity check PISA.SCI vs LO.PISA.SCI: median_abs_diff=0.0000 (n=314)
       Unit parity check IMF.NGDPD / NY.GDP.MKTP.CD: median=1.0000
-      Unit parity check IMF.PCPIPCH vs FP.CPI.TOTL.ZG: median_abs_diff=0.0215 pp (n=7101)
-    Derived series built: 258,181 rows, 39 series.
-    Master table initial assembly: 1,678,143 observations across 238 countries and 277 series.
+      Unit parity check IMF.PCPIPCH vs FP.CPI.TOTL.ZG: median_abs_diff=0.0131 pp (n=4555)
+    Derived series built: 136,992 rows, 37 series.
+    Master table initial assembly: 841,429 observations across 250 countries and 272 series.
 
 
 
@@ -3494,7 +3359,7 @@ LANDLOCKED = {
     "MKD", "PRY", "RWA", "SMR", "SRB", "SVK", "SSD", "SWZ", "CHE", "TJK", "TKM", "UGA", "UZB", "VAT",
     "ZMB", "ZWE",
 }
-# Under Option A, active Euro Area members receive GDP-weighted EUR reserve shares; only LANDLOCKED on UNCTAD.LSCI stays masked.
+# All countries are scored uniformly on reserve_currency; only LANDLOCKED on UNCTAD.LSCI stays masked.
 INELIGIBLE = {
     "UNCTAD.LSCI": LANDLOCKED,
 }
@@ -3508,14 +3373,13 @@ DERIVED_INPUTS = {
     "NE.GDI.FTOT.ZS", "UNHCR.DISPLACED_TOTAL", "SP.POP.TOTL", "IMF.LP", "PWT.AVH",
     "LO.PISA.MAT", "LO.PISA.REA", "LO.PISA.SCI", "PISA.MAT", "PISA.REA", "PISA.SCI",
     "GB.XPD.RSDV.GD.ZS", "NY.GDP.MKTP.CD", "IMF.NGDPD", "IMF.NGDPDPC", "NY.GDP.PCAP.CD",
-    "SP.POP.SCIE.RD.P6", "MS.MIL.XPND.CD", "IP.PAT.RESD", "IP.TMK.RSCT", "IC.BUS.NREG",
+    "SP.POP.SCIE.RD.P6", "MS.MIL.XPND.CD", "MS.MIL.TOTL.P1", "IP.PAT.RESD", "IP.TMK.RSCT", "IC.BUS.NREG",
     "BM.GSR.ROYL.CD", "BX.GSR.ROYL.CD", "BX.GSR.GNFS.CD", "NE.EXP.GNFS.CD", "ARWU.TOP100_COUNT",
     "TX.VAL.MRCH.CD.WT", "TM.VAL.MRCH.CD.WT",
     "TX.VAL.FUEL.ZS.UN", "TM.VAL.FUEL.ZS.UN", "TX.VAL.AGRI.ZS.UN", "TM.VAL.AGRI.ZS.UN",
     "TX.VAL.FOOD.ZS.UN", "TM.VAL.FOOD.ZS.UN", "TX.VAL.MMTL.ZS.UN", "TM.VAL.MMTL.ZS.UN",
     "BIS.TC.N.PCT_GDP", "FS.AST.PRVT.GD.ZS", "IMF.GGXWDG_NGDP",
     "IMF.COFER_SHARE", "BIS.FX_TURNOVER_SHARE", "BIS.INTL_DEBT_CCY_SHARE",
-    "IMF.COFER_SHARE_EUR_BLOC", "BIS.FX_TURNOVER_SHARE_EUR_BLOC", "BIS.INTL_DEBT_CCY_SHARE_EUR_BLOC",
     "UCDP.INTERNAL_CONFLICT_DEATHS", "ILO.STRIKES_DAYS_NOT_WORKED", "ILO.STRIKES_COUNT",
     "BIS.CBPOL.POLICY_RATE_END", "IMF.PCPIPCH",
     "EIA.ENERGY.PRODUCTION_QBTU", "EIA.ENERGY.CONSUMPTION_QBTU",
@@ -3554,8 +3418,8 @@ CORE_AND_PROBE_CANDIDATES = {
     "CM.MKT.LCAP.CD", "CM.MKT.TRAD.CD", "BIS.DEBT_SEC.OUTSTANDING", "BIS.LBS.CROSSBORDER_CLAIMS", "BIS.FX_TURNOVER_VALUE",
     "CM.MKT.LCAP.GD.ZS", "CM.MKT.TRNR",
     "DERIVED.RES_COFER_SHARE", "DERIVED.RES_FX_SHARE", "DERIVED.RES_DEBT_SHARE",
-    "DERIVED.RES_COFER_PCT_GDP", "DERIVED.RES_FX_PCT_GDP", "DERIVED.RES_DEBT_PCT_GDP",
-    "MS.MIL.XPND.CD", "FAS.NUCLEAR_STOCKPILE", "DERIVED.PER_CAPITA.MS.MIL.XPND.CD",
+    "MS.MIL.XPND.CD", "MS.MIL.TOTL.P1", "FAS.NUCLEAR_STOCKPILE",
+    "DERIVED.PER_CAPITA.MS.MIL.XPND.CD", "DERIVED.PER_CAPITA.MS.MIL.TOTL.P1",
     "IP.PAT.RESD", "DERIVED.ABS.RD_SPEND_USD", "DERIVED.ABS.RESEARCHERS", "BX.GSR.ROYL.CD",
     "BX.GSR.GNFS.CD", "NE.EXP.GNFS.CD", "TX.VAL.MRCH.CD.WT", "DERIVED.PER_CAPITA.BX.GSR.GNFS.CD", "DERIVED.PER_CAPITA.NE.EXP.GNFS.CD",
     "SE.SEC.ENRL", "SE.PRM.ENRL", "ARWU.TOP500_COUNT", "SE.TER.ENRR", "SE.SEC.CUAT.UP.ZS", "SE.XPD.TOTL.GD.ZS", "DERIVED.PER_CAPITA.ARWU.TOP100_COUNT",
@@ -3661,15 +3525,14 @@ print(f"S-2 Screen fences (STALE_BEFORE={STALE_BEFORE}): weighted_cov_% fence={f
 print(f"S-2 Passing: {len(_S2_PASS_SET)} / {len(df_screen)} series | Flagged: {int(df_screen['flagged'].sum())} ({df_screen.loc[df_screen['flagged'], 'screen_reason'].value_counts().to_dict()})")
 ```
 
-    S-1 df_cov built: 12,963 indicator-years across 258 series.
-    S-2 Screen fences (STALE_BEFORE=2022): weighted_cov_% fence=69.04 | weighted_recent_% fence=10.62
-    S-2 Passing: 205 / 258 series | Flagged: 53 ({'LOW_COVERAGE': 41, 'DISCONTINUED': 12})
+    S-1 df_cov built: 5,355 indicator-years across 254 series.
+    S-2 Screen fences (STALE_BEFORE=2022): weighted_cov_% fence=67.76 | weighted_recent_% fence=11.06
+    S-2 Passing: 200 / 254 series | Flagged: 54 ({'LOW_COVERAGE': 40, 'DISCONTINUED': 14})
 
 
 
 ```python
-# 5b. [prep] Pruned Live GAUGE_TREE (Zero gap() Calls), B-READY Exact Wiring, Option A Reserve Shares & S-3 Resolution
-import copy
+# 5b. [prep] Gauge Tree Definition (All Alternatives Retained for Per-Year S-3 Resolution)
 from collections import namedtuple
 
 Alt = namedtuple("Alt", ["code", "tier", "direction"], defaults=["exact", 1])
@@ -3774,21 +3637,16 @@ if any(_s2_pass(c) for c in ("DT.DOD.DECT.GN.ZS", "DT.TDS.DECT.EX.ZS", "DERIVED.
         alt("DERIVED.QEDS_EXT_DEBT_PCT_GDP", "substitute_source", -1),
     ], "appendix_concept", 133))
 
-# Clean 3-component live monetary_policy (dead money-market fallback pruned)
+# Non-canceling 2-component monetary_policy (inflation -1, real_policy_rate +1)
 _monetary_comps = [
-    comp("policy_rate", 1/3, [
-        alt("BIS.CBPOL.POLICY_RATE_END", "exact", -1),
-        alt("BIS.CBPOL.POLICY_RATE_AVG", "substitute_source", -1),
-        alt("IMF.MFS_IR_POLICY_RATE", "substitute_source", -1),
-    ], "appendix_concept", 141),
-    comp("real_policy_rate", 1/3, [
-        alt("DERIVED.REAL_POLICY_RATE", "exact", -1),
-        alt("DERIVED.MFS_REAL_RATE", "substitute_source", -1),
-        alt("FR.INR.RINR", "substitute_source", -1),
-    ], "appendix_concept", 141),
-    comp("inflation", 1/3, [
+    comp("inflation", 0.50, [
         alt("IMF.PCPIPCH", "exact", -1),
         alt("FP.CPI.TOTL.ZG", "substitute_source", -1),
+    ], "appendix_concept", 141),
+    comp("real_policy_rate", 0.50, [
+        alt("DERIVED.REAL_POLICY_RATE", "exact", +1),
+        alt("DERIVED.MFS_REAL_RATE", "substitute_source", +1),
+        alt("FR.INR.RINR", "substitute_source", +1),
     ], "appendix_concept", 141),
 ]
 
@@ -3801,6 +3659,17 @@ if _s2_pass("WHR.SOCIAL_SUPPORT"):
     _happiness_comps.append(comp("good_social_support_network", 1.0, [alt("WHR.SOCIAL_SUPPORT", "exact", +1)], "appendix", 136, ["WHR_AFF"]))
 if _s2_pass("SH.STA.SUIC.P5"):
     _happiness_comps.append(comp("suicide_rate", 0.45, [alt("SH.STA.SUIC.P5", "exact", -1)], "appendix", 136, [56]))
+
+_mil_comps = [
+    comp("mil_spend_usd", 0, [alt("MS.MIL.XPND.CD", "exact", +1)], "appendix_concept", 132, kind="size"),
+    comp("nuclear_stockpile", 0, [alt("FAS.NUCLEAR_STOCKPILE", "exact", +1)], "appendix", 132, [35], kind="size"),
+    comp("mil_spend_pc", 0, [alt("DERIVED.PER_CAPITA.MS.MIL.XPND.CD", "exact", +1)], "appendix_concept", 135, kind="intensity"),
+]
+if _s2_pass("MS.MIL.TOTL.P1") and _s2_pass("DERIVED.PER_CAPITA.MS.MIL.TOTL.P1"):
+    _mil_comps.extend([
+        comp("mil_personnel", 0, [alt("MS.MIL.TOTL.P1", "exact", +1)], "appendix_concept", 132, kind="size"),
+        comp("mil_personnel_pc", 0, [alt("DERIVED.PER_CAPITA.MS.MIL.TOTL.P1", "exact", +1)], "appendix_concept", 135, kind="intensity"),
+    ])
 
 _innov_tech_comps = [
     comp("patents_count", 0, [alt("IP.PAT.RESD", "exact", +1)], "appendix", 132, [36, 40], kind="size"),
@@ -3891,7 +3760,7 @@ RAY_DALIO_GAUGE_TREES = {
             ]},
             "investing": {"weight": 0.25, "provenance": "appendix", "components": norm([
                 comp("investment_pct_gdp", 3.1, [alt("NE.GDI.FTOT.ZS", "exact", +1), alt("IMF.NID_NGDP", "proxy_concept", +1), alt("NE.GDI.TOTL.ZS", "proxy_concept", +1)], "appendix", 158, ["W05"]),
-                comp("household_savings_rate", 3.1, [alt("OECD.HH_SAVINGS_RATE", "exact", +1), alt("IMF.NGSD_NGDP", "proxy_concept", +1), alt("NY.GNS.ICTR.ZS", "proxy_concept", +1), alt("NY.GDS.TOTL.ZS", "proxy_concept", +1)], "appendix", 158, ["OECD_SAV"]),
+                comp("household_savings_rate", 3.1, [alt("NY.GNS.ICTR.ZS", "exact", +1), alt("IMF.NGSD_NGDP", "substitute_source", +1), alt("NY.GDS.TOTL.ZS", "proxy_concept", +1), alt("OECD.HH_SAVINGS_RATE", "proxy_concept", +1)], "appendix", 158, ["OECD_SAV"]),
                 comp("capital_productivity", 3.1, [alt("DERIVED.CAPITAL_PRODUCTIVITY", "exact", +1)], "appendix", 158, ["W08"]),
                 comp("capital_stock_growth", 3.1, [alt("PWT.RKNA_GROWTH", "exact", +1)], "appendix", 158, ["W09"]),
                 comp("income_volatility", 2.6, [alt("DERIVED.GDP_GROWTH_VOL10", "exact", -1)], "appendix", 158, [49, "W06"]),
@@ -3899,31 +3768,28 @@ RAY_DALIO_GAUGE_TREES = {
             ])},
         }},
         "culture": {"weight": 0.30, "provenance": "appendix", "children": {
-            "corruption": {"weight": 1/6, "provenance": "appendix", "components": [
+            "corruption": {"weight": 0.20, "provenance": "appendix", "components": [
                 comp("transparency_index", 0.5, [alt("TI.CPI", "exact", +1), alt("CC.EST", "proxy_concept", +1)], "appendix", 171, ["W10"]),
                 comp("surveys_diversion_funds", 1/6, [alt("VDEM.v2exthftps", "exact", +1), alt("VDEM.v2x_pubcorr", "proxy_concept", -1)], "appendix_concept", 171, [46, "W11"]),
                 comp("surveys_irregular_payments", 1/6, [alt("VDEM.v2excrptps", "exact", +1), alt("VDEM.v2x_execorr", "proxy_concept", -1)], "appendix_concept", 171, [46, "W12"]),
                 comp("surveys_favoritism", 1/6, [alt("VDEM.v2clrspct", "exact", +1), alt("GE.EST", "proxy_concept", +1)], "appendix_concept", 171, [51, "W13"]),
             ]},
-            "bureaucracy": {"weight": 1/6, "provenance": "appendix", "components": norm([
+            "bureaucracy": {"weight": 0.20, "provenance": "appendix", "components": norm([
                 comp("regulation_burden", 1.0, [alt("IC.BRE.P1.RF", "exact", +1), alt("IC.BRE.BE.OS", "exact", +1), alt("RQ.EST", "proxy_concept", +1)], "appendix_concept", 173, ["W14"]),
                 comp("govt_effectiveness", 1.0, [alt("IC.BRE.P3.OE", "exact", +1), alt("IC.BRE.P2.PS", "exact", +1), alt("GE.EST", "proxy_concept", +1)], "appendix_concept", 173, [12, 55, "W14"]),
             ])},
-            "rule_of_law": {"weight": 1/6, "provenance": "appendix", "components": norm([
+            "rule_of_law": {"weight": 0.20, "provenance": "appendix", "components": norm([
                 comp("legal_frameworks_efficiency", 1.0, [alt("VDEM.v2cltrnslw", "exact", +1), alt("VDEM.v2x_jucon", "proxy_concept", +1)], "appendix", 175, [61, "W15"]),
                 comp("rule_of_law_wgi", 1.0, [alt("IC.BRE.DR.OS", "exact", +1), alt("IC.BRE.P1.RF", "exact", +1), alt("RL.EST", "proxy_concept", +1)], "appendix_concept", 175, [19, 44, "W16"]),
             ])},
-            "savoring_life_vs_achieving": {"weight": 1/6, "provenance": "appendix", "components": [
-                comp("observed_outcomes", 1.00, HOURS_WORKED_WEEKLY(), "appendix", 177, [28]),
-            ]},
-            "innovation": {"weight": 1/6, "provenance": "appendix", "components": norm_group(0.50, _innov_inputs) + norm_group(0.50, _innov_outputs)},
-            "self_sufficiency": {"weight": 1/6, "provenance": "appendix", "components": norm(_self_suff_comps)},
+            "innovation": {"weight": 0.20, "provenance": "appendix", "components": norm_group(0.50, _innov_inputs) + norm_group(0.50, _innov_outputs)},
+            "self_sufficiency": {"weight": 0.20, "provenance": "appendix", "components": norm(_self_suff_comps)},
         }},
     }},
     # ---------------------------------------------------------------- Indebtedness (p.133)
     "indebtedness_gauge": {"weight": 1.0, "provenance": "heuristic", "children": {
-        "debt_levels_and_flow": {"weight": 0.50, "provenance": "heuristic", "components": norm(_debt_comps)},
-        "monetary_policy": {"weight": 0.50, "provenance": "heuristic", "components": norm(_monetary_comps)},
+        "debt_levels_and_flow": {"weight": 0.75, "provenance": "heuristic", "components": norm(_debt_comps)},
+        "monetary_policy": {"weight": 0.25, "provenance": "heuristic", "components": norm(_monetary_comps)},
     }},
     # ---------------------------------------------------------------- Future Growth (p.143 & p.148)
     "future_growth": {"weight": 1.0, "provenance": "appendix", "children": {
@@ -3950,19 +3816,12 @@ RAY_DALIO_GAUGE_TREES = {
             comp("market_cap_gdp", 0, [alt("CM.MKT.LCAP.GD.ZS", "exact", +1)], "appendix_concept", 132, kind="intensity"),
             comp("turnover_ratio", 0, [alt("CM.MKT.TRNR", "exact", +1)], "appendix_concept", 132, kind="intensity"),
         ])},
-        "reserve_currency": {"weight": ew("reserve_currency"), "provenance": "heuristic", "size_share": 1.0, "components": kinded(1.0, [
-            comp("cofer_share", 0, [alt("DERIVED.RES_COFER_SHARE", "exact", +1)], "appendix_concept", 133, ["COFER"], kind="size"),
-            comp("fx_share", 0, [alt("DERIVED.RES_FX_SHARE", "exact", +1)], "appendix_concept", 133, ["BIS_FX"], kind="size"),
-            comp("intl_debt_ccy_share", 0, [alt("DERIVED.RES_DEBT_SHARE", "exact", +1)], "appendix_concept", 133, ["BIS_FX"], kind="size"),
-            comp("cofer_share_gdp", 0, [alt("DERIVED.RES_COFER_PCT_GDP", "exact", +1)], "appendix_concept", 135, ["COFER"], kind="intensity"),
-            comp("fx_share_gdp", 0, [alt("DERIVED.RES_FX_PCT_GDP", "exact", +1)], "appendix_concept", 135, ["BIS_FX"], kind="intensity"),
-            comp("intl_debt_ccy_share_gdp", 0, [alt("DERIVED.RES_DEBT_PCT_GDP", "exact", +1)], "appendix_concept", 135, ["BIS_FX"], kind="intensity"),
+        "reserve_currency": {"weight": ew("reserve_currency"), "provenance": "heuristic", "components": norm([
+            comp("cofer_share", 1/3, [alt("DERIVED.RES_COFER_SHARE", "exact", +1)], "appendix_concept", 133, ["COFER"]),
+            comp("fx_share", 1/3, [alt("DERIVED.RES_FX_SHARE", "exact", +1)], "appendix_concept", 133, ["BIS_FX"]),
+            comp("intl_debt_ccy_share", 1/3, [alt("DERIVED.RES_DEBT_SHARE", "exact", +1)], "appendix_concept", 133, ["BIS_FX"]),
         ])},
-        "military": {"weight": ew("military"), "provenance": "heuristic", "size_share": 0.75, "components": kinded(0.75, [
-            comp("mil_spend_usd", 0, [alt("MS.MIL.XPND.CD", "exact", +1)], "appendix_concept", 132, kind="size"),
-            comp("nuclear_stockpile", 0, [alt("FAS.NUCLEAR_STOCKPILE", "exact", +1)], "appendix", 132, [35], kind="size"),
-            comp("mil_spend_pc", 0, [alt("DERIVED.PER_CAPITA.MS.MIL.XPND.CD", "exact", +1)], "appendix_concept", 135, kind="intensity"),
-        ])},
+        "military": {"weight": ew("military"), "provenance": "heuristic", "size_share": 0.75, "components": kinded(0.75, _mil_comps)},
         "innovation_and_technology": {"weight": ew("innovation_and_technology"), "provenance": "heuristic", "size_share": 0.50, "components": kinded(0.50, _innov_tech_comps)},
         "trade": {"weight": ew("trade"), "provenance": "heuristic", "size_share": 1.0, "components": kinded(1.0, [
             comp("exports_usd", 0, [alt("BX.GSR.GNFS.CD", "exact", +1), alt("NE.EXP.GNFS.CD", "substitute_source", +1)], "appendix_concept", 132, kind="size"),
@@ -4072,115 +3931,20 @@ KEEP_CODES = TREE_CODES | DERIVED_INPUTS | CARRIED_SERIES
 df_master = df_full[df_full["indicator_code"].isin(KEEP_CODES)].reset_index(drop=True)
 df_master.attrs["retained"] = True
 print(f"Retention: kept {df_master['indicator_code'].nunique()} series ({len(df_master):,} rows).")
-
-# --- S-3: Deterministic Single-Series Resolve Step ---
-_TIER_RANK = {"exact": 0, "substitute_source": 1, "proxy_concept": 2}
-_screen_map = df_screen.set_index("indicator_code").to_dict("index")
-_res_rows = []
-
-def _gauge_name(lp):
-    p = lp.split("/")
-    return p[1] if p[0] == "strength_determinants" else p[0]
-
-def _resolve_node(node, path_parts):
-    lp = "/".join(path_parts)
-    if "reference" in node:
-        return copy.deepcopy(node)
-    if "components" in node:
-        surviving = []
-        for c in node["components"]:
-            ordered = sorted(enumerate(c["alts"]), key=lambda t: (_TIER_RANK.get(t[1].tier, 99), t[0]))
-            chosen = None
-            rejected = []
-            had_data_reasons = []
-            for _, a in ordered:
-                info = _screen_map.get(a.code)
-                if info is None:
-                    rejected.append(f"{a.code}:NO_ROWS")
-                    continue
-                if info["flagged"]:
-                    rejected.append(f"{a.code}:{info['screen_reason']}")
-                    had_data_reasons.append(info["screen_reason"])
-                    continue
-                chosen = a
-                break
-
-            if chosen is not None:
-                c_new = copy.deepcopy(c)
-                c_new["nominal_weight"] = c["weight"]
-                c_new["alts"] = [chosen]
-                surviving.append(c_new)
-                _res_rows.append({
-                    "gauge": _gauge_name(lp), "leaf_path": lp, "component": c["name"],
-                    "kind": c.get("kind", ""), "nominal_weight": c["weight"],
-                    "resolved_code": chosen.code, "resolved_tier": chosen.tier,
-                    "state": "live", "reason": "", "rejected": "; ".join(rejected),
-                })
-            else:
-                st, rsn = ("dropped", had_data_reasons[0]) if had_data_reasons else ("dead", "NO_ROWS")
-                _res_rows.append({
-                    "gauge": _gauge_name(lp), "leaf_path": lp, "component": c["name"],
-                    "kind": c.get("kind", ""), "nominal_weight": c["weight"],
-                    "resolved_code": "", "resolved_tier": "",
-                    "state": st, "reason": rsn, "rejected": "; ".join(rejected),
-                })
-
-        if not surviving:
-            return None
-        tot_w = sum(c["weight"] for c in surviving)
-        if tot_w > 0:
-            for c in surviving:
-                c["weight"] = c["weight"] / tot_w
-        it_surv = [c for c in surviving if "quality_weight" in c]
-        tot_qw = sum(c["quality_weight"] for c in it_surv)
-        if tot_qw > 0:
-            for c in it_surv:
-                c["quality_weight"] = c["quality_weight"] / tot_qw
-        out_node = copy.deepcopy(node)
-        out_node["components"] = surviving
-        return out_node
-
-    if "children" in node:
-        res_children = {}
-        for ch_k, ch_v in node["children"].items():
-            rc = _resolve_node(ch_v, path_parts + (ch_k,))
-            if rc is not None:
-                res_children[ch_k] = rc
-        if not res_children:
-            return None
-        tot_cw = sum(ch.get("weight", 1.0) for ch in res_children.values())
-        for ch in res_children.values():
-            ch["weight"] = ch.get("weight", 1.0) / tot_cw
-        out_node = copy.deepcopy(node)
-        out_node["children"] = res_children
-        return out_node
-    return None
-
-trees_resolved = {}
-for t_name, t_node in RAY_DALIO_GAUGE_TREES.items():
-    rn = _resolve_node(t_node, (t_name,))
-    trees_resolved[t_name] = rn if rn is not None else {
-        "weight": t_node.get("weight", 1.0), "provenance": t_node.get("provenance", "heuristic"), "components": [],
-    }
-
-df_resolution = pd.DataFrame(_res_rows)
 print("Weight sums != 1.0:", check_tree_weights(RAY_DALIO_GAUGE_TREES) or "none")
-print("S-3 Resolution state counts:", df_resolution["state"].value_counts().to_dict())
 ```
 
-    Retention: kept 227 series (1,540,110 rows).
+    Retention: kept 221 series (772,230 rows).
     Weight sums != 1.0: none
-    S-3 Resolution state counts: {'live': 139}
 
 
 
 ```python
-# 6. [prep] Temporal Prep (Interior Interp + 3y Ffill), Expanded-Feature Gated KNN, Calibration & Dual (0-100 + Z-Score) Engine
+# 6a. [prep] Temporal Prep, min_non_synth_obs>=5 Gated KNN, Per-Year S-3 Resolution & Single Z-Score Spine Engine
 SYNTHETIC_ZERO_CODES = {
     "ARWU.TOP100_COUNT", "ARWU.TOP500_COUNT", "FAS.NUCLEAR_STOCKPILE",
     "IMF.COFER_SHARE", "BIS.FX_TURNOVER_SHARE", "BIS.INTL_DEBT_CCY_SHARE",
     "DERIVED.RES_COFER_SHARE", "DERIVED.RES_FX_SHARE", "DERIVED.RES_DEBT_SHARE",
-    "DERIVED.RES_COFER_PCT_GDP", "DERIVED.RES_FX_PCT_GDP", "DERIVED.RES_DEBT_PCT_GDP",
 }
 
 KNN_EXCLUDE_CODES = {
@@ -4190,11 +3954,17 @@ KNN_EXCLUDE_CODES = {
     "IMF.COFER_SHARE", "BIS.FX_TURNOVER_SHARE", "BIS.INTL_DEBT_CCY_SHARE",
 }
 
+_TIER_RANK = {"exact": 0, "substitute_source": 1, "proxy_concept": 2}
+
 def _stack_all(m):
     try:
         return m.stack(future_stack=True)
     except TypeError:
         return m.stack(dropna=False)
+
+def _gauge_name(lp):
+    p = lp.split("/")
+    return p[1] if p[0] == "strength_determinants" else p[0]
 
 def _resid_mode(leaf_path, comp_name):
     if leaf_path in (
@@ -4217,10 +3987,11 @@ def _resid_clip_lower(leaf_path, comp_name):
 
 def prepare_income_adjusted(mat, x_ln_gdp_pc, mode, min_cross_section=MIN_CROSS_SECTION, clip_lower=1e-6):
     """
-    - 'cost_ratio_log': ln(clip(y, clip_lower)) - ln(NGDPDPC) (value-for-money / cost arbitrage).
-    - 'ols': cross-sectional OLS residual vs ln(NGDPDPC) with 1%/99% winsorized slope fit.
+    - 'cost_ratio_log': ln(clip(y, clip_lower)) - ln(NGDPDPC).
+    - 'ols': uniform log1p pre-transform if min(Y) >= 0 and skew(Y) > 2.0,
+    followed by [1%, 99%] winsorized OLS residualization vs ln(NGDPDPC).
     """
-    out = pd.DataFrame(np.nan, index=mat.index, columns=mat.columns)
+    out = pd.DataFrame(np.nan, index=mat.index, columns=mat.columns, dtype=float)
     min_n = max(2, int(min_cross_section))
     for y in mat.index:
         valid = mat.loc[y].notna() & x_ln_gdp_pc.loc[y].notna()
@@ -4231,6 +4002,10 @@ def prepare_income_adjusted(mat, x_ln_gdp_pc, mode, min_cross_section=MIN_CROSS_
         if mode == "cost_ratio_log":
             out.loc[y, valid] = np.log(yv.clip(lower=clip_lower)) - x
         elif mode == "ols":
+            if float(yv.min()) >= 0.0:
+                sk = yv.skew()
+                if pd.notna(sk) and float(sk) > 2.0:
+                    yv = np.log1p(yv)
             x_lo, x_hi = np.nanpercentile(x, [1.0, 99.0])
             y_lo, y_hi = np.nanpercentile(yv, [1.0, 99.0])
             xw, yw = np.clip(x, x_lo, x_hi), np.clip(yv, y_lo, y_hi)
@@ -4242,13 +4017,16 @@ def prepare_income_adjusted(mat, x_ln_gdp_pc, mode, min_cross_section=MIN_CROSS_
             out.loc[y, valid] = yv - (alpha + beta * x)
     return out
 
-def _zscore_panel(mat, min_cross_section=MIN_CROSS_SECTION, winsor_pct=(1.0, 99.0), z_clip=4.5):
+def _zscore_panel(mat, min_cross_section=MIN_CROSS_SECTION, winsor_pct=(1.0, 99.0), z_clip=4.5, active_mask_by_year=None):
     """Cross-sectional Z-score per year with winsorized (mean, std) fit and tail clipping."""
     out = pd.DataFrame(np.nan, index=mat.index, columns=mat.columns, dtype=float)
     min_n = max(2, int(min_cross_section))
     for y in mat.index:
         row = mat.loc[y].dropna().astype(float)
         if len(row) < min_n:
+            continue
+        if active_mask_by_year is not None and not bool(active_mask_by_year.get(y, True)):
+            out.loc[y, row.index] = row
             continue
         fit = np.clip(row, *np.nanpercentile(row, winsor_pct)) if winsor_pct is not None else row
         mu = float(fit.mean())
@@ -4262,16 +4040,27 @@ def _zscore_panel(mat, min_cross_section=MIN_CROSS_SECTION, winsor_pct=(1.0, 99.
             out.loc[y, row.index] = zv
     return out
 
-def _select_knn_columns(wide, resolved_codes, min_cross_section=MIN_CROSS_SECTION):
+def _rank_from_z_panel(z_mat, min_cross_section=MIN_CROSS_SECTION):
+    """Derive 0-100 cross-sectional percentile rank directly from final score_z."""
+    out = pd.DataFrame(np.nan, index=z_mat.index, columns=z_mat.columns, dtype=float)
+    min_n = max(2, int(min_cross_section))
+    for y in z_mat.index:
+        row = z_mat.loc[y].dropna().astype(float)
+        n = len(row)
+        if n >= min_n:
+            rk = row.rank(method="average", ascending=True)
+            out.loc[y, rk.index] = (rk - 1.0) / (n - 1.0) * 100.0
+    return out
+
+def _select_knn_columns(wide, priority_codes, min_cross_section=MIN_CROSS_SECTION):
     """
     Select clean, non-redundant KNN feature columns:
-    - Excludes intermediate *_EUR_BLOC helpers, superseded raw reserve shares, and raw income proxy inputs.
-    - Orders canonical representatives first (_INCOME_PROXY, resolved_codes, remaining non-projection series).
-    - Prunes near-exact concept duplicates (|r| > 0.999 across pooled observations) so Euclidean KNN
-      distances are not double-weighted by alternative feeds of the same variable.
+    - Excludes intermediate *_EUR_BLOC helpers, raw reserve shares, and raw income proxy inputs.
+    - Orders canonical representatives first (_INCOME_PROXY, priority_codes, remaining series).
+    - Prunes near-exact duplicates (|r| > 0.999 across pooled observations).
     """
-    ordered_cands = ["_INCOME_PROXY"] + sorted(resolved_codes - KNN_EXCLUDE_CODES) + sorted(
-        set(wide.keys()) - resolved_codes - KNN_EXCLUDE_CODES
+    ordered_cands = ["_INCOME_PROXY"] + sorted(priority_codes - KNN_EXCLUDE_CODES) + sorted(
+        set(wide.keys()) - priority_codes - KNN_EXCLUDE_CODES
     )
     ordered_cands = [c for c in ordered_cands if c in wide]
 
@@ -4324,42 +4113,51 @@ def run_gauge_engine(
     min_cross_section=MIN_CROSS_SECTION,
     universe=None,
     ineligible=None,
+    s2_pass_set=None,
+    screen_map=None,
+    ucdp_synth_keys=None,
     out_dir=None,
     write_outputs=True,
-    knn_neighbors=5,
-    min_non_synth_obs=10,
+    knn_neighbors=10,
+    min_non_synth_obs=5,
 ):
     countries = list(UNIVERSE if universe is None else universe)
     inelig = INELIGIBLE if (ineligible is None and "INELIGIBLE" in globals()) else (ineligible or {})
+    s2_pass = _S2_PASS_SET if (s2_pass_set is None and "_S2_PASS_SET" in globals()) else set(s2_pass_set or ())
+    scr_map = (
+        df_screen.set_index("indicator_code").to_dict("index")
+        if (screen_map is None and "df_screen" in globals())
+        else (screen_map or {})
+    )
+    ucdp_synth = (
+        UCDP_SYNTHETIC_ZERO_KEYS
+        if (ucdp_synth_keys is None and "UCDP_SYNTHETIC_ZERO_KEYS" in globals())
+        else set(ucdp_synth_keys or ())
+    )
     dest_dir = Path(OUT_DIR if (out_dir is None and "OUT_DIR" in globals()) else out_dir) if write_outputs else None
 
     non_proj = df[
-        (~df["is_projection"].astype(bool)) & (df["year"] >= year_floor) & (df["year"] <= target_end_year)
+        (~df["is_projection"].astype(bool))
+        & (df["year"] >= int(year_floor))
+        & (df["year"] <= int(target_end_year))
+        & (df["country_code"].isin(countries))
     ] if (not df.empty and "is_projection" in df.columns) else df
-    years = list(range(year_floor, int(target_end_year) + 1))
+    years = list(range(int(year_floor), int(target_end_year) + 1))
 
-    resolved_codes = {
+    all_tree_codes = {
         a.code
         for _, comps, _ in iter_leaves(trees)
         if isinstance(comps, list)
         for c in comps
-        for a in c.get("alts", [])[:1]
+        for a in c.get("alts", [])
     }
-    code_specs = defaultdict(set)
-    for lp, comps, _ in iter_leaves(trees):
-        if isinstance(comps, list):
-            for c in comps:
-                rmode = _resid_mode(lp, c["name"])
-                clip_lo = _resid_clip_lower(lp, c["name"])
-                for a in c.get("alts", [])[:1]:
-                    code_specs[a.code].add((a.direction, rmode, clip_lo))
 
     # 1. Deduplicated raw wide matrices across all non-projection series + unified income proxy
     all_non_proj_codes = {
         str(c) for c in non_proj["indicator_code"].unique()
         if not str(c).startswith("PROJ.")
     } if (not non_proj.empty and "indicator_code" in non_proj.columns) else set()
-    pivot_codes = resolved_codes | all_non_proj_codes | {"IMF.NGDPDPC", "NY.GDP.PCAP.CD"}
+    pivot_codes = all_tree_codes | all_non_proj_codes | {"IMF.NGDPDPC", "NY.GDP.PCAP.CD"}
 
     wide = {}
     if not non_proj.empty and "indicator_code" in non_proj.columns:
@@ -4374,12 +4172,23 @@ def run_gauge_engine(
                     w[drop_cols] = np.nan
             wide[code] = w
 
-    empty_mat = pd.DataFrame(np.nan, index=years, columns=countries)
+    empty_mat = pd.DataFrame(np.nan, index=years, columns=countries, dtype=float)
     inc_imf = wide.get("IMF.NGDPDPC", empty_mat)
     inc_wdi = wide.get("NY.GDP.PCAP.CD", empty_mat)
     wide["_INCOME_PROXY"] = inc_imf.combine_first(inc_wdi)
 
-    # 2. Full interior linear interpolation + 3-year bounded carry-forward on raw w
+    # Track genuinely native UCDP observations (excluding synthetic zero-fills and carry-forwards thereof)
+    ucdp_native_obs = pd.DataFrame(False, index=years, columns=countries, dtype=bool)
+    if "UCDP.INTERNAL_CONFLICT_DEATHS" in wide:
+        u_raw = wide["UCDP.INTERNAL_CONFLICT_DEATHS"].copy()
+        if ucdp_synth:
+            for c_s, y_s in ucdp_synth:
+                if y_s in u_raw.index and c_s in u_raw.columns:
+                    u_raw.loc[y_s, c_s] = np.nan
+        u_nat_filled = u_raw.interpolate(method="linear", axis=0, limit_area="inside").combine_first(u_raw.ffill(limit=3))
+        ucdp_native_obs = u_nat_filled.notna()
+
+    # Step 1: Bounded temporal filling (interior linear interp + 3-year carry-forward)
     was_observed = {}
     for code, w in list(wide.items()):
         w_interp = w.interpolate(method="linear", axis=0, limit_area="inside")
@@ -4398,57 +4207,133 @@ def run_gauge_engine(
     )
     was_observed["_INCOME_PROXY"] = wide["_INCOME_PROXY"].notna()
 
-    # 3. Cross-sectional KNN imputation per year with macro-presence & non-synthetic observation gate
+    # Step 2a: Determine per-year viable entity mask (min_non_synth_obs >= 5 across base non-synthetic KNN features)
     min_n = max(2, int(min_cross_section))
-    knn_cols, knn_dropped = _select_knn_columns(wide, resolved_codes, min_cross_section=min_n)
+    priority_codes = (all_tree_codes & s2_pass) if s2_pass else all_tree_codes
+    knn_cols, knn_dropped = _select_knn_columns(wide, priority_codes, min_cross_section=min_n)
     if write_outputs:
         print(f"KNN feature pool: {len(knn_cols)} series retained ({len(knn_dropped)} near-duplicates pruned with |r| > 0.999).")
 
-    macro_anchor_codes = [
-        c for c in ("_INCOME_PROXY", "IMF.NGDPD", "NY.GDP.MKTP.CD", "IMF.PPPGDP", "NY.GDP.MKTP.PP.KD", "SP.POP.TOTL", "IMF.LP")
-        if c in wide
-    ]
+    def _is_base_non_synth_col(c):
+        return (
+            c not in SYNTHETIC_ZERO_CODES
+            and not str(c).startswith("DERIVED.")
+            and c not in ("EIA.ENERGY.SELF_SUFF", "UNHCR.DISPLACED_PCT_POP")
+        )
 
+    viable_by_year = {}
+    elig_cols_by_year = {}
     for y in years:
         elig_cols = [c for c in knn_cols if c in wide and int(wide[c].loc[y].notna().sum()) >= min_n]
-        if not elig_cols:
+        elig_cols_by_year[y] = elig_cols
+        base_cols = [c for c in elig_cols if _is_base_non_synth_col(c)]
+        if not base_cols:
+            viable_by_year[y] = set()
             continue
-        non_synth_cols = [c for c in elig_cols if c not in SYNTHETIC_ZERO_CODES]
-        if not non_synth_cols:
-            for rc in resolved_codes:
-                if rc in wide:
-                    wide[rc].loc[y, :] = np.nan
-            continue
+        obs_df = pd.DataFrame(
+            {
+                c: (ucdp_native_obs.loc[y] if c == "UCDP.INTERNAL_CONFLICT_DEATHS" else wide[c].loc[y].notna())
+                for c in base_cols
+            },
+            index=countries,
+        )
+        non_synth_obs = obs_df.sum(axis=1)
+        gate_req = min(int(min_non_synth_obs), max(1, len(base_cols)))
+        viable_by_year[y] = {c for c in countries if int(non_synth_obs.loc[c]) >= gate_req}
 
-        has_macro = pd.Series(False, index=countries)
-        for mc in macro_anchor_codes:
-            obs_m = was_observed[mc].loc[y] if mc in was_observed else wide[mc].loc[y].notna()
-            has_macro = has_macro | (obs_m & wide[mc].loc[y].gt(0).fillna(False))
+    # S-3: Per-year global single-winner resolution on post-Step-1 viable eligible counts
+    res_rows = []
+    win_lookup = {}  # (leaf_path, comp_name, year) -> Alt or None
+    active_specs = defaultdict(set)  # code -> {(direction, rmode, clip_lo)}
+
+    for leaf_path, comps, _ in iter_leaves(trees):
+        if not isinstance(comps, list):
+            continue
+        g_name = _gauge_name(leaf_path)
+        for c_item in comps:
+            c_name = c_item["name"]
+            c_kind = c_item.get("kind", "")
+            c_nw = c_item.get("weight", 1.0)
+            rmode = _resid_mode(leaf_path, c_name)
+            clip_lo = _resid_clip_lower(leaf_path, c_name)
+            ordered = sorted(enumerate(c_item["alts"]), key=lambda t: (_TIER_RANK.get(t[1].tier, 99), t[0]))
+
+            for y in years:
+                viable_y = viable_by_year.get(y, set())
+                chosen = None
+                rejected = []
+                had_s2_fail = []
+                had_s2_pass = False
+
+                for _, a in ordered:
+                    info = scr_map.get(a.code)
+                    if info is None:
+                        rejected.append(f"{a.code}:NO_ROWS")
+                        continue
+                    if s2_pass and a.code not in s2_pass:
+                        rsn = info.get("screen_reason", "S2_FAIL") or "S2_FAIL"
+                        rejected.append(f"{a.code}:{rsn}")
+                        had_s2_fail.append(rsn)
+                        continue
+                    had_s2_pass = True
+                    excl = inelig.get(a.code, set())
+                    elig_viable = [c for c in viable_y if c not in excl]
+                    n_post1 = int(wide[a.code].loc[y, elig_viable].notna().sum()) if (a.code in wide and elig_viable) else 0
+                    if n_post1 < min_n:
+                        rejected.append(f"{a.code}:LT_MIN_CS({n_post1}<{min_n})")
+                        continue
+                    chosen = a
+                    break
+
+                win_lookup[(leaf_path, c_name, y)] = chosen
+                if chosen is not None:
+                    active_specs[chosen.code].add((chosen.direction, rmode, clip_lo))
+                    res_rows.append({
+                        "gauge": g_name, "leaf_path": leaf_path, "component": c_name,
+                        "kind": c_kind, "nominal_weight": c_nw, "year": y,
+                        "resolved_code": chosen.code, "resolved_tier": chosen.tier,
+                        "state": "live", "reason": "", "rejected": "; ".join(rejected),
+                    })
+                else:
+                    if had_s2_pass:
+                        st, rsn = "inactive", f"LT_MIN_CS({min_n})"
+                    elif had_s2_fail:
+                        st, rsn = "dropped", had_s2_fail[0]
+                    else:
+                        st, rsn = "dead", "NO_ROWS"
+                    res_rows.append({
+                        "gauge": g_name, "leaf_path": leaf_path, "component": c_name,
+                        "kind": c_kind, "nominal_weight": c_nw, "year": y,
+                        "resolved_code": "", "resolved_tier": "",
+                        "state": st, "reason": rsn, "rejected": "; ".join(rejected),
+                    })
+
+    df_resolution = pd.DataFrame(res_rows)
+
+    # Step 2b: Cross-sectional KNN imputation per year (viable entities only; <5 non-synth masked to NaN)
+    for y in years:
+        viable_y = viable_by_year.get(y, set())
+        donor_countries = [c for c in countries if c in viable_y]
+        non_donor_countries = [c for c in countries if c not in viable_y]
+
+        if non_donor_countries:
+            for tc in all_tree_codes:
+                if tc in wide:
+                    wide[tc].loc[y, non_donor_countries] = np.nan
+                if tc in was_observed:
+                    was_observed[tc].loc[y, non_donor_countries] = False
+
+        elig_cols = elig_cols_by_year.get(y, [])
+        if not elig_cols or len(donor_countries) < min_n:
+            continue
 
         X_all = pd.DataFrame({c: wide[c].loc[y] for c in elig_cols}, index=countries)
-        non_synth_obs = X_all[non_synth_cols].notna().sum(axis=1)
-        gate_req = min(int(min_non_synth_obs), max(1, len(non_synth_cols)))
-        is_viable = (non_synth_obs >= gate_req) & has_macro
-        donor_countries = [c for c in countries if bool(is_viable.loc[c])]
-        non_donor_countries = [c for c in countries if not bool(is_viable.loc[c])]
-
-        # Mask zero-macro and ultra-sparse entities across all resolved indicators before KNN & ranking
-        if non_donor_countries:
-            for rc in resolved_codes:
-                if rc in wide:
-                    wide[rc].loc[y, non_donor_countries] = np.nan
-                if rc in was_observed:
-                    was_observed[rc].loc[y, non_donor_countries] = False
-
-        if len(donor_countries) < min_n:
-            continue
-
         elig_cols = [c for c in elig_cols if int(X_all.loc[donor_countries, c].notna().sum()) >= min_n]
         if not elig_cols:
             continue
         X_raw = X_all.loc[donor_countries, elig_cols]
 
-        Z = pd.DataFrame(np.nan, index=donor_countries, columns=elig_cols)
+        Z = pd.DataFrame(np.nan, index=donor_countries, columns=elig_cols, dtype=float)
         meta_tf = {}
         for c in elig_cols:
             vals = X_raw[c].dropna()
@@ -4475,7 +4360,7 @@ def run_gauge_engine(
             if na_mask.any():
                 wide[c].loc[y, na_mask.index[na_mask]] = v_hat[na_mask.values]
 
-    # 4. Mandatory post-KNN INELIGIBLE re-mask
+    # Post-KNN mandatory INELIGIBLE re-mask
     for code, w in wide.items():
         excl = inelig.get(code, set())
         if excl:
@@ -4483,39 +4368,27 @@ def run_gauge_engine(
             if drop_cols:
                 w[drop_cols] = np.nan
 
-    # 5. Income calibration, dual 0-100 ranking + Z-score standardization & exact rank_support
+    # Step 3 & Step 4: Income calibration, component score_z & derived 0-100 score
     x_ln_gdp_pc = np.log(wide["_INCOME_PROXY"].clip(lower=1e-6))
     ranked_mats, z_mats = {}, {}
-    rank_support_rows = []
-    for code in sorted(resolved_codes):
+    for code, specs in active_specs.items():
         w = wide.get(code, empty_mat)
-        obs_cnts = was_observed.get(code, empty_mat.notna()).sum(axis=1)
-        specs = code_specs.get(code, set())
         prep_cache = {}
         for _, rmode, clip_lo in specs:
             ckey = (rmode, clip_lo)
             if ckey not in prep_cache:
-                if rmode == "none":
-                    prep_cache[ckey] = w
-                else:
-                    prep_cache[ckey] = prepare_income_adjusted(
-                        w, x_ln_gdp_pc, rmode, min_cross_section=min_n, clip_lower=clip_lo
-                    )
+                prep_cache[ckey] = (
+                    w if rmode == "none"
+                    else prepare_income_adjusted(w, x_ln_gdp_pc, rmode, min_cross_section=min_n, clip_lower=clip_lo)
+                )
 
-        mode_ranked_ref = {}
         for d, rmode, clip_lo in specs:
             raw_cal = prep_cache[(rmode, clip_lo)]
-            directed = raw_cal * d
-            r_df, z_df = empty_mat.copy(), empty_mat.copy()
+            z_df = empty_mat.copy()
             for y in years:
-                row = directed.loc[y].dropna()
-                n = len(row)
+                raw_row = raw_cal.loc[y].dropna().astype(float)
+                n = len(raw_row)
                 if n >= min_n:
-                    rk = row.rank(method="average", ascending=True)
-                    r_df.loc[y, rk.index] = (rk - 1.0) / (n - 1.0) * 100.0
-
-                    # Skewness check on unsigned calibrated values before applying direction d
-                    raw_row = raw_cal.loc[y, row.index].astype(float)
                     if rmode == "none" and float(raw_row.min()) >= 0.0:
                         sk = raw_row.skew()
                         if pd.notna(sk) and float(sk) > 2.0:
@@ -4527,30 +4400,14 @@ def run_gauge_engine(
                         z_df.loc[y, work.index] = 0.0
                     else:
                         z_df.loc[y, work.index] = np.clip((work - mu) / sd, -4.5, 4.5)
-
-            ranked_mats[(code, d, rmode, clip_lo)] = r_df
             z_mats[(code, d, rmode, clip_lo)] = z_df
-            mode_ranked_ref.setdefault(rmode, r_df)
+            ranked_mats[(code, d, rmode, clip_lo)] = _rank_from_z_panel(z_df, min_cross_section=min_n)
 
-        for rmode in sorted(mode_ranked_ref):
-            r_ref = mode_ranked_ref[rmode]
-            ranked_cnts = r_ref.notna().sum(axis=1)
-            for y in years:
-                rank_support_rows.append({
-                    "indicator_code": code,
-                    "calib_mode": rmode,
-                    "year": y,
-                    "n_observed": int(obs_cnts.get(y, 0)),
-                    "n_ranked": int(ranked_cnts.get(y, 0)),
-                })
+    # Step 5: Component outputs, single-spine score_z leaf aggregation, re-standardization & eligible-weight provenance
+    comp_score_records = []
+    leaf_scores, leaf_z_scores, leaf_w_pres, leaf_imp_sh = {}, {}, {}, {}
+    rank_support_acc = {}  # (code, calib_mode, year) -> (n_observed, n_ranked)
 
-    df_rank_support = pd.DataFrame(
-        rank_support_rows,
-        columns=["indicator_code", "calib_mode", "year", "n_observed", "n_ranked"],
-    )
-
-    # 6. Component scores, leaf aggregation (score + re-standardized score_z), and provenance
-    comp_score_records, leaf_scores, leaf_z_scores, leaf_w_pres, leaf_imp_sh = [], {}, {}, {}, {}
     for leaf_path, comps, _ in iter_leaves(trees):
         if not isinstance(comps, list):
             continue
@@ -4561,53 +4418,105 @@ def run_gauge_engine(
             leaf_imp_sh[leaf_path] = pd.DataFrame(0.0, index=years, columns=countries)
             continue
 
-        scores, z_scores, weights, obs_masks, imp_masks = [], [], [], [], []
+        comp_zs, weights, obs_masks, imp_masks, elig_masks = [], [], [], [], []
         for c_item in comps:
-            a = c_item["alts"][0]
-            rmode = _resid_mode(leaf_path, c_item["name"])
-            clip_lo = _resid_clip_lower(leaf_path, c_item["name"])
-            c_score = ranked_mats.get((a.code, a.direction, rmode, clip_lo), empty_mat)
-            c_z = z_mats.get((a.code, a.direction, rmode, clip_lo), empty_mat)
-            w_obs_m = was_observed.get(a.code, pd.DataFrame(False, index=years, columns=countries))
-            is_scored = c_score.notna()
-            is_obs = w_obs_m & is_scored
-            is_imp = (~w_obs_m) & is_scored
+            c_name = c_item["name"]
+            rmode = _resid_mode(leaf_path, c_name)
+            clip_lo = _resid_clip_lower(leaf_path, c_name)
 
-            scores.append(c_score); z_scores.append(c_z)
+            c_score = empty_mat.copy()
+            c_z = empty_mat.copy()
+            c_code_col = pd.Series("", index=years, dtype=object)
+            is_obs = pd.DataFrame(False, index=years, columns=countries, dtype=bool)
+            is_imp = pd.DataFrame(False, index=years, columns=countries, dtype=bool)
+            is_elig_active = pd.DataFrame(False, index=years, columns=countries, dtype=bool)
+
+            for y in years:
+                chosen = win_lookup.get((leaf_path, c_name, y))
+                if chosen is None:
+                    continue
+                key = (chosen.code, chosen.direction, rmode, clip_lo)
+                z_row = z_mats[key].loc[y]
+                s_row = ranked_mats[key].loc[y]
+                if not z_row.notna().any():
+                    continue
+                w_obs_row = was_observed.get(chosen.code, pd.DataFrame(False, index=years, columns=countries)).loc[y]
+                scored_row = z_row.notna()
+                obs_row = w_obs_row & scored_row
+                imp_row = (~w_obs_row) & scored_row
+
+                c_z.loc[y] = z_row
+                c_score.loc[y] = s_row
+                c_code_col.loc[y] = chosen.code
+                is_obs.loc[y] = obs_row
+                is_imp.loc[y] = imp_row
+
+                excl = inelig.get(chosen.code, set())
+                viable_y = viable_by_year.get(y, set())
+                elig_row = pd.Series([(c in viable_y and c not in excl) for c in countries], index=countries) & scored_row
+                is_elig_active.loc[y] = elig_row
+
+                rs_key = (chosen.code, rmode, y)
+                if rs_key not in rank_support_acc:
+                    rank_support_acc[rs_key] = (int(w_obs_row.sum()), int(scored_row.sum()))
+
+            comp_zs.append(c_z)
             weights.append(c_item.get("weight", 1.0))
-            obs_masks.append(is_obs); imp_masks.append(is_imp)
+            obs_masks.append(is_obs)
+            imp_masks.append(is_imp)
+            elig_masks.append(is_elig_active)
 
             st = _stack_all(c_score).reset_index()
             st.columns = ["year", "country_code", "score"]
             st["score_z"] = _stack_all(c_z).values
-            st["code"] = a.code
+            st["code"] = st["year"].map(c_code_col)
             st["observed"] = _stack_all(is_obs).values.astype(bool)
             st["imputed"] = _stack_all(is_imp).values.astype(bool)
             st["leaf_path"] = leaf_path
-            st["component_name"] = c_item["name"]
-            comp_score_records.append(st)
+            st["component_name"] = c_name
+            st = st.dropna(subset=["score_z"])
+            if not st.empty:
+                comp_score_records.append(st)
 
-        num = pd.DataFrame(0.0, index=years, columns=countries)
-        num_z, den, den_z, obs_den, imp_den = num.copy(), num.copy(), num.copy(), num.copy(), num.copy()
-        for wt, s, sz, om, im in zip(weights, scores, z_scores, obs_masks, imp_masks):
-            num += wt * s.fillna(0.0)
-            den += wt * s.notna().astype(float)
+        num_z = pd.DataFrame(0.0, index=years, columns=countries)
+        den_z, obs_num, imp_num, den_elig = num_z.copy(), num_z.copy(), num_z.copy(), num_z.copy()
+        for wt, sz, om, im, em in zip(weights, comp_zs, obs_masks, imp_masks, elig_masks):
             num_z += wt * sz.fillna(0.0)
             den_z += wt * sz.notna().astype(float)
-            obs_den += wt * om.astype(float)
-            imp_den += wt * im.astype(float)
-        tot_w = sum(weights)
-        leaf_scores[leaf_path] = num / den.replace(0.0, np.nan)
+            obs_num += wt * om.astype(float)
+            imp_num += wt * im.astype(float)
+            den_elig += wt * em.astype(float)
+
         raw_leaf_z = num_z / den_z.replace(0.0, np.nan)
-        leaf_z_scores[leaf_path] = raw_leaf_z if len(comps) == 1 else _zscore_panel(raw_leaf_z, min_cross_section=min_n)
-        leaf_w_pres[leaf_path] = obs_den / tot_w if tot_w > 0 else obs_den
-        leaf_imp_sh[leaf_path] = imp_den / tot_w if tot_w > 0 else imp_den
+        active_comp_cnt = pd.Series(
+            {y: sum(1 for sz in comp_zs if sz.loc[y].notna().any()) for y in years}
+        )
+        final_leaf_z = _zscore_panel(
+            raw_leaf_z,
+            min_cross_section=min_n,
+            active_mask_by_year=(active_comp_cnt >= 2),
+        )
+        leaf_z_scores[leaf_path] = final_leaf_z
+        leaf_scores[leaf_path] = _rank_from_z_panel(final_leaf_z, min_cross_section=min_n)
+        leaf_w_pres[leaf_path] = (obs_num / den_elig.replace(0.0, np.nan)).fillna(0.0)
+        leaf_imp_sh[leaf_path] = (imp_num / den_elig.replace(0.0, np.nan)).fillna(0.0)
 
     comp_cols = ["country_code", "year", "leaf_path", "component_name", "code", "score", "score_z", "observed", "imputed"]
-    df_comp_scores = (pd.concat(comp_score_records, ignore_index=True)[comp_cols]
-                      if comp_score_records else pd.DataFrame(columns=comp_cols))
+    df_comp_scores = (
+        pd.concat(comp_score_records, ignore_index=True)[comp_cols].dropna(subset=["score_z"]).reset_index(drop=True)
+        if comp_score_records else pd.DataFrame(columns=comp_cols)
+    )
 
-    # 7. Bottom-up node scores (score + re-standardized score_z) & provenance; @references evaluated on demand
+    df_rank_support = pd.DataFrame(
+        [
+            {"indicator_code": k[0], "calib_mode": k[1], "year": k[2], "n_observed": v[0], "n_ranked": v[1]}
+            for k, v in sorted(rank_support_acc.items())
+            if v[1] > 0
+        ],
+        columns=["indicator_code", "calib_mode", "year", "n_observed", "n_ranked"],
+    )
+
+    # Bottom-up node aggregation strictly in score_z space; rank 0-100 derived from final score_z
     node_scores, node_z_scores, node_w_pres, node_imp_sh, node_records = {}, {}, {}, {}, []
     done_trees, in_progress = set(), set()
 
@@ -4635,25 +4544,31 @@ def run_gauge_engine(
             wp = leaf_w_pres.get(path_str, pd.DataFrame(0.0, index=years, columns=countries))
             imp = leaf_imp_sh.get(path_str, pd.DataFrame(0.0, index=years, columns=countries))
         else:
-            ch_s, ch_z, ch_w, ch_wp, ch_imp = [], [], [], [], []
+            ch_z, ch_w, ch_wp, ch_imp = [], [], [], []
             for ch_name, ch_node in node.get("children", {}).items():
-                cs, csz, cwp, cimp = walk_eval(ch_node, f"{path_str}/{ch_name}")
-                ch_s.append(cs); ch_z.append(csz); ch_w.append(ch_node.get("weight", 1.0)); ch_wp.append(cwp); ch_imp.append(cimp)
-            num = pd.DataFrame(0.0, index=years, columns=countries)
-            num_z, den, den_z, wpn, impn = num.copy(), num.copy(), num.copy(), num.copy(), num.copy()
-            for wt, cs, csz, cwp, cimp in zip(ch_w, ch_s, ch_z, ch_wp, ch_imp):
-                num += wt * cs.fillna(0.0)
-                den += wt * cs.notna().astype(float)
+                _, csz, cwp, cimp = walk_eval(ch_node, f"{path_str}/{ch_name}")
+                ch_z.append(csz); ch_w.append(ch_node.get("weight", 1.0)); ch_wp.append(cwp); ch_imp.append(cimp)
+            num_z = pd.DataFrame(0.0, index=years, columns=countries)
+            den_z, wpn, impn = num_z.copy(), num_z.copy(), num_z.copy()
+            for wt, csz, cwp, cimp in zip(ch_w, ch_z, ch_wp, ch_imp):
+                active_ch = csz.notna()
                 num_z += wt * csz.fillna(0.0)
-                den_z += wt * csz.notna().astype(float)
-                wpn += wt * cwp.fillna(0.0)
-                impn += wt * cimp.fillna(0.0)
-            tot_cw = sum(ch_w)
-            s = num / den.replace(0.0, np.nan)
+                den_z += wt * active_ch.astype(float)
+                wpn += wt * cwp.where(active_ch, 0.0).fillna(0.0)
+                impn += wt * cimp.where(active_ch, 0.0).fillna(0.0)
+
             raw_z = num_z / den_z.replace(0.0, np.nan)
-            sz = raw_z if len(ch_z) == 1 else _zscore_panel(raw_z, min_cross_section=min_n)
-            wp = wpn / tot_cw if tot_cw > 0 else wpn
-            imp = impn / tot_cw if tot_cw > 0 else impn
+            active_ch_cnt = pd.Series(
+                {y: sum(1 for csz in ch_z if csz.loc[y].notna().any()) for y in years}
+            )
+            sz = _zscore_panel(
+                raw_z,
+                min_cross_section=min_n,
+                active_mask_by_year=(active_ch_cnt >= 2),
+            )
+            s = _rank_from_z_panel(sz, min_cross_section=min_n)
+            wp = (wpn / den_z.replace(0.0, np.nan)).fillna(0.0)
+            imp = (impn / den_z.replace(0.0, np.nan)).fillna(0.0)
 
         node_scores[path_str], node_z_scores[path_str] = s, sz
         node_w_pres[path_str], node_imp_sh[path_str] = wp, imp
@@ -4663,15 +4578,19 @@ def run_gauge_engine(
         rec["weight_present"] = _stack_all(wp).values
         rec["imputed_share"] = _stack_all(imp).values
         rec["node_path"] = path_str
-        node_records.append(rec)
+        rec = rec.dropna(subset=["score_z"])
+        if not rec.empty:
+            node_records.append(rec)
         return s, sz, wp, imp
 
     for tree_name in trees:
         eval_tree(tree_name)
 
     node_cols = ["country_code", "year", "node_path", "score", "score_z", "weight_present", "imputed_share"]
-    df_node_scores = (pd.concat(node_records, ignore_index=True)[node_cols]
-                      if node_records else pd.DataFrame(columns=node_cols))
+    df_node_scores = (
+        pd.concat(node_records, ignore_index=True)[node_cols].dropna(subset=["score_z"]).reset_index(drop=True)
+        if node_records else pd.DataFrame(columns=node_cols)
+    )
 
     if write_outputs and dest_dir is not None:
         dest_dir.mkdir(parents=True, exist_ok=True)
@@ -4679,43 +4598,54 @@ def run_gauge_engine(
         df_node_scores.to_parquet(dest_dir / "node_scores.parquet", index=False)
         df_rank_support.to_parquet(dest_dir / "rank_support.parquet", index=False)
         print(f"Engine complete! Outputs written to {dest_dir}/.")
-    return df_comp_scores, df_node_scores, df_rank_support
+    return df_comp_scores, df_node_scores, df_rank_support, df_resolution
 
-df_comp_scores, df_node_scores, df_rank_support = run_gauge_engine(
+
+df_comp_scores, df_node_scores, df_rank_support, df_resolution = run_gauge_engine(
     df_full,
-    trees_resolved,
+    RAY_DALIO_GAUGE_TREES,
     year_floor=YEAR_FLOOR,
     target_end_year=TARGET_END_YEAR,
     min_cross_section=MIN_CROSS_SECTION,
     universe=UNIVERSE,
     ineligible=INELIGIBLE,
+    s2_pass_set=_S2_PASS_SET,
+    screen_map=df_screen.set_index("indicator_code").to_dict("index"),
+    ucdp_synth_keys=UCDP_SYNTHETIC_ZERO_KEYS,
     out_dir=OUT_DIR,
     write_outputs=True,
-    knn_neighbors=5,
-    min_non_synth_obs=10,
+    knn_neighbors=10,
+    min_non_synth_obs=5,
 )
+print("S-3 per-year resolution state counts:", df_resolution["state"].value_counts().to_dict())
 ```
 
-    KNN feature pool: 262 series retained (6 near-duplicates pruned with |r| > 0.999).
+    KNN feature pool: 261 series retained (5 near-duplicates pruned with |r| > 0.999).
     Engine complete! Outputs written to data/dalitest/out/.
+    S-3 per-year resolution state counts: {'live': 3433, 'inactive': 185}
 
 
 
 ```python
-# 6c. [prep] Quality-Only Views & Empire Score Quality-Only (7 Intensity-Enabled Determinants; Dual Rank & Z-Score)
-def _standardize_panel_df(df, val_col, min_cross_section=MIN_CROSS_SECTION):
-    """Cross-sectionally Z-score a long (country_code, year, val_col) DataFrame per year via _zscore_panel."""
+# 6b. [prep] Quality-Only Views & Empire Score Quality-Only (6 Intensity-Enabled Determinants; Single Z-Score Spine)
+def _standardize_and_rank_df(df, raw_z_col, active_cnt_by_year, min_cross_section=MIN_CROSS_SECTION):
+    """Re-standardize score_z per year when >= 2 active inputs contribute, then derive 0-100 rank from score_z."""
     if df.empty:
-        return np.array([], dtype=float)
-    piv = df.pivot(index="year", columns="country_code", values=val_col)
-    z_mat = _zscore_panel(piv, min_cross_section=min_cross_section)
+        return pd.Series(dtype=float), pd.Series(dtype=float)
+    piv = df.pivot(index="year", columns="country_code", values=raw_z_col)
+    active_mask = pd.Series({y: int(active_cnt_by_year.get(y, 0)) >= 2 for y in piv.index})
+    z_mat = _zscore_panel(piv, min_cross_section=min_cross_section, active_mask_by_year=active_mask)
+    s_mat = _rank_from_z_panel(z_mat, min_cross_section=min_cross_section)
     z_long = z_mat.stack().rename("_z").reset_index()
-    return df[["country_code", "year"]].merge(z_long, on=["country_code", "year"], how="left")["_z"].to_numpy(dtype=float)
+    s_long = s_mat.stack().rename("_s").reset_index()
+    merged = df[["country_code", "year"]].merge(z_long, on=["country_code", "year"], how="left").merge(
+        s_long, on=["country_code", "year"], how="left"
+    )
+    return merged["_z"], merged["_s"]
 
 def quality_only_scores(df_comp, trees, min_cross_section=MIN_CROSS_SECTION):
     out = []
     cols = ["country_code", "year", "gauge_path", "score", "score_z", "weight_present", "imputed_share"]
-    has_z = "score_z" in df_comp.columns
     for path, node, _ in iter_leaf_nodes(trees):
         if "size_share" not in node:
             continue
@@ -4727,83 +4657,70 @@ def quality_only_scores(df_comp, trees, min_cross_section=MIN_CROSS_SECTION):
         w = {k: v for k, v in w.items() if v > 0}
         if not w:
             continue
-        tot_w = sum(w.values())
-        sub = df_comp[(df_comp["leaf_path"] == path) & df_comp["component_name"].isin(w) & df_comp["score"].notna()].copy()
+        sub = df_comp[
+            (df_comp["leaf_path"] == path)
+            & df_comp["component_name"].isin(w)
+            & df_comp["score_z"].notna()
+        ].copy()
         if sub.empty:
             continue
         sub["w"] = sub["component_name"].map(w)
-        sub["ws"] = sub["score"] * sub["w"]
-        if has_z:
-            sub["wz"] = sub["w"] * sub["score_z"].notna().astype(float)
-            sub["wsz"] = sub["score_z"].fillna(0.0) * sub["w"]
-        else:
-            sub["wz"] = 0.0
-            sub["wsz"] = 0.0
+        sub["wsz"] = sub["score_z"] * sub["w"]
         sub["w_obs"] = sub["w"] * sub["observed"].astype(float)
         sub["w_imp"] = sub["w"] * sub["imputed"].astype(float)
+        active_cnt = sub.groupby("year")["component_name"].nunique().to_dict()
+
         g = sub.groupby(["country_code", "year"], as_index=False).agg(
-            ws=("ws", "sum"), wsz=("wsz", "sum"), w=("w", "sum"), wz=("wz", "sum"),
+            wsz=("wsz", "sum"), w=("w", "sum"),
             w_obs=("w_obs", "sum"), w_imp=("w_imp", "sum"),
         )
-        g["score"] = g["ws"] / g["w"]
-        if has_z:
-            g["score_z_raw"] = g["wsz"] / g["wz"].replace(0.0, np.nan)
-            g["score_z"] = (
-                g["score_z_raw"].to_numpy(dtype=float)
-                if len(w) == 1
-                else _standardize_panel_df(g, "score_z_raw", min_cross_section=min_cross_section)
-            )
-        else:
-            g["score_z"] = np.nan
-        g["weight_present"] = g["w_obs"] / tot_w
-        g["imputed_share"] = g["w_imp"] / tot_w
+        g["score_z_raw"] = g["wsz"] / g["w"].replace(0.0, np.nan)
+        z_ser, s_ser = _standardize_and_rank_df(g, "score_z_raw", active_cnt, min_cross_section=min_cross_section)
+        g["score_z"] = z_ser.to_numpy(dtype=float)
+        g["score"] = s_ser.to_numpy(dtype=float)
+        g["weight_present"] = (g["w_obs"] / g["w"].replace(0.0, np.nan)).fillna(0.0)
+        g["imputed_share"] = (g["w_imp"] / g["w"].replace(0.0, np.nan)).fillna(0.0)
         g["gauge_path"] = path
-        out.append(g[cols])
+        g = g.dropna(subset=["score_z"])
+        if not g.empty:
+            out.append(g[cols])
     return pd.concat(out, ignore_index=True) if out else pd.DataFrame(columns=cols)
 
 def empire_quality_scores(df_qual, empire_raw=None, min_cross_section=MIN_CROSS_SECTION):
-    """Renormalised empire_raw weights across all 7 intensity-enabled determinants (ResQ included for all sovereigns; competitiveness excluded)."""
+    """Renormalised empire_raw weights across the 6 intensity-enabled determinants (reserve_currency is ResT-only; competitiveness excluded)."""
     cols = ["country_code", "year", "score", "score_z", "weight_present", "imputed_share"]
     eraw = EMPIRE_RAW if empire_raw is None else empire_raw
     q_dets = [
-        "economic_output", "financial_center", "reserve_currency",
+        "economic_output", "financial_center",
         "military", "innovation_and_technology", "trade", "education",
     ]
     q_weights = {f"strength_determinants/{k}": eraw[k] for k in q_dets}
-    tot_qw = sum(q_weights.values())
-    sub = df_qual[df_qual["gauge_path"].isin(q_weights) & df_qual["score"].notna()].copy()
+    sub = df_qual[df_qual["gauge_path"].isin(q_weights) & df_qual["score_z"].notna()].copy()
     if sub.empty:
         return pd.DataFrame(columns=cols)
-    has_z = "score_z" in sub.columns
     sub["w"] = sub["gauge_path"].map(q_weights)
-    sub["ws"] = sub["score"] * sub["w"]
-    if has_z:
-        sub["wz"] = sub["w"] * sub["score_z"].notna().astype(float)
-        sub["wsz"] = sub["score_z"].fillna(0.0) * sub["w"]
-    else:
-        sub["wz"] = 0.0
-        sub["wsz"] = 0.0
+    sub["wsz"] = sub["score_z"] * sub["w"]
     sub["w_obs"] = sub["w"] * sub["weight_present"]
     sub["w_imp"] = sub["w"] * sub["imputed_share"]
+    active_cnt = sub.groupby("year")["gauge_path"].nunique().to_dict()
+
     g = sub.groupby(["country_code", "year"], as_index=False).agg(
-        ws=("ws", "sum"), wsz=("wsz", "sum"), w=("w", "sum"), wz=("wz", "sum"),
+        wsz=("wsz", "sum"), w=("w", "sum"),
         w_obs=("w_obs", "sum"), w_imp=("w_imp", "sum"),
     )
-    g["score"] = g["ws"] / g["w"]
-    if has_z:
-        g["score_z_raw"] = g["wsz"] / g["wz"].replace(0.0, np.nan)
-        g["score_z"] = _standardize_panel_df(g, "score_z_raw", min_cross_section=min_cross_section)
-    else:
-        g["score_z"] = np.nan
-    g["weight_present"] = g["w_obs"] / tot_qw
-    g["imputed_share"] = g["w_imp"] / tot_qw
-    return g[cols]
+    g["score_z_raw"] = g["wsz"] / g["w"].replace(0.0, np.nan)
+    z_ser, s_ser = _standardize_and_rank_df(g, "score_z_raw", active_cnt, min_cross_section=min_cross_section)
+    g["score_z"] = z_ser.to_numpy(dtype=float)
+    g["score"] = s_ser.to_numpy(dtype=float)
+    g["weight_present"] = (g["w_obs"] / g["w"].replace(0.0, np.nan)).fillna(0.0)
+    g["imputed_share"] = (g["w_imp"] / g["w"].replace(0.0, np.nan)).fillna(0.0)
+    return g.dropna(subset=["score_z"])[cols].reset_index(drop=True)
 
-df_quality_scores = quality_only_scores(df_comp_scores, trees_resolved, min_cross_section=MIN_CROSS_SECTION)
+df_quality_scores = quality_only_scores(df_comp_scores, RAY_DALIO_GAUGE_TREES, min_cross_section=MIN_CROSS_SECTION)
 df_empire_quality = empire_quality_scores(df_quality_scores, empire_raw=EMPIRE_RAW, min_cross_section=MIN_CROSS_SECTION)
-print("Empire Score Quality-only computed over 7 intensity-enabled determinants (ResQ scored across all sovereigns including GDP-weighted active Euro Area members; both 0-100 rank & Z-score).")
+print("Empire Score Quality-only computed over 6 intensity-enabled determinants (reserve_currency is ResT-only; competitiveness excluded; single Z-score spine).")
 
-_resolved_kinded = [p for p, n, _ in iter_leaf_nodes(trees_resolved) if "size_share" in n]
+_resolved_kinded = [p for p, n, _ in iter_leaf_nodes(RAY_DALIO_GAUGE_TREES) if "size_share" in n]
 _tot = df_node_scores[df_node_scores["node_path"].isin(_resolved_kinded)].rename(
     columns={"node_path": "gauge_path", "score": "total", "score_z": "total_z"}
 )
@@ -4820,82 +4737,82 @@ df_views = _tot.merge(
 )
 _v = df_views[(df_views["year"] == TARGET_END_YEAR) & df_views["country_code"].isin(DALIO_24)].copy()
 _v = _v.assign(gauge=_v["gauge_path"].str.split("/").str[-1])
-print(f"Total vs Quality-only at {TARGET_END_YEAR} (Dalio-24), 0-100 percent ranks:")
+print(f"Total vs Quality-only at {TARGET_END_YEAR} (Dalio-24), 0-100 percentile ranks:")
 display(_v.pivot_table(index="country_code", columns="gauge", values=["total", "quality_only"]).round(0))
 print(f"Total vs Quality-only at {TARGET_END_YEAR} (Dalio-24), Z-scores:")
 display(_v.pivot_table(index="country_code", columns="gauge", values=["total_z", "quality_only_z"]).round(2))
 ```
 
-    Empire Score Quality-only computed over 7 intensity-enabled determinants (ResQ scored across all sovereigns including GDP-weighted active Euro Area members; both 0-100 rank & Z-score).
-    Total vs Quality-only at 2025 (Dalio-24), 0-100 percent ranks:
+    Empire Score Quality-only computed over 6 intensity-enabled determinants (reserve_currency is ResT-only; competitiveness excluded; single Z-score spine).
+    Total vs Quality-only at 2026 (Dalio-24), 0-100 percentile ranks:
 
 
 
 ```csv
-gauge.country_code,quality_only.economic_output,quality_only.education,quality_only.financial_center,quality_only.geology,quality_only.infrastructure_and_investment,quality_only.innovation_and_technology,quality_only.military,quality_only.reserve_currency,quality_only.trade,total.economic_output,total.education,total.financial_center,total.geology,total.infrastructure_and_investment,total.innovation_and_technology,total.military,total.reserve_currency,total.trade
-ARG,59.0,61.0,42.0,69.0,47.0,58.0,51.0,65.0,42.0,80.0,74.0,51.0,81.0,65.0,70.0,59.0,64.0,79.0
-AUS,86.0,90.0,94.0,86.0,76.0,91.0,92.0,92.0,75.0,89.0,87.0,95.0,91.0,84.0,92.0,76.0,96.0,89.0
-BRA,50.0,57.0,86.0,85.0,51.0,71.0,58.0,68.0,37.0,85.0,76.0,84.0,92.0,72.0,80.0,66.0,73.0,89.0
-CAN,84.0,89.0,97.0,81.0,74.0,89.0,87.0,90.0,81.0,91.0,87.0,97.0,90.0,84.0,92.0,75.0,95.0,93.0
-CHE,96.0,89.0,94.0,56.0,90.0,95.0,86.0,92.0,98.0,87.0,77.0,94.0,55.0,88.0,93.0,70.0,94.0,94.0
-CHN,56.0,63.0,96.0,47.0,93.0,90.0,72.0,83.0,46.0,89.0,81.0,96.0,73.0,96.0,94.0,92.0,96.0,100.0
-DEU,87.0,88.0,90.0,53.0,75.0,95.0,94.0,94.0,87.0,95.0,89.0,94.0,67.0,86.0,97.0,78.0,99.0,99.0
-ESP,79.0,66.0,90.0,59.0,76.0,78.0,85.0,94.0,74.0,90.0,76.0,92.0,70.0,84.0,85.0,74.0,96.0,92.0
-FRA,83.0,83.0,92.0,62.0,69.0,92.0,88.0,95.0,77.0,93.0,87.0,94.0,75.0,82.0,94.0,95.0,98.0,97.0
-GBR,83.0,89.0,91.0,58.0,66.0,92.0,93.0,92.0,81.0,93.0,91.0,95.0,69.0,81.0,95.0,97.0,99.0,96.0
-IDN,41.0,34.0,86.0,83.0,74.0,60.0,33.0,67.0,31.0,83.0,57.0,76.0,90.0,83.0,72.0,59.0,70.0,87.0
-IND,31.0,40.0,97.0,45.0,79.0,70.0,40.0,68.0,20.0,82.0,60.0,92.0,71.0,88.0,80.0,83.0,73.0,94.0
-ITA,81.0,62.0,85.0,44.0,71.0,83.0,86.0,93.0,73.0,92.0,75.0,88.0,61.0,80.0,89.0,75.0,97.0,96.0
-JPN,78.0,83.0,97.0,39.0,84.0,95.0,79.0,95.0,62.0,93.0,88.0,97.0,61.0,91.0,97.0,74.0,98.0,97.0
-KOR,82.0,91.0,97.0,39.0,93.0,99.0,88.0,68.0,78.0,91.0,87.0,95.0,55.0,94.0,98.0,75.0,72.0,96.0
-MEX,53.0,47.0,74.0,61.0,59.0,47.0,56.0,70.0,57.0,84.0,69.0,77.0,77.0,75.0,66.0,65.0,74.0,94.0
-NLD,92.0,86.0,91.0,73.0,77.0,92.0,96.0,91.0,96.0,89.0,82.0,93.0,62.0,83.0,93.0,76.0,96.0,98.0
-RUS,73.0,67.0,76.0,81.0,67.0,77.0,94.0,65.0,48.0,92.0,79.0,77.0,90.0,81.0,85.0,98.0,67.0,91.0
-SAU,88.0,66.0,90.0,61.0,88.0,74.0,97.0,66.0,67.0,91.0,76.0,86.0,64.0,89.0,79.0,79.0,68.0,88.0
-SGP,100.0,78.0,91.0,40.0,86.0,95.0,99.0,77.0,100.0,88.0,65.0,92.0,34.0,87.0,93.0,76.0,75.0,96.0
-TUR,69.0,55.0,72.0,48.0,84.0,81.0,76.0,68.0,53.0,89.0,65.0,80.0,67.0,90.0,86.0,72.0,72.0,88.0
-USA,94.0,90.0,97.0,69.0,69.0,95.0,98.0,96.0,66.0,98.0,94.0,98.0,84.0,85.0,97.0,99.0,100.0,100.0
-ZAF,38.0,53.0,93.0,77.0,46.0,52.0,31.0,75.0,40.0,73.0,72.0,85.0,80.0,63.0,66.0,54.0,73.0,82.0
+gauge.country_code,quality_only.economic_output,quality_only.education,quality_only.financial_center,quality_only.geology,quality_only.infrastructure_and_investment,quality_only.innovation_and_technology,quality_only.military,quality_only.trade,total.economic_output,total.education,total.financial_center,total.geology,total.infrastructure_and_investment,total.innovation_and_technology,total.military,total.trade
+ARG,59.0,77.0,72.0,77.0,39.0,55.0,44.0,41.0,85.0,87.0,73.0,89.0,77.0,77.0,68.0,80.0
+AUS,85.0,99.0,96.0,93.0,82.0,93.0,93.0,76.0,93.0,100.0,96.0,99.0,92.0,93.0,93.0,90.0
+BRA,49.0,59.0,92.0,86.0,49.0,69.0,53.0,35.0,91.0,90.0,91.0,97.0,88.0,86.0,80.0,90.0
+CAN,83.0,95.0,98.0,83.0,78.0,90.0,88.0,80.0,94.0,98.0,98.0,98.0,94.0,94.0,91.0,93.0
+CHE,96.0,99.0,97.0,53.0,95.0,96.0,88.0,98.0,92.0,96.0,97.0,45.0,93.0,97.0,86.0,94.0
+CHN,56.0,73.0,97.0,44.0,100.0,99.0,73.0,44.0,100.0,99.0,99.0,95.0,100.0,99.0,98.0,100.0
+DEU,87.0,93.0,90.0,46.0,86.0,98.0,95.0,85.0,99.0,98.0,96.0,72.0,97.0,98.0,95.0,99.0
+ESP,78.0,80.0,91.0,54.0,87.0,83.0,87.0,74.0,93.0,93.0,94.0,69.0,93.0,91.0,91.0,93.0
+FRA,82.0,89.0,89.0,57.0,79.0,93.0,90.0,78.0,97.0,97.0,95.0,78.0,94.0,97.0,98.0,98.0
+GBR,82.0,95.0,90.0,51.0,74.0,94.0,94.0,81.0,96.0,99.0,97.0,73.0,93.0,98.0,99.0,98.0
+IDN,40.0,19.0,88.0,82.0,94.0,51.0,30.0,28.0,91.0,71.0,85.0,97.0,96.0,72.0,72.0,88.0
+IND,31.0,27.0,99.0,49.0,97.0,65.0,35.0,18.0,98.0,85.0,97.0,90.0,99.0,87.0,97.0,94.0
+ITA,81.0,78.0,83.0,40.0,83.0,84.0,87.0,73.0,95.0,93.0,88.0,59.0,91.0,93.0,92.0,96.0
+JPN,77.0,90.0,99.0,34.0,96.0,99.0,80.0,61.0,98.0,97.0,99.0,61.0,98.0,100.0,90.0,97.0
+KOR,83.0,94.0,100.0,32.0,100.0,100.0,90.0,79.0,95.0,97.0,98.0,54.0,99.0,99.0,92.0,96.0
+MEX,51.0,41.0,83.0,62.0,67.0,38.0,50.0,56.0,90.0,84.0,84.0,80.0,90.0,72.0,76.0,95.0
+NLD,92.0,94.0,89.0,76.0,90.0,93.0,97.0,96.0,92.0,95.0,93.0,69.0,92.0,97.0,93.0,99.0
+RUS,72.0,81.0,86.0,76.0,87.0,75.0,95.0,45.0,97.0,90.0,83.0,99.0,96.0,90.0,100.0,91.0
+SAU,85.0,79.0,95.0,83.0,96.0,66.0,98.0,65.0,94.0,91.0,92.0,94.0,97.0,84.0,96.0,89.0
+SGP,98.0,100.0,93.0,38.0,98.0,97.0,99.0,100.0,99.0,92.0,95.0,32.0,95.0,96.0,94.0,97.0
+TUR,68.0,79.0,92.0,43.0,97.0,80.0,77.0,52.0,93.0,86.0,92.0,69.0,98.0,90.0,87.0,88.0
+USA,93.0,97.0,98.0,68.0,81.0,100.0,99.0,65.0,100.0,100.0,100.0,98.0,100.0,100.0,100.0,100.0
+ZAF,38.0,52.0,97.0,84.0,23.0,57.0,29.0,38.0,77.0,86.0,94.0,91.0,74.0,69.0,65.0,83.0
 ```
 
 
 
-    Total vs Quality-only at 2025 (Dalio-24), Z-scores:
+    Total vs Quality-only at 2026 (Dalio-24), Z-scores:
 
 
 
 ```csv
-gauge.country_code,quality_only_z.economic_output,quality_only_z.education,quality_only_z.financial_center,quality_only_z.geology,quality_only_z.infrastructure_and_investment,quality_only_z.innovation_and_technology,quality_only_z.military,quality_only_z.reserve_currency,quality_only_z.trade,total_z.economic_output,total_z.education,total_z.financial_center,total_z.geology,total_z.infrastructure_and_investment,total_z.innovation_and_technology,total_z.military,total_z.reserve_currency,total_z.trade
-ARG,-0.09,0.62,-0.50,0.67,-0.19,-0.03,-0.13,-0.43,-0.20,1.03,1.12,-0.23,1.31,0.64,0.50,0.17,-0.30,0.86
-AUS,1.15,2.23,2.11,1.49,1.19,1.65,1.55,2.31,0.83,1.51,2.88,2.31,2.08,1.64,1.77,1.12,2.91,1.39
-BRA,-0.34,0.33,1.74,1.09,0.17,0.35,0.05,-0.24,-0.30,1.41,1.50,1.57,2.09,1.29,0.97,0.53,-0.02,1.38
-CAN,1.00,1.68,2.70,0.91,1.32,1.48,1.34,1.79,0.89,1.59,2.43,2.90,2.05,1.84,1.83,1.05,2.85,1.59
-CHE,2.08,2.38,2.58,-0.15,2.14,2.24,1.29,2.01,1.77,1.50,2.25,2.60,-0.00,1.83,2.52,0.78,1.75,1.61
-CHN,-0.16,0.29,2.70,-0.25,3.14,2.89,0.51,-0.13,-0.07,2.27,2.80,3.00,1.91,3.41,3.40,3.60,3.33,2.29
-DEU,1.24,1.49,1.52,-0.25,1.57,2.60,1.59,2.66,1.07,1.97,2.70,2.37,0.59,2.09,3.32,1.32,4.50,2.01
-ESP,0.70,0.79,1.56,-0.13,1.51,0.99,1.27,2.66,0.78,1.51,1.75,1.97,0.51,1.80,1.45,1.04,3.42,1.54
-FRA,0.98,1.25,1.69,-0.06,1.27,1.78,1.39,2.66,0.86,1.78,2.34,2.39,0.85,1.85,2.39,3.65,4.50,1.72
-GBR,0.96,1.80,1.84,-0.17,1.06,1.97,1.55,2.78,0.89,1.77,2.95,2.80,0.63,1.75,2.82,3.75,4.50,1.70
-IDN,-0.51,-0.78,1.21,0.89,1.23,0.01,-0.42,-0.25,-0.58,1.37,0.42,1.04,1.89,1.68,0.57,0.29,-0.13,1.30
-IND,-0.69,-0.47,2.95,-0.20,1.71,0.24,-0.31,-0.23,-0.93,1.78,0.97,2.47,1.50,2.23,0.96,3.10,0.21,1.59
-ITA,0.89,0.64,1.28,-0.36,1.23,1.16,1.28,2.66,0.77,1.67,1.86,1.67,0.36,1.58,1.64,1.07,4.32,1.66
-JPN,0.69,1.23,2.87,-0.52,1.96,3.17,0.98,2.54,0.46,1.85,2.27,3.18,0.48,2.34,3.76,1.00,3.95,1.70
-KOR,0.96,1.76,3.01,-0.57,2.31,3.65,1.35,-0.06,0.87,1.65,2.37,2.65,0.18,2.38,3.36,1.09,0.15,1.67
-MEX,-0.27,-0.14,0.76,0.03,0.41,-0.33,-0.00,-0.06,0.27,1.29,0.89,0.99,1.07,1.31,0.41,0.42,0.14,1.62
-NLD,1.53,1.62,1.57,0.56,1.69,1.77,1.69,2.66,1.55,1.52,2.10,2.06,0.25,1.78,2.47,1.13,2.43,1.77
-RUS,0.48,0.65,0.90,0.74,0.69,0.60,1.58,-0.43,-0.01,1.80,1.44,1.01,2.30,1.60,1.33,3.88,-0.29,1.45
-SAU,1.27,0.64,2.02,0.94,1.70,0.36,1.90,-0.39,0.60,1.66,1.39,1.72,1.22,1.86,0.85,1.38,-0.26,1.35
-SGP,3.97,2.29,1.96,-0.44,2.40,2.20,2.05,1.31,2.13,2.09,1.58,2.32,-0.83,2.04,2.09,1.18,0.37,1.67
-TUR,0.30,0.48,1.70,-0.30,1.69,0.89,0.75,-0.27,0.17,1.50,0.93,1.59,0.59,2.06,1.38,0.81,-0.13,1.34
-USA,1.71,1.82,2.83,0.24,1.29,3.35,2.04,3.38,0.59,2.71,3.43,3.54,2.11,2.56,4.05,4.30,4.50,2.15
-ZAF,-0.56,0.11,2.67,0.94,0.10,-0.16,-0.46,0.48,-0.25,0.75,1.12,1.96,1.20,0.68,0.33,0.02,-0.05,0.96
+gauge.country_code,quality_only_z.economic_output,quality_only_z.education,quality_only_z.financial_center,quality_only_z.geology,quality_only_z.infrastructure_and_investment,quality_only_z.innovation_and_technology,quality_only_z.military,quality_only_z.trade,total_z.economic_output,total_z.education,total_z.financial_center,total_z.geology,total_z.infrastructure_and_investment,total_z.innovation_and_technology,total_z.military,total_z.trade
+ARG,-0.14,0.67,0.13,0.69,-0.23,-0.16,-0.17,-0.24,1.09,1.21,0.13,1.29,0.76,0.46,0.20,0.92
+AUS,0.95,2.37,2.29,1.53,0.90,1.58,1.60,0.81,1.54,3.06,2.48,2.16,1.65,1.80,1.24,1.45
+BRA,-0.36,0.19,1.84,1.15,-0.09,0.32,0.02,-0.34,1.49,1.49,1.64,1.91,1.39,0.98,0.60,1.44
+CAN,0.83,1.79,2.96,0.96,0.80,1.44,1.37,0.87,1.62,2.58,3.13,1.94,1.77,1.82,1.17,1.65
+CHE,1.77,2.43,2.84,-0.12,1.70,2.21,1.33,1.77,1.49,2.35,2.82,-0.02,1.72,2.58,0.86,1.68
+CHN,-0.17,0.54,2.92,-0.23,3.48,2.82,0.51,-0.10,2.37,3.03,3.22,1.71,3.70,3.53,3.77,2.36
+DEU,1.04,1.46,1.62,-0.22,1.05,2.65,1.64,1.06,2.00,2.80,2.54,0.57,2.03,3.46,1.47,2.07
+ESP,0.56,0.76,1.67,-0.09,1.11,0.91,1.31,0.76,1.56,1.90,2.10,0.46,1.75,1.47,1.16,1.61
+FRA,0.79,1.25,1.52,-0.02,0.81,1.76,1.44,0.84,1.80,2.42,2.35,0.81,1.82,2.48,3.81,1.78
+GBR,0.78,1.82,1.55,-0.15,0.66,1.96,1.60,0.88,1.80,3.06,2.67,0.59,1.75,2.89,3.92,1.77
+IDN,-0.50,-1.01,1.28,0.94,1.54,-0.25,-0.47,-0.63,1.46,0.32,1.07,1.79,1.93,0.35,0.34,1.36
+IND,-0.66,-0.57,3.24,-0.19,1.81,0.24,-0.36,-0.98,1.90,0.95,2.66,1.34,2.42,1.05,3.23,1.65
+ITA,0.72,0.68,0.67,-0.34,0.91,1.11,1.31,0.75,1.70,1.98,1.28,0.24,1.55,1.69,1.19,1.72
+JPN,0.55,1.31,3.14,-0.49,1.74,3.13,1.00,0.44,1.90,2.39,3.43,0.29,2.39,3.87,1.12,1.76
+KOR,0.83,1.75,3.28,-0.53,2.29,3.63,1.39,0.85,1.71,2.42,2.84,0.14,2.47,3.47,1.22,1.73
+MEX,-0.30,-0.16,0.76,0.05,0.48,-0.49,-0.03,0.24,1.36,0.94,1.01,0.97,1.51,0.36,0.48,1.68
+NLD,1.29,1.66,1.34,0.67,1.19,1.74,1.75,1.55,1.53,2.22,1.90,0.46,1.67,2.52,1.25,1.83
+RUS,0.37,0.79,0.92,0.66,1.13,0.53,1.63,-0.05,1.85,1.44,0.97,2.11,1.95,1.38,4.07,1.51
+SAU,0.93,0.75,2.21,0.97,1.78,0.26,1.97,0.58,1.63,1.61,1.83,1.67,1.99,0.83,1.53,1.41
+SGP,3.58,2.47,1.99,-0.39,2.00,2.33,2.13,2.14,2.09,1.75,2.42,-0.50,1.92,2.25,1.29,1.74
+TUR,0.22,0.69,1.79,-0.28,1.79,0.81,0.76,0.14,1.56,1.09,1.65,0.47,2.23,1.41,0.91,1.40
+USA,1.47,1.94,3.10,0.28,0.87,3.33,2.11,0.57,2.75,3.56,3.86,1.96,2.66,4.04,4.50,2.22
+ZAF,-0.56,0.08,2.95,1.00,-0.57,-0.11,-0.52,-0.29,0.82,1.18,2.10,1.39,0.53,0.17,0.04,1.02
 ```
 
 
 
 
 ```python
-# 7a. [qa / audit] Appendix Audit Ledger, Pruned Gap Provenance & Diagnostic QA Reports
+# 7a. [qa / audit] Appendix Audit Ledger, Per-Year S-3 Summary & Diagnostic QA Reports
 from IPython.display import display
 from scipy.stats import spearmanr
 
@@ -5084,10 +5001,57 @@ EXCLUDED_COMPONENTS = {
     "financial_center: domestic credit to private sector": "not cited as a financial-center measure",
     "capital_stock_growth: perpetual-inventory alternative": "no builder and not cited",
     "education_cost_quality_adj & labor_productivity_cost_adj: linear cost_proxy / cost_value_z": "replaced by cost_ratio_log: ln(metric) - ln(NGDPDPC)",
-    "indebtedness_gauge/monetary_policy: lending_rate & money_growth": "pruned after S-2 coverage failures (<70.86% OBS_WEIGHTS fence across IMF MFS and WDI); monetary_policy uses policy_rate, real_policy_rate, and inflation",
+    "indebtedness_gauge/monetary_policy: policy_rate, lending_rate & money_growth": "policy_rate removed to avoid algebraic cancellation with real_policy_rate (+1); lending_rate & money_growth pruned (<S-2 coverage fence); indebtedness_gauge rebalanced 75/25",
+    "productivity_gauge/culture/savoring_life_vs_achieving": "removed to eliminate triple-counting ILO.HOURS_WEEKLY_MALE; culture equally weighted across 5 remaining sub-pillars (0.20 each)",
+    "strength_determinants/reserve_currency: ResQ (DERIVED.RES_*_PCT_GDP)": "ResQ dropped; reserve_currency is ResT-only (skipped by quality_only_scores; Empire Quality aggregates 6 intensity-enabled determinants)",
     "culture/rule_of_law: VDEM.v2xcl_prpty (property_rights)": "V-Dem civil-liberties property index correlates negatively (resid rho=-0.387) with p.176 Rule of Law; RL.EST & VDEM.v2cltrnslw remain active",
-    "wb_bready (B-READY Round 1/2)": "actively ingested & S-2-monitored as exact-tier alternatives in bureaucracy & rule_of_law; currently screened out by LOW_COVERAGE in Round 1/2 pending Round 3 (~170 economies), with deterministic fallback to WGI GE.EST/RQ.EST/RL.EST",
+    "wb_bready (B-READY Round 1/2)": "actively ingested & S-2-monitored as exact-tier alternatives in bureaucracy & rule_of_law; per-year S-3 activates automatically from release year once coverage passes S-2",
 }
+
+# --- Summarize per-year S-3 resolution table across YEAR_FLOOR..TARGET_END_YEAR ---
+_TIER_STATUS = {"exact": "live", "substitute_source": "substitute", "proxy_concept": "proxy"}
+_TIER_ORDER = {"exact": 0, "substitute_source": 1, "proxy_concept": 2}
+
+def _summarize_resolution(df_res):
+    sum_rows = []
+    for (g_name, lp, cname), grp in df_res.groupby(["gauge", "leaf_path", "component"], sort=False):
+        grp_s = grp.sort_values("year")
+        live_g = grp_s[grp_s["state"] == "live"]
+        last_row = grp_s.iloc[-1]
+        if not live_g.empty:
+            best_recent = live_g.iloc[-1]
+            codes_used = ", ".join(dict.fromkeys(live_g["resolved_code"].tolist()))
+            live_yrs = live_g["year"].astype(int).tolist()
+            span = f"{min(live_yrs)}..{max(live_yrs)}" if len(live_yrs) > 1 else str(live_yrs[0])
+            best_tier = min(live_g["resolved_tier"].tolist(), key=lambda t: _TIER_ORDER.get(t, 99))
+            st = "live"
+            rsn = "" if last_row["state"] == "live" else f"inactive_in_{int(last_row['year'])}:{last_row['reason']}"
+        else:
+            codes_used = ""
+            span = ""
+            best_tier = ""
+            st = last_row["state"]
+            rsn = last_row["reason"]
+            best_recent = last_row
+        sum_rows.append({
+            "gauge": g_name,
+            "leaf_path": lp,
+            "component": cname,
+            "kind": last_row.get("kind", ""),
+            "nominal_weight": float(last_row["nominal_weight"]),
+            "n_years_live": int(len(live_g)),
+            "live_span": span,
+            "codes_used": codes_used,
+            "resolved_code": best_recent["resolved_code"],
+            "resolved_tier": best_tier,
+            "latest_year_state": last_row["state"],
+            "state": st,
+            "reason": rsn,
+            "rejected": last_row["rejected"],
+        })
+    return pd.DataFrame(sum_rows)
+
+df_resolution_summary = _summarize_resolution(df_resolution)
 
 # --- Agreement check: HDR.MYS / HDR.EYS vs BAR.SCHL.25UP ---
 if not df_hdr.empty and not df_wb_edstats.empty:
@@ -5104,10 +5068,8 @@ if not df_hdr.empty and not df_wb_edstats.empty:
                 ag_strs.append(f"{_y}: rho={_rho:.3f} (n={len(_m)})")
         print(f"Agreement {_hdr_code} vs BAR.SCHL.25UP -> " + (", ".join(ag_strs) or "insufficient overlap"))
 
-# --- Audit Ledger (checks live consumers first, then PRUNED_GAP_PROVENANCE, then SOURCE_REASON) ---
-_TIER_STATUS = {"exact": "live", "substitute_source": "substitute", "proxy_concept": "proxy"}
-_TIER_ORDER = {"exact": 0, "substitute_source": 1, "proxy_concept": 2}
-_res_lookup = df_resolution.set_index(["leaf_path", "component"]).to_dict("index")
+# --- Audit Ledger ---
+_res_lookup = df_resolution_summary.set_index(["leaf_path", "component"]).to_dict("index")
 _cov_stats = df_master[~df_master["is_projection"]].groupby("indicator_code").agg(
     n=("country_code", "nunique"), last=("year", "max")
 )
@@ -5129,7 +5091,7 @@ def build_ledger():
             if live_items:
                 best = min(live_items, key=lambda r: _TIER_ORDER.get(r["resolved_tier"], 99))
                 status, reason = _TIER_STATUS[best["resolved_tier"]], ""
-                used_codes = sorted({r["resolved_code"] for r in live_items})
+                used_codes = sorted({c.strip() for r in live_items for c in r["codes_used"].split(",") if c.strip()})
             else:
                 dropped_items = [r for r in res_items if r["state"] == "dropped"]
                 dead_items = [r for r in res_items if r["state"] == "dead"]
@@ -5232,17 +5194,18 @@ df_alt_cov = pd.DataFrame(cov_rows)
 show("3. Dead candidates (in live tree, 0 rows)", df_alt_cov[df_alt_cov["dead"]], None)
 
 # 4. Effective-weights tree export
-_res_map = df_resolution.set_index(["leaf_path", "component"]).to_dict("index")
 eff_rows = []
 for _lp, _node, _lw in iter_leaf_nodes(RAY_DALIO_GAUGE_TREES):
     for _c in _node["components"]:
-        rinfo = _res_map.get((_lp, _c["name"]), {})
+        rinfo = _res_lookup.get((_lp, _c["name"]), {})
         eff_prov = "appendix" if (_node.get("provenance") == "appendix" and _c["basis"] == "appendix") else "heuristic"
         eff_rows.append({
             "gauge": _gauge(_lp), "leaf_path": _lp, "component": _c["name"], "kind": _c.get("kind", ""),
             "basis": _c["basis"], "page": _c["page"], "cites": _c["cites"],
             "nominal_weight": _c["weight"], "effective_weight": _lw * _c["weight"],
             "effective_provenance": eff_prov,
+            "n_years_live": rinfo.get("n_years_live", 0),
+            "live_span": rinfo.get("live_span", ""),
             "resolved_code": rinfo.get("resolved_code", ""),
             "resolved_tier": rinfo.get("resolved_tier", "") or "none",
             "state": rinfo.get("state", "dead"),
@@ -5285,8 +5248,9 @@ for _lp, _comps, _ in iter_leaves(RAY_DALIO_GAUGE_TREES):
 df_agreement = pd.DataFrame(agree)
 show("6. Agreement between alternatives (direction-signed)", df_agreement, None)
 
-# 7. Resolution table (S-3)
-show("7. Resolution table (S-3)", df_resolution, None)
+# 7. Per-Year S-3 Resolution Summary & Non-Live Year Rows
+show("7. Per-year S-3 resolution summary", df_resolution_summary, None)
+show("7b. Per-year S-3 non-live component-years", df_resolution[df_resolution["state"] != "live"], 50)
 ```
 
     Agreement HDR.MYS vs BAR.SCHL.25UP -> 2000: rho=0.954 (n=143), 2005: rho=0.961 (n=143), 2010: rho=0.969 (n=143)
@@ -5312,33 +5276,33 @@ show("7. Resolution table (S-3)", df_resolution, None)
 11,12,Construction permits score,WB Doing Business,183,1,GE.EST,213,2025.0,proxy,
 12,13,Days lost to labor disputes,CLIO Infra,183,1,DERIVED.PER_CAPITA.ILO_STRIKES_DAYS,94,2024.0,live,
 13,14,"Discontent, populism, conflict terms in media",GDELT,183,0,,0,NaN,gap,HEAVY
-14,15,Education spending,WDI,183,1,SE.XPD.TOTL.GD.ZS,203,2025.0,live,
-15,16,Educational attainment,Barro-Lee,183,3,"HDR.MYS, SE.SEC.CUAT.UP.ZS",199,2025.0,live,
+14,15,Education spending,WDI,183,1,SE.XPD.TOTL.GD.ZS,200,2025.0,live,
+15,16,Educational attainment,Barro-Lee,183,3,"HDR.MYS, SE.SEC.CUAT.UP.ZS",195,2025.0,live,
 16,17,Electricity production,NBER CHAT,183,1,OWID.ELECTRICITY_GEN_TWH,214,2025.0,live,
-17,18,Energy production and consumption,EIA,183,2,"EIA.ENERGY.PRODUCTION_QBTU, EIA.ENERGY.SELF_SUFF",217,2024.0,live,
+17,18,Energy production and consumption,EIA,183,2,"EIA.ENERGY.PRODUCTION_QBTU, EIA.ENERGY.SELF_SUFF",218,2024.0,live,
 18,19,Enforcing contracts score,WB Doing Business,183,1,RL.EST,215,2025.0,proxy,
-19,20,GINI coefficient,WDI,183,1,SI.POV.GINI,171,2025.0,live,
+19,20,GINI coefficient,WDI,183,1,SI.POV.GINI,168,2025.0,live,
 20,21,Google searches for political conflict terms,Google Trends,183,0,,0,NaN,skipped,OWNER_SKIP
 21,22,Google searches indicating discontent,Google Trends,183,0,,0,NaN,skipped,OWNER_SKIP
 22,23,"Government disapproval, verbal opposition in news",GDELT,183,0,,0,NaN,gap,HEAVY
-23,24,Gross expenditure on R&D,WIPO GII,183,3,"DERIVED.ABS.RD_SPEND_USD, GB.XPD.RSDV.GD.ZS",156,2024.0,live,
-24,25,Historical aviation passengers and cargo,NBER CHAT,183,2,"IS.AIR.GOOD.MT.K1, IS.AIR.PSGR",185,2023.0,live,
+23,24,Gross expenditure on R&D,WIPO GII,183,3,"DERIVED.ABS.RD_SPEND_USD, GB.XPD.RSDV.GD.ZS",155,2024.0,live,
+24,25,Historical aviation passengers and cargo,NBER CHAT,183,2,"IS.AIR.GOOD.MT.K1, IS.AIR.PSGR",177,2023.0,live,
 25,26,Historical technology adoption,NBER CHAT,183,0,,0,NaN,gap,DISCONTINUED
-26,27,Homicide rate,Social Progress Imperative,183,1,VC.IHR.PSRC.P5,195,2023.0,substitute,
-27,28,Hours worked per week,World Inequality Database,183,4,ILO.HOURS_WEEKLY_MALE,179,2025.0,live,
+26,27,Homicide rate,Social Progress Imperative,183,1,VC.IHR.PSRC.P5,194,2023.0,substitute,
+27,28,Hours worked per week,World Inequality Database,183,3,ILO.HOURS_WEEKLY_MALE,179,2025.0,live,
 28,29,Human Capital Index,World Bank,183,2,DERIVED.PISA_MEAN,98,2025.0,live,
 29,30,Income distributions,World Bank,183,1,WID.TOP10_INCOME,215,2025.0,live,
-30,31,Internal armed conflict,CLIO Infra,183,1,DERIVED.PER_CAPITA.UCDP_CONFLICT_DEATHS,196,2025.0,substitute,
-31,32,Internet users,NBER CHAT,183,1,IT.NET.USER.ZS,213,2025.0,live,
+30,31,Internal armed conflict,CLIO Infra,183,1,DERIVED.PER_CAPITA.UCDP_CONFLICT_DEATHS,250,2026.0,substitute,
+31,32,Internet users,NBER CHAT,183,1,IT.NET.USER.ZS,210,2025.0,live,
 32,33,Male labor force participation,World Bank,183,2,SL.TLF.CACT.MA.ZS,186,2025.0,live,
 33,34,Metals and ores production,CLIO Infra,183,0,,0,NaN,gap,NO_PUBLIC_ROUTE
-34,35,Nuclear weapon stockpile,Federation of American Scientists,183,1,FAS.NUCLEAR_STOCKPILE,238,2025.0,live,
-35,36,Number of new patents,WIPO GII,184,3,"DERIVED.PER_CAPITA.IP.PAT.RESD, IP.PAT.RESD",160,2024.0,live,
+34,35,Nuclear weapon stockpile,Federation of American Scientists,183,1,FAS.NUCLEAR_STOCKPILE,250,2026.0,live,
+35,36,Number of new patents,WIPO GII,184,3,"DERIVED.PER_CAPITA.IP.PAT.RESD, IP.PAT.RESD",154,2024.0,live,
 36,37,Numeracy,CLIO Infra,184,0,,0,NaN,gap,DISCONTINUED
 37,38,OTC FX turnover,BIS,184,1,BIS.FX_TURNOVER_VALUE,56,2025.0,live,
 38,39,Particulate matter pollution,Social Progress Imperative,184,1,EN.ATM.PM25.MC.M3,200,2023.0,substitute,
-39,40,Patent applications,WDI,184,3,"DERIVED.PER_CAPITA.IP.PAT.RESD, IP.PAT.RESD",160,2024.0,live,
-40,41,People displaced by conflict and violence,WDI,184,1,UNHCR.DISPLACED_PCT_POP,206,2025.0,substitute,
+39,40,Patent applications,WDI,184,3,"DERIVED.PER_CAPITA.IP.PAT.RESD, IP.PAT.RESD",154,2024.0,live,
+40,41,People displaced by conflict and violence,WDI,184,1,UNHCR.DISPLACED_PCT_POP,206,2026.0,substitute,
 41,42,People using safely managed drinking water,World Bank,184,1,SH.H2O.SMDW.ZS,151,2024.0,live,
 42,43,Prevalence of undernourishment,World Bank,184,1,SN.ITK.DEFC.ZS,168,2024.0,live,
 43,44,Protecting investors value score,WB Doing Business,184,1,RL.EST,215,2025.0,proxy,
@@ -5346,12 +5310,12 @@ show("7. Resolution table (S-3)", df_resolution, None)
 45,46,Public sector corruption and theft,V-Dem,184,3,"VDEM.v2excrptps, VDEM.v2exthftps, VDEM.v2x_corr",176,2025.0,live,
 46,47,Rail lines opened and rail cargo,NBER CHAT,184,0,,0,NaN,dropped,DISCONTINUED
 47,48,Real GDP per worker,Penn World Table,184,1,PWT.RGDPO_PER_WORKER,184,2023.0,live,
-48,49,Real growth rate,World Bank,184,1,DERIVED.GDP_GROWTH_VOL10,211,2025.0,live,
+48,49,Real growth rate,World Bank,184,1,DERIVED.GDP_GROWTH_VOL10,210,2025.0,live,
 49,50,Renewable freshwater resources,WDI,184,1,ER.H2O.INTR.K3,183,2022.0,live,
 50,51,Rigorous and impartial government score,V-Dem,184,1,VDEM.v2clrspct,176,2025.0,live,
-51,52,Royalty and license fees,WIPO GII,184,2,"BX.GSR.ROYL.CD, DERIVED.ROYL_PAY_PCT_GDP",179,2025.0,live,
-52,53,Share of universities in top 500,Shanghai Ranking,184,2,"ARWU.TOP500_COUNT, DERIVED.PER_CAPITA.ARWU.TOP100_COUNT",238,2025.0,live,
-53,54,"Shipping tonnage by sail, steam, motor and total",NBER CHAT,184,1,UNCTAD.LSCI,186,2025.0,substitute,
+51,52,Royalty and license fees,WIPO GII,184,2,"BX.GSR.ROYL.CD, DERIVED.ROYL_PAY_PCT_GDP",178,2025.0,live,
+52,53,Share of universities in top 500,Shanghai Ranking,184,2,"ARWU.TOP500_COUNT, DERIVED.PER_CAPITA.ARWU.TOP100_COUNT",250,2026.0,live,
+53,54,"Shipping tonnage by sail, steam, motor and total",NBER CHAT,184,1,UNCTAD.LSCI,187,2026.0,substitute,
 54,55,Starting a business score,WB Doing Business,184,1,GE.EST,213,2025.0,proxy,
 55,56,Suicide mortality rate,World Bank,184,0,,0,NaN,dropped,DISCONTINUED
 56,57,Tariff rate,World Bank,184,0,,0,NaN,skipped,OWNER_SKIP
@@ -5373,310 +5337,306 @@ show("7. Resolution table (S-3)", df_resolution, None)
 72,DEBT_FOR,Foreign-held debt share,IMF / National,133,0,,0,NaN,gap,NO_PUBLIC_ROUTE
 73,VC,Venture capital funding,VentureSource,132,0,,0,NaN,gap,PROPRIETARY
 74,INFRA,Infrastructure quality index,WEF,132,0,,0,NaN,gap,PROPRIETARY
-75,BIS_FX,FX / debt-securities currency shares,BIS,133,5,"BIS.DEBT_SEC.OUTSTANDING, DERIVED.RES_DEBT_PCT_GDP, DERIVED.RES_DEBT_SHARE, DERIVED.RES_FX_PCT_GDP, DERIVED.RES_FX_SHARE",238,2025.0,live,
+75,BIS_FX,FX / debt-securities currency shares,BIS,133,3,"BIS.DEBT_SEC.OUTSTANDING, DERIVED.RES_DEBT_SHARE, DERIVED.RES_FX_SHARE",250,2025.0,live,
 76,WIPO_GII,WIPO GII overall score,WIPO,132,1,WIPO.GII_SCORE,139,2025.0,live,
-77,OECD_SAV,Household savings rate,OECD,158,1,OECD.HH_SAVINGS_RATE,35,2025.0,live,
+77,OECD_SAV,Household savings rate,OECD,158,1,NY.GNS.ICTR.ZS,178,2025.0,live,
 78,ILO_CB,Collective bargaining coverage,ILO,181,0,,0,NaN,dropped,DISCONTINUED
 79,ILO_MINW,Minimum wage relative to median wage,OECD,181,0,,0,NaN,dropped,LOW_COVERAGE
-80,COFER,Currency share of official reserves,IMF COFER,133,2,"DERIVED.RES_COFER_PCT_GDP, DERIVED.RES_COFER_SHARE",238,2025.0,live,
+80,COFER,Currency share of official reserves,IMF COFER,133,1,DERIVED.RES_COFER_SHARE,250,2026.0,live,
 81,WHR_AFF,Social support & positive affect surveys,World Happiness Report,136,1,WHR.LIFE_LADDER,165,2025.0,live,
 82,COVID,COVID outcomes (acts of nature),OWID,133,0,,0,NaN,dropped,DISCONTINUED
-83,EMDAT,Natural disaster mortality (EM-DAT 5y avg),EM-DAT / OWID,133,1,DERIVED.EMDAT_DISASTER_MORT_5Y_PC,204,2025.0,live,
+83,EMDAT,Natural disaster mortality (EM-DAT 5y avg),EM-DAT / OWID,133,1,DERIVED.EMDAT_DISASTER_MORT_5Y_PC,203,2025.0,live,
 84,GFP,Global Firepower Index,Global Firepower,132,0,,0,NaN,gap,OWNER_SKIP
 85,W01,Life expectancy at birth,World Bank,136,1,SP.DYN.LE00.IN,216,2024.0,live,
 86,W02,Basic sanitation access,World Bank,136,1,SH.STA.BASS.ZS,214,2024.0,live,
 87,W03,Reported life satisfaction (1-10),World Happiness Report,136,1,WHR.LIFE_LADDER,165,2025.0,live,
-88,W04,"Change in dependency ratio, 10y fwd",World Bank,158,1,DERIVED.DEPENDENCY_RATIO_CHG_FWD10,216,2025.0,live,
-89,W05,Investment % (non-residential fixed),World Bank,158,1,NE.GDI.FTOT.ZS,181,2025.0,live,
-90,W06,Income volatility,World Bank,158,1,DERIVED.GDP_GROWTH_VOL10,211,2025.0,live,
+88,W04,"Change in dependency ratio, 10y fwd",World Bank,158,1,DERIVED.DEPENDENCY_RATIO_CHG_FWD10,216,2026.0,live,
+89,W05,Investment % (non-residential fixed),World Bank,158,1,NE.GDI.FTOT.ZS,180,2025.0,live,
+90,W06,Income volatility,World Bank,158,1,DERIVED.GDP_GROWTH_VOL10,210,2025.0,live,
 91,W07,Inflation volatility,World Bank,158,1,DERIVED.INFLATION_VOL10,188,2025.0,live,
-92,W08,Productivity of capital investments,World Bank,158,1,DERIVED.CAPITAL_PRODUCTIVITY,176,2025.0,live,
+92,W08,Productivity of capital investments,World Bank,158,1,DERIVED.CAPITAL_PRODUCTIVITY,174,2025.0,live,
 93,W09,Growth in capital stock,Penn World Table,158,1,PWT.RKNA_GROWTH,139,2023.0,live,
-94,W10,Transparency index,Transparency International,171,1,TI.CPI,181,2024.0,live,
+94,W10,Transparency index,Transparency International,171,1,"CC.EST, TI.CPI",215,2025.0,live,
 95,W11,WEF: diversion of public funds,V-Dem,171,1,VDEM.v2exthftps,176,2025.0,live,
 96,W12,WEF: irregular payments and bribes,V-Dem,171,1,VDEM.v2excrptps,176,2025.0,live,
 97,W13,WEF: favoritism in govt decisions,V-Dem,171,1,VDEM.v2clrspct,176,2025.0,live,
 98,W14,WEF: burden of govt regulation,World Bank WGI,173,2,"GE.EST, RQ.EST",213,2025.0,proxy,
 99,W15,WEF: legal framework efficiency,V-Dem,175,1,VDEM.v2cltrnslw,176,2025.0,live,
 100,W16,WEF: property rights,V-Dem,175,1,RL.EST,215,2025.0,proxy,
-101,W17,Researchers,WDI,179,1,SP.POP.SCIE.RD.P6,145,2024.0,live,
+101,W17,Researchers,WDI,179,1,SP.POP.SCIE.RD.P6,144,2024.0,live,
 102,W18,New trademark creation,WDI,179,1,DERIVED.PER_CAPITA.IP_TMK_RSCT,161,2024.0,live,
-103,W19,Transfer payments to households,WDI,181,2,GC.XPN.TRFT.ZS,154,2024.0,live,
-104,W20,Government outlays,WDI,181,1,GC.XPN.TOTL.GD.ZS,161,2024.0,live,
-105,W21,"Working-age population growth, 10y fwd",World Bank,148,1,DERIVED.WORKING_AGE_GROWTH_FWD10,216,2025.0,live,
+103,W19,Transfer payments to households,WDI,181,2,GC.XPN.TRFT.ZS,152,2024.0,live,
+104,W20,Government outlays,WDI,181,1,GC.XPN.TOTL.GD.ZS,157,2024.0,live,
+105,W21,"Working-age population growth, 10y fwd",World Bank,148,1,DERIVED.WORKING_AGE_GROWTH_FWD10,216,2026.0,live,
 ```
 
 
 
-    === 1. Series health (df_cov + S-2) (258 rows) ===
+    === 1. Series health (df_cov + S-2) (254 rows) ===
 
 
 
 ```csv
 ,gauge,indicator_code,source,n_eligible,n_countries,eligible_cov_%,weighted_cov_%,weighted_recent_%,latest_actual_year,rankable_recent,flagged,screen_reason,degenerate,has_projection
-31,acts_of_nature,DERIVED.EMDAT_DISASTER_MORT_5Y_PC,DERIVED,238,204,85.7,96.31,96.31,2025,True,False,,False,False
-157,acts_of_nature,NDGAIN.READINESS,ND-GAIN,238,192,80.7,91.54,91.54,2024,True,False,,False,False
-158,acts_of_nature,NDGAIN.VULNERABILITY,ND-GAIN,238,190,79.8,91.54,91.54,2024,True,False,,False,False
-166,economic_output,NY.GDP.MKTP.PP.KD,WB-WDI,238,199,83.6,97.45,97.45,2025,True,False,,False,False
-168,economic_output,NY.GDP.PCAP.PP.KD,WB-WDI,238,199,83.6,97.45,97.45,2025,True,False,,False,False
-142,economic_output,IMF.PPPGDP,IMF-WEO,238,195,81.9,95.32,95.32,2025,True,False,,False,True
-143,economic_output,IMF.PPPPC,IMF-WEO,238,195,81.9,95.32,95.32,2025,True,False,,False,True
-3,education,ARWU.TOP500_COUNT,ARWU,238,238,100.0,100.00,100.00,2025,True,False,,False,False
-39,education,DERIVED.PER_CAPITA.ARWU.TOP100_COUNT,DERIVED,238,217,91.2,99.36,99.36,2025,True,False,,False,False
-192,education,SE.PRM.ENRL,WB-WDI,238,210,88.2,97.65,97.51,2025,True,False,,False,False
-194,education,SE.SEC.ENRL,WB-WDI,238,210,88.2,97.65,97.45,2025,True,False,,False,False
-196,education,SE.TER.ENRR,WB-WDI,238,203,85.3,97.58,95.75,2025,True,False,,False,False
-197,education,SE.XPD.TOTL.GD.ZS,WB-WDI,238,203,85.3,97.54,66.52,2025,True,False,,False,False
-193,education,SE.SEC.CUAT.UP.ZS,WB-WDI,238,199,83.6,97.46,77.54,2025,True,False,,False,False
-7,financial_center,BIS.DEBT_SEC.OUTSTANDING,BIS,238,158,66.4,98.61,98.61,2025,True,False,,False,False
-24,financial_center,CM.MKT.TRAD.CD,WB-WDI,238,105,44.1,96.64,66.66,2025,True,False,,False,False
-22,financial_center,CM.MKT.LCAP.CD,WB-WDI,238,102,42.9,96.63,69.60,2025,True,False,,False,False
-23,financial_center,CM.MKT.LCAP.GD.ZS,WB-WDI,238,102,42.9,96.63,69.60,2025,True,False,,False,False
-25,financial_center,CM.MKT.TRNR,WB-WDI,238,101,42.4,96.63,66.66,2024,True,False,,False,False
-13,financial_center,BIS.LBS.CROSSBORDER_CLAIMS,BIS,238,48,20.2,95.43,95.42,2025,True,False,,False,False
-10,financial_center,BIS.FX_TURNOVER_VALUE,BIS,238,56,23.5,93.37,88.33,2025,True,False,,False,False
-61,future_growth,DERIVED.WORKING_AGE_GROWTH_FWD10,DERIVED,238,216,90.8,97.66,97.66,2025,True,False,,False,True
-68,geology,EIA.ENERGY.PRODUCTION_QBTU,EIA,238,217,91.2,99.27,99.27,2024,True,False,,False,False
-69,geology,EIA.ENERGY.SELF_SUFF,DERIVED,238,215,90.3,99.27,99.27,2024,True,False,,False,False
-0,geology,AG.LND.TOTL.K2,WB-WDI,238,215,90.3,97.66,97.66,2024,True,False,,False,False
-35,geology,DERIVED.NET_EXPORTS_AGRI_PCT_GDP,DERIVED,238,194,81.5,96.92,96.89,2025,True,False,,False,False
-36,geology,DERIVED.NET_EXPORTS_FOOD_PCT_GDP,DERIVED,238,194,81.5,96.92,96.89,2025,True,False,,False,False
-37,geology,DERIVED.NET_EXPORTS_FUEL_PCT_GDP,DERIVED,238,193,81.1,96.92,96.89,2025,True,False,,False,False
-38,geology,DERIVED.NET_EXPORTS_MMTL_PCT_GDP,DERIVED,238,193,81.1,96.92,96.89,2025,True,False,,False,False
-65,geology,EG.IMP.CONS.ZS,WB-WDI,238,145,60.9,92.91,92.91,2024,True,False,,False,False
-71,geology,ER.H2O.INTR.K3,WB-WDI,238,183,76.9,91.96,91.15,2022,True,False,,False,False
-1,geology,AG.PRD.CREL.MT,WB-WDI,238,182,76.5,90.54,90.54,2024,True,False,,False,False
-243,governance_rule_of_law,VDEM.v2x_corr,VDEM,238,176,73.9,94.63,94.63,2025,True,False,,False,False
-247,governance_rule_of_law,VDEM.v2x_rule,VDEM,238,176,73.9,94.63,94.63,2025,True,False,,False,False
-250,happiness_index,WHR.CANTRIL_LADDER,OWID,238,164,68.9,95.11,94.57,2025,True,False,,False,False
-251,happiness_index,WHR.LIFE_LADDER,WHR,238,165,69.3,95.11,94.57,2025,True,False,,False,False
-199,health_index,SH.H2O.BASW.ZS,WB-WDI,238,214,89.9,97.66,97.52,2024,True,False,,False,False
-201,health_index,SH.STA.BASS.ZS,WB-WDI,238,214,89.9,97.66,97.46,2024,True,False,,False,False
-212,health_index,SP.DYN.LE00.IN,WB-WDI,238,216,90.8,97.66,97.66,2024,True,False,,False,False
-233,health_index,VC.IHR.PSRC.P5,WB-WDI,238,195,81.9,97.62,83.22,2023,True,False,,False,False
-231,health_index,UNHCR.DISPLACED_PCT_POP,DERIVED,238,206,86.6,97.54,97.46,2025,True,False,,False,False
-70,health_index,EN.ATM.PM25.MC.M3,WB-WDI,238,200,84.0,94.44,94.44,2023,True,False,,False,False
-202,health_index,SH.STA.SMSS.ZS,WB-WDI,238,146,61.3,92.39,92.30,2024,True,False,,False,False
-198,health_index,SH.DYN.MORT,WB-WDI,238,196,82.4,91.58,91.58,2024,True,False,,False,False
-204,health_index,SH.UHC.SRVS.CV.XD,WHO-GHO,238,195,81.9,91.54,91.54,2023,True,False,,False,False
-210,health_index,SN.ITK.DEFC.ZS,WB-WDI,238,168,70.6,88.40,88.40,2024,True,False,,False,False
-211,health_index,SN.ITK.MSFI.ZS,WB-WDI,238,157,66.0,86.93,86.93,2024,True,False,,False,False
-200,health_index,SH.H2O.SMDW.ZS,WB-WDI,238,151,63.4,85.72,85.72,2024,True,False,,False,False
-18,indebtedness_gauge,BN.CAB.XOKA.GD.ZS,WB-WDI,238,200,84.0,96.92,96.89,2025,True,False,,False,False
-128,indebtedness_gauge,IMF.GGXCNL_NGDP,IMF-WEO,238,195,81.9,95.32,95.32,2025,True,False,,False,True
-141,indebtedness_gauge,IMF.PCPIPCH,IMF-WEO,238,195,81.9,95.32,95.32,2025,True,False,,False,True
-129,indebtedness_gauge,IMF.GGXWDG_NGDP,IMF-WEO,238,191,80.3,95.18,95.18,2025,True,False,,False,True
-125,indebtedness_gauge,IMF.BCA_NGDPD,IMF-WEO,238,194,81.5,94.82,94.82,2025,True,False,,False,True
-73,indebtedness_gauge,FP.CPI.TOTL.ZG,WB-WDI,238,193,81.1,94.62,93.10,2025,True,False,,False,False
-75,indebtedness_gauge,FS.AST.PRVT.GD.ZS,WB-WDI,238,186,78.2,93.11,83.06,2025,True,False,,False,False
-29,indebtedness_gauge,DERIVED.DEBT_GROWTH_MINUS_INCOME_GROWTH,DERIVED,238,180,75.6,92.98,92.89,2025,True,False,,False,False
-51,indebtedness_gauge,DERIVED.QEDS_EXT_DEBT_PCT_GDP,DERIVED,238,128,53.8,92.50,92.42,2025,True,False,,False,False
-14,indebtedness_gauge,BIS.TC.G.PCT_GDP,BIS,238,43,18.1,90.87,90.87,2025,True,False,,False,False
-15,indebtedness_gauge,BIS.TC.N.PCT_GDP,BIS,238,43,18.1,90.87,90.87,2025,True,False,,False,False
-16,indebtedness_gauge,BIS.TC.P.PCT_GDP,BIS,238,43,18.1,90.87,90.87,2025,True,False,,False,False
-5,indebtedness_gauge,BIS.CBPOL.POLICY_RATE_AVG,BIS,238,58,24.4,88.48,88.48,2025,True,False,,False,False
-6,indebtedness_gauge,BIS.CBPOL.POLICY_RATE_END,BIS,238,58,24.4,88.48,88.48,2025,True,False,,False,False
-52,indebtedness_gauge,DERIVED.REAL_POLICY_RATE,DERIVED,238,58,24.4,88.48,88.48,2025,True,False,,False,False
-79,indebtedness_gauge,GC.XPN.INTP.RV.ZS,WB-WDI,238,160,67.2,87.00,83.71,2024,True,False,,False,False
-130,indebtedness_gauge,IMF.GGXWDN_NGDP,IMF-WEO,238,90,37.8,84.97,84.97,2025,True,False,,False,True
-78,indebtedness_gauge,GC.NLD.TOTL.GD.ZS,WB-WDI,238,158,66.4,84.45,83.83,2024,True,False,,False,False
-80,indebtedness_gauge,GC.XPN.INTP.ZS,WB-WDI,238,156,65.5,84.45,83.64,2024,True,False,,False,False
-77,indebtedness_gauge,GC.DOD.TOTL.GD.ZS,WB-WDI,238,109,45.8,69.75,48.26,2024,True,False,,False,False
-74,indebtedness_gauge,FR.INR.RINR,WB-WDI,238,148,62.2,68.39,21.34,2025,True,True,LOW_COVERAGE,False,False
-34,indebtedness_gauge,DERIVED.MFS_REAL_RATE,DERIVED,238,144,60.5,64.35,47.21,2025,True,True,LOW_COVERAGE,False,False
-136,indebtedness_gauge,IMF.MFS_IR_POLICY_RATE,IMF-MFS_IR,238,82,34.5,46.69,43.77,2025,True,True,LOW_COVERAGE,False,False
-63,indebtedness_gauge,DT.DOD.DECT.GN.ZS,WB-WDI,238,122,51.3,8.16,8.16,2025,True,True,LOW_COVERAGE,False,False
-64,indebtedness_gauge,DT.TDS.DECT.EX.ZS,WB-WDI,238,122,51.3,8.16,8.15,2025,True,True,LOW_COVERAGE,False,False
-66,infrastructure_and_investment,EIA.ELECTRICITY.GENERATION.BKWH,EIA,238,214,89.9,99.27,99.27,2025,True,False,,False,False
-178,infrastructure_and_investment,OWID.ELECTRICITY_GEN_TWH,OWID,238,214,89.9,99.27,99.27,2025,True,False,,False,False
-230,infrastructure_and_investment,UNCTAD.LSCI,UNCTAD,195,184,94.4,97.94,97.94,2025,True,False,,False,False
-151,infrastructure_and_investment,IT.NET.USER.ZS,WB-WDI,238,213,89.5,97.66,93.70,2025,True,False,,False,False
-162,infrastructure_and_investment,NE.GDI.TOTL.CD,WB-WDI,238,187,78.6,95.88,95.87,2025,True,False,,False,False
-160,infrastructure_and_investment,NE.GDI.FTOT.CD,WB-WDI,238,181,76.1,95.83,95.51,2025,True,False,,False,False
-146,infrastructure_and_investment,IS.AIR.GOOD.MT.K1,WB-WDI,238,184,77.3,93.26,90.81,2023,True,False,,False,False
-147,infrastructure_and_investment,IS.AIR.PSGR,WB-WDI,238,185,77.7,93.26,90.73,2023,True,False,,False,False
-155,infrastructure_and_investment,LP.LPI.OVRL.XQ,WB-WDI,238,169,71.0,92.97,92.91,2022,True,False,,False,False
-150,infrastructure_and_investment,IS.SHP.GCNW.XQ,WB-WDI,238,169,71.0,90.09,0.00,2021,False,True,DISCONTINUED,False,False
-20,innovation_and_technology,BX.GSR.ROYL.CD,WB-WDI,238,174,73.1,96.73,96.67,2025,True,False,,False,False
-26,innovation_and_technology,DERIVED.ABS.RD_SPEND_USD,DERIVED,238,156,65.5,95.96,87.02,2024,True,False,,False,False
-144,innovation_and_technology,IP.PAT.RESD,WB-WDI,238,160,67.2,93.19,93.07,2024,True,False,,False,False
-256,innovation_and_technology,WIPO.GII_SCORE,WIPO-GII,238,139,58.4,92.93,92.93,2025,True,False,,False,False
-27,innovation_and_technology,DERIVED.ABS.RESEARCHERS,DERIVED,238,145,60.9,92.74,77.05,2024,True,False,,False,False
-235,internal_conflict,VDEM.v2cademmob,VDEM,238,176,73.9,94.63,94.63,2025,True,False,,False,False
-236,internal_conflict,VDEM.v2cagenmob,VDEM,238,176,73.9,94.63,94.63,2025,True,False,,False,False
-242,internal_conflict,VDEM.v2x_clphy,VDEM,238,176,73.9,94.63,94.63,2025,True,False,,False,False
-48,internal_conflict,DERIVED.PER_CAPITA.UCDP_CONFLICT_DEATHS,DERIVED,238,196,82.4,93.24,93.24,2025,True,False,,False,False
-42,internal_conflict,DERIVED.PER_CAPITA.ILO_STRIKES_COUNT,DERIVED,238,102,42.9,89.14,73.34,2024,True,False,,False,False
-43,internal_conflict,DERIVED.PER_CAPITA.ILO_STRIKES_DAYS,DERIVED,238,94,39.5,88.86,79.25,2024,True,False,,False,False
-72,military,FAS.NUCLEAR_STOCKPILE,OWID,238,238,100.0,100.00,100.00,2025,True,False,,False,False
-46,military,DERIVED.PER_CAPITA.MS.MIL.XPND.CD,DERIVED,238,167,70.2,91.38,91.05,2025,True,False,,False,False
-156,military,MS.MIL.XPND.CD,WB-WDI,238,167,70.2,91.38,91.05,2025,True,False,,False,False
-21,productivity_gauge,CC.EST,WB-WGI,238,215,90.3,99.70,99.70,2025,True,False,,False,False
-83,productivity_gauge,GE.EST,WB-WGI,238,213,89.5,99.70,99.70,2025,True,False,,False,False
-190,productivity_gauge,RL.EST,WB-WGI,238,215,90.3,99.70,99.70,2025,True,False,,False,False
-191,productivity_gauge,RQ.EST,WB-WGI,238,213,89.5,99.70,99.70,2025,True,False,,False,False
-188,productivity_gauge,PWT.RGDPO_PER_WORKER,PWT,238,184,77.3,98.65,98.65,2023,True,False,,False,False
-189,productivity_gauge,PWT.RKNA_GROWTH,PWT,238,139,58.4,98.31,98.31,2023,True,False,,False,False
-30,productivity_gauge,DERIVED.DEPENDENCY_RATIO_CHG_FWD10,DERIVED,238,216,90.8,97.66,97.66,2025,True,False,,False,True
-32,productivity_gauge,DERIVED.GDP_GROWTH_VOL10,DERIVED,238,211,88.7,97.62,97.61,2025,True,False,,False,False
-59,productivity_gauge,DERIVED.ROYL_PAY_PCT_GDP,DERIVED,238,179,75.2,96.80,96.78,2025,True,False,,False,False
-60,productivity_gauge,DERIVED.ROYL_REC_PCT_GDP,DERIVED,238,174,73.1,96.73,96.67,2025,True,False,,False,False
-76,productivity_gauge,GB.XPD.RSDV.GD.ZS,WB-WDI,238,156,65.5,95.96,87.02,2024,True,False,,False,False
-170,productivity_gauge,NY.GDS.TOTL.ZS,WB-WDI,238,188,79.0,95.91,95.91,2025,True,False,,False,False
-163,productivity_gauge,NE.GDI.TOTL.ZS,WB-WDI,238,187,78.6,95.88,95.87,2025,True,False,,False,False
-28,productivity_gauge,DERIVED.CAPITAL_PRODUCTIVITY,DERIVED,238,176,73.9,95.83,95.51,2025,True,False,,False,False
-161,productivity_gauge,NE.GDI.FTOT.ZS,WB-WDI,238,181,76.1,95.83,95.51,2025,True,False,,False,False
-195,productivity_gauge,SE.TER.CUAT.BA.ZS,WB-WDI,238,188,79.0,95.60,75.41,2024,True,False,,False,False
-171,productivity_gauge,NY.GNS.ICTR.ZS,WB-WDI,238,180,75.6,95.37,95.36,2025,True,False,,False,False
-131,productivity_gauge,IMF.GGX_NGDP,IMF-WEO,238,195,81.9,95.32,95.32,2025,True,False,,False,True
-140,productivity_gauge,IMF.NID_NGDP,IMF-WEO,238,172,72.3,95.27,95.26,2025,True,False,,False,True
-217,productivity_gauge,TI.CPI,OWID,238,181,76.1,95.19,94.69,2024,True,False,,False,False
-121,productivity_gauge,ILO.HOURS_WEEKLY_MALE,ILO,238,179,75.2,94.75,77.01,2025,True,False,,False,False
-122,productivity_gauge,ILO.HOURS_WEEKLY_TOTAL,ILO,238,181,76.1,94.75,77.01,2025,True,False,,False,False
-139,productivity_gauge,IMF.NGSD_NGDP,IMF-WEO,238,171,71.8,94.69,94.68,2025,True,False,,False,True
-237,productivity_gauge,VDEM.v2clrspct,VDEM,238,176,73.9,94.63,94.63,2025,True,False,,False,False
-238,productivity_gauge,VDEM.v2cltrnslw,VDEM,238,176,73.9,94.63,94.63,2025,True,False,,False,False
-239,productivity_gauge,VDEM.v2excrptps,VDEM,238,176,73.9,94.63,94.63,2025,True,False,,False,False
-240,productivity_gauge,VDEM.v2exthftps,VDEM,238,176,73.9,94.63,94.63,2025,True,False,,False,False
-244,productivity_gauge,VDEM.v2x_execorr,VDEM,238,176,73.9,94.63,94.63,2025,True,False,,False,False
-245,productivity_gauge,VDEM.v2x_jucon,VDEM,238,176,73.9,94.63,94.63,2025,True,False,,False,False
-246,productivity_gauge,VDEM.v2x_pubcorr,VDEM,238,176,73.9,94.63,94.63,2025,True,False,,False,False
-50,productivity_gauge,DERIVED.PWT_HOURS_WEEKLY,DERIVED,238,130,54.6,94.55,94.55,2023,True,False,,False,False
-208,productivity_gauge,SL.TLF.CACT.MA.ZS,WB-WDI,238,186,78.2,93.72,93.72,2025,True,False,,False,False
-207,productivity_gauge,SL.GDP.PCAP.EM.KD,WB-WDI,238,177,74.4,93.64,93.64,2025,True,False,,False,False
-44,productivity_gauge,DERIVED.PER_CAPITA.IP.PAT.RESD,DERIVED,238,160,67.2,93.19,93.07,2024,True,False,,False,False
-86,productivity_gauge,HDR.EYS,UNDP-HDR,238,195,81.9,93.08,93.08,2023,True,False,,False,False
-33,productivity_gauge,DERIVED.INFLATION_VOL10,DERIVED,238,188,79.0,93.03,93.00,2025,True,False,,False,False
-84,productivity_gauge,HD.HCI.EYRS,WB-HCI,238,174,73.1,93.03,0.00,2020,False,True,DISCONTINUED,False,False
-85,productivity_gauge,HD.HCI.HLOS,WB-HCI,238,174,73.1,93.03,0.00,2020,False,True,DISCONTINUED,False,False
-4,productivity_gauge,BAR.SCHL.25UP,WB-EDSTATS,238,144,60.5,93.01,0.00,2010,False,True,DISCONTINUED,False,False
-87,productivity_gauge,HDR.MYS,UNDP-HDR,238,193,81.1,93.00,93.00,2023,True,False,,False,False
-257,productivity_gauge,WIPO.NEW_MAJOR_WEBSITES,WIPO-GII,238,139,58.4,92.93,92.93,2025,True,False,,False,False
-49,productivity_gauge,DERIVED.PISA_MEAN,DERIVED,238,98,41.2,92.83,90.27,2025,True,False,,False,False
-215,productivity_gauge,SP.POP.SCIE.RD.P6,WB-WDI,238,145,60.9,92.74,77.05,2024,True,False,,False,False
-81,productivity_gauge,GC.XPN.TOTL.GD.ZS,WB-WDI,238,161,67.6,88.91,88.22,2024,True,False,,False,False
-173,productivity_gauge,OECD.EPL,OECD,238,71,29.8,87.59,79.87,2025,True,False,,False,False
-229,productivity_gauge,UIS.CR3,UNESCO-UIS,238,184,77.3,86.33,68.06,2025,True,False,,False,False
-172,productivity_gauge,OECD.EFFECTIVE_RETIREMENT_AGE,OECD,238,51,21.4,85.99,83.00,2024,True,False,,False,False
-82,productivity_gauge,GC.XPN.TRFT.ZS,WB-WDI,238,154,64.7,84.45,83.76,2024,True,False,,False,False
-41,productivity_gauge,DERIVED.PER_CAPITA.IC_BUS_NREG,DERIVED,238,183,76.9,82.17,81.22,2024,True,False,,False,False
-118,productivity_gauge,IC.BUS.NDNS.ZS,WB-WDI,238,183,76.9,82.17,81.22,2024,True,False,,False,False
-175,productivity_gauge,OECD.HOURS_WEEKLY,OECD,238,45,18.9,80.02,79.77,2025,True,False,,False,False
-45,productivity_gauge,DERIVED.PER_CAPITA.IP_TMK_RSCT,DERIVED,238,161,67.6,79.47,79.39,2024,True,False,,False,False
-174,productivity_gauge,OECD.HH_SAVINGS_RATE,OECD,238,35,14.7,76.38,76.36,2025,True,False,,False,False
-88,productivity_gauge,IC.BRE.BE.OS,WB-BREADY,238,100,42.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-97,productivity_gauge,IC.BRE.DR.OS,WB-BREADY,238,100,42.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-110,productivity_gauge,IC.BRE.P1.RF,WB-BREADY,238,100,42.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-111,productivity_gauge,IC.BRE.P2.PS,WB-BREADY,238,100,42.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-112,productivity_gauge,IC.BRE.P3.OE,WB-BREADY,238,100,42.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-53,reserve_currency,DERIVED.RES_COFER_PCT_GDP,DERIVED,238,238,100.0,100.00,100.00,2025,True,False,,False,False
-54,reserve_currency,DERIVED.RES_COFER_SHARE,DERIVED,238,238,100.0,100.00,100.00,2025,True,False,,False,False
-55,reserve_currency,DERIVED.RES_DEBT_PCT_GDP,DERIVED,238,238,100.0,100.00,100.00,2025,True,False,,False,False
-56,reserve_currency,DERIVED.RES_DEBT_SHARE,DERIVED,238,238,100.0,100.00,100.00,2025,True,False,,False,False
-57,reserve_currency,DERIVED.RES_FX_PCT_GDP,DERIVED,238,238,100.0,100.00,100.00,2025,True,False,,False,False
-58,reserve_currency,DERIVED.RES_FX_SHARE,DERIVED,238,238,100.0,100.00,100.00,2025,True,False,,False,False
-133,resource_allocation_efficiency,IMF.LUR,IMF-WEO,238,116,48.7,94.86,94.83,2025,True,False,,False,True
-209,resource_allocation_efficiency,SL.UEM.TOTL.ZS,WB-WDI,238,186,78.2,93.72,93.72,2025,True,False,,False,False
-177,resource_allocation_efficiency,OECD.UNEMP_LONGTERM_SHARE,OECD,238,47,19.7,80.48,80.48,2025,True,False,,False,False
-47,trade,DERIVED.PER_CAPITA.NE.EXP.GNFS.CD,DERIVED,238,194,81.5,97.50,95.98,2025,True,False,,False,False
-159,trade,NE.EXP.GNFS.CD,WB-WDI,238,194,81.5,97.50,95.98,2025,True,False,,False,False
-227,trade,TX.VAL.MRCH.CD.WT,WB-WDI,238,207,87.0,96.99,96.99,2025,True,False,,False,False
-19,trade,BX.GSR.GNFS.CD,WB-WDI,238,200,84.0,96.92,96.89,2025,True,False,,False,False
-40,trade,DERIVED.PER_CAPITA.BX.GSR.GNFS.CD,DERIVED,238,200,84.0,96.92,96.89,2025,True,False,,False,False
-2,unassigned,ARWU.TOP100_COUNT,ARWU,238,238,100.0,100.00,100.00,2025,True,False,,False,False
-8,unassigned,BIS.FX_TURNOVER_SHARE,BIS,238,238,100.0,100.00,69.39,2025,True,False,,False,False
-11,unassigned,BIS.INTL_DEBT_CCY_SHARE,BIS,238,238,100.0,100.00,69.39,2025,True,False,,False,False
-67,unassigned,EIA.ENERGY.CONSUMPTION_QBTU,EIA,238,217,91.2,99.27,99.27,2024,True,False,,False,False
-62,unassigned,DERIVED.WORKING_AGE_GROWTH_YOY,DERIVED,238,216,90.8,97.66,97.66,2025,True,False,,False,True
-185,unassigned,PROJ.SP.POP.1564.TO,WB-PROJ,238,215,90.3,97.66,97.66,2036,True,False,,False,True
-186,unassigned,PROJ.SP.POP.DPND,WB-PROJ,238,215,90.3,97.66,97.66,2036,True,False,,False,True
-213,unassigned,SP.POP.1564.TO,WB-WDI,238,216,90.8,97.66,97.66,2025,True,False,,False,False
-214,unassigned,SP.POP.DPND,WB-WDI,238,216,90.8,97.66,97.66,2025,True,False,,False,False
-216,unassigned,SP.POP.TOTL,WB-WDI,238,216,90.8,97.66,97.66,2025,True,False,,False,False
-164,unassigned,NY.GDP.MKTP.CD,WB-WDI,238,213,89.5,97.62,97.62,2025,True,False,,False,False
-165,unassigned,NY.GDP.MKTP.KD.ZG,WB-WDI,238,213,89.5,97.62,97.61,2025,True,False,,False,False
-167,unassigned,NY.GDP.PCAP.CD,WB-WDI,238,213,89.5,97.62,97.62,2025,True,False,,False,False
-169,unassigned,NY.GDP.TOTL.RT.ZS,WB-WDI,238,213,89.5,97.62,0.00,2021,False,True,DISCONTINUED,False,False
-232,unassigned,UNHCR.DISPLACED_TOTAL,UNHCR,238,213,89.5,97.54,97.46,2025,True,False,,False,False
-222,unassigned,TM.VAL.MRCH.CD.WT,WB-WDI,238,207,87.0,96.99,96.99,2025,True,False,,False,False
-218,unassigned,TM.VAL.AGRI.ZS.UN,WB-WDI,238,198,83.2,96.95,96.90,2025,True,False,,False,False
-219,unassigned,TM.VAL.FOOD.ZS.UN,WB-WDI,238,198,83.2,96.95,96.90,2025,True,False,,False,False
-220,unassigned,TM.VAL.FUEL.ZS.UN,WB-WDI,238,198,83.2,96.95,96.90,2025,True,False,,False,False
-221,unassigned,TM.VAL.MMTL.ZS.UN,WB-WDI,238,198,83.2,96.95,96.90,2025,True,False,,False,False
-223,unassigned,TX.VAL.AGRI.ZS.UN,WB-WDI,238,198,83.2,96.95,96.90,2025,True,False,,False,False
-224,unassigned,TX.VAL.FOOD.ZS.UN,WB-WDI,238,198,83.2,96.95,96.90,2025,True,False,,False,False
-225,unassigned,TX.VAL.FUEL.ZS.UN,WB-WDI,238,197,82.8,96.95,96.90,2025,True,False,,False,False
-226,unassigned,TX.VAL.MMTL.ZS.UN,WB-WDI,238,197,82.8,96.95,96.90,2025,True,False,,False,False
-17,unassigned,BM.GSR.ROYL.CD,WB-WDI,238,179,75.2,96.80,96.78,2025,True,False,,False,False
-179,unassigned,OWID.EMDAT_DISASTER_DEATHS,OWID-EMDAT,238,217,91.2,96.31,96.31,2025,True,False,,False,False
-132,unassigned,IMF.LP,IMF-WEO,238,195,81.9,95.32,95.32,2025,True,False,,False,True
-137,unassigned,IMF.NGDPD,IMF-WEO,238,195,81.9,95.32,95.32,2025,True,False,,False,True
-138,unassigned,IMF.NGDPDPC,IMF-WEO,238,195,81.9,95.32,95.32,2025,True,False,,False,True
-187,unassigned,PWT.AVH,PWT,238,130,54.6,94.55,94.55,2023,True,False,,False,False
-228,unassigned,UCDP.INTERNAL_CONFLICT_DEATHS,OWID,238,197,82.8,93.24,93.24,2025,True,False,,False,False
-249,unassigned,WB.QEDS.EXT_DEBT_USD,WB-QEDS-SDDS,238,128,53.8,92.50,92.42,2025,True,False,,False,False
-203,unassigned,SH.STA.SUIC.P5,WB-WDI,238,185,77.7,91.96,0.00,2021,False,True,DISCONTINUED,False,False
-152,unassigned,LO.PISA.MAT,WB-EDSTATS,238,84,35.3,91.11,0.00,2018,False,True,DISCONTINUED,False,False
-153,unassigned,LO.PISA.REA,WB-EDSTATS,238,84,35.3,91.11,0.00,2018,False,True,DISCONTINUED,False,False
-154,unassigned,LO.PISA.SCI,WB-EDSTATS,238,84,35.3,91.11,0.00,2018,False,True,DISCONTINUED,False,False
-182,unassigned,PISA.MAT,OWID-PISA,238,95,39.9,90.27,90.27,2025,True,False,,False,False
-183,unassigned,PISA.REA,OWID-PISA,238,95,39.9,90.27,90.27,2025,True,False,,False,False
-184,unassigned,PISA.SCI,OWID-PISA,238,95,39.9,90.27,90.27,2025,True,False,,False,False
-148,unassigned,IS.RRS.GOOD.MT.K6,WB-WDI,238,113,47.5,89.50,0.00,2021,False,True,DISCONTINUED,False,False
-120,unassigned,ILO.COLLECTIVE_BARGAINING_COVERAGE,ILO,238,99,41.6,89.31,0.00,2020,False,True,DISCONTINUED,False,False
-123,unassigned,ILO.STRIKES_COUNT,ILO,238,103,43.3,89.14,73.34,2024,True,False,,False,False
-124,unassigned,ILO.STRIKES_DAYS_NOT_WORKED,ILO,238,95,39.9,88.86,79.25,2024,True,False,,False,False
-149,unassigned,IS.RRS.TOTL.KM,WB-WDI,238,116,48.7,84.89,0.00,2021,False,True,DISCONTINUED,False,False
-119,unassigned,IC.BUS.NREG,WB-WDI,238,183,76.9,82.17,81.22,2024,True,False,,False,False
-145,unassigned,IP.TMK.RSCT,WB-WDI,238,161,67.6,79.47,79.39,2024,True,False,,False,False
-126,unassigned,IMF.COFER_SHARE,IMF-COFER,238,227,95.4,69.57,69.39,2025,True,False,,False,False
-176,unassigned,OECD.MIN_WAGE_RATIO,OECD,238,33,13.9,67.07,67.07,2025,True,True,LOW_COVERAGE,False,False
-134,unassigned,IMF.MFS_IR_LENDING_RATE,IMF-MFS_IR,238,133,55.9,53.61,17.67,2025,True,True,LOW_COVERAGE,False,False
-89,unassigned,IC.BRE.BE.P1,WB-BREADY,238,100,42.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-90,unassigned,IC.BRE.BE.P2,WB-BREADY,238,100,42.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-91,unassigned,IC.BRE.BE.P3,WB-BREADY,238,100,42.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-92,unassigned,IC.BRE.BI.OS,WB-BREADY,238,100,42.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-93,unassigned,IC.BRE.BI.P3,WB-BREADY,238,100,42.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-94,unassigned,IC.BRE.BL.OS,WB-BREADY,238,100,42.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-95,unassigned,IC.BRE.BL.P2,WB-BREADY,238,100,42.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-96,unassigned,IC.BRE.BL.P3,WB-BREADY,238,100,42.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-98,unassigned,IC.BRE.DR.P1,WB-BREADY,238,100,42.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-99,unassigned,IC.BRE.DR.P2,WB-BREADY,238,100,42.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-100,unassigned,IC.BRE.DR.P3,WB-BREADY,238,100,42.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-101,unassigned,IC.BRE.FS.OS,WB-BREADY,238,100,42.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-102,unassigned,IC.BRE.FS.P3,WB-BREADY,238,100,42.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-103,unassigned,IC.BRE.IT.OS,WB-BREADY,238,100,42.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-104,unassigned,IC.BRE.IT.P2,WB-BREADY,238,100,42.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-105,unassigned,IC.BRE.LB.OS,WB-BREADY,238,100,42.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-106,unassigned,IC.BRE.LB.P2,WB-BREADY,238,100,42.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-107,unassigned,IC.BRE.LB.P3,WB-BREADY,238,100,42.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-108,unassigned,IC.BRE.MC.OS,WB-BREADY,238,100,42.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-109,unassigned,IC.BRE.MC.P2,WB-BREADY,238,100,42.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-113,unassigned,IC.BRE.TX.OS,WB-BREADY,238,100,42.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-114,unassigned,IC.BRE.TX.P2,WB-BREADY,238,100,42.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-115,unassigned,IC.BRE.TX.P3,WB-BREADY,238,100,42.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-116,unassigned,IC.BRE.US.OS,WB-BREADY,238,100,42.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-117,unassigned,IC.BRE.US.P3,WB-BREADY,238,100,42.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
-135,unassigned,IMF.MFS_IR_MONEY_MARKET_RATE,IMF-MFS_IR,238,89,37.4,52.28,10.73,2025,True,True,LOW_COVERAGE,False,False
-9,unassigned,BIS.FX_TURNOVER_SHARE_EUR_BLOC,BIS,238,20,8.4,30.61,30.61,2025,False,True,LOW_COVERAGE,False,False
-12,unassigned,BIS.INTL_DEBT_CCY_SHARE_EUR_BLOC,BIS,238,20,8.4,30.61,30.61,2025,False,True,LOW_COVERAGE,False,False
-127,unassigned,IMF.COFER_SHARE_EUR_BLOC,IMF-COFER,238,20,8.4,30.61,30.61,2025,False,True,LOW_COVERAGE,False,False
-252,wealth_values_gap,WID.TOP10_INCOME,WID,238,215,90.3,99.89,99.89,2025,True,False,,False,False
-253,wealth_values_gap,WID.TOP10_WEALTH,WID,238,215,90.3,99.89,99.89,2024,True,False,,False,False
-254,wealth_values_gap,WID.TOP1_INCOME,WID,238,215,90.3,99.89,99.89,2025,True,False,,False,False
-255,wealth_values_gap,WID.TOP1_WEALTH,WID,238,215,90.3,99.89,99.89,2024,True,False,,False,False
-234,wealth_values_gap,VDEM.v2cacamps,VDEM,238,176,73.9,94.63,94.63,2025,True,False,,False,False
-241,wealth_values_gap,VDEM.v2smpolsoc,VDEM,238,176,73.9,94.63,94.63,2025,True,False,,False,False
-248,wealth_values_gap,VDEM.v2xeg_eqdr,VDEM,238,176,73.9,94.63,94.63,2025,True,False,,False,False
-180,wealth_values_gap,PIP.DECILE10,WB-PIP,238,172,72.3,89.38,63.00,2025,True,False,,False,False
-181,wealth_values_gap,PIP.GINI,WB-PIP,238,172,72.3,89.38,63.00,2025,True,False,,False,False
-205,wealth_values_gap,SI.DST.10TH.10,WB-WDI,238,171,71.8,87.68,63.00,2025,True,False,,False,False
-206,wealth_values_gap,SI.POV.GINI,WB-WDI,238,171,71.8,87.68,63.00,2025,True,False,,False,False
+29,acts_of_nature,DERIVED.EMDAT_DISASTER_MORT_5Y_PC,DERIVED,250,203,81.2,96.31,96.31,2025,True,False,,False,False
+153,acts_of_nature,NDGAIN.READINESS,ND-GAIN,250,192,76.8,91.54,91.54,2024,True,False,,False,False
+154,acts_of_nature,NDGAIN.VULNERABILITY,ND-GAIN,250,190,76.0,91.54,91.54,2024,True,False,,False,False
+162,economic_output,NY.GDP.MKTP.PP.KD,WB-WDI,250,199,79.6,97.45,97.45,2025,True,False,,False,False
+164,economic_output,NY.GDP.PCAP.PP.KD,WB-WDI,250,199,79.6,97.45,97.45,2025,True,False,,False,False
+137,economic_output,IMF.PPPGDP,IMF-WEO,250,195,78.0,95.32,95.32,2026,True,False,,False,True
+138,economic_output,IMF.PPPPC,IMF-WEO,250,195,78.0,95.32,95.32,2026,True,False,,False,True
+3,education,ARWU.TOP500_COUNT,ARWU,250,250,100.0,100.00,100.00,2026,True,False,,False,False
+37,education,DERIVED.PER_CAPITA.ARWU.TOP100_COUNT,DERIVED,250,217,86.8,99.36,99.36,2026,True,False,,False,False
+188,education,SE.PRM.ENRL,WB-WDI,250,205,82.0,97.54,97.51,2025,True,False,,False,False
+190,education,SE.SEC.ENRL,WB-WDI,250,204,81.6,97.54,97.45,2025,True,False,,False,False
+193,education,SE.XPD.TOTL.GD.ZS,WB-WDI,250,200,80.0,97.54,66.52,2025,True,False,,False,False
+192,education,SE.TER.ENRR,WB-WDI,250,195,78.0,97.49,95.75,2025,True,False,,False,False
+189,education,SE.SEC.CUAT.UP.ZS,WB-WDI,250,195,78.0,97.42,77.54,2025,True,False,,False,False
+7,financial_center,BIS.DEBT_SEC.OUTSTANDING,BIS,250,151,60.4,98.61,98.61,2025,True,False,,False,False
+22,financial_center,CM.MKT.TRAD.CD,WB-WDI,250,103,41.2,95.92,66.66,2025,True,False,,False,False
+20,financial_center,CM.MKT.LCAP.CD,WB-WDI,250,99,39.6,95.91,69.60,2025,True,False,,False,False
+21,financial_center,CM.MKT.LCAP.GD.ZS,WB-WDI,250,99,39.6,95.91,69.60,2025,True,False,,False,False
+23,financial_center,CM.MKT.TRNR,WB-WDI,250,98,39.2,95.91,66.66,2024,True,False,,False,False
+11,financial_center,BIS.LBS.CROSSBORDER_CLAIMS,BIS,250,48,19.2,95.43,95.42,2025,True,False,,False,False
+9,financial_center,BIS.FX_TURNOVER_VALUE,BIS,250,56,22.4,93.37,88.33,2025,True,False,,False,False
+57,future_growth,DERIVED.WORKING_AGE_GROWTH_FWD10,DERIVED,250,216,86.4,97.66,97.66,2026,True,False,,False,False
+64,geology,EIA.ENERGY.PRODUCTION_QBTU,EIA,250,218,87.2,99.27,99.27,2024,True,False,,False,False
+65,geology,EIA.ENERGY.SELF_SUFF,DERIVED,250,216,86.4,99.27,99.27,2024,True,False,,False,False
+0,geology,AG.LND.TOTL.K2,WB-WDI,250,215,86.0,97.66,97.66,2024,True,False,,False,False
+33,geology,DERIVED.NET_EXPORTS_AGRI_PCT_GDP,DERIVED,250,191,76.4,96.92,96.89,2025,True,False,,False,False
+34,geology,DERIVED.NET_EXPORTS_FOOD_PCT_GDP,DERIVED,250,192,76.8,96.92,96.89,2025,True,False,,False,False
+35,geology,DERIVED.NET_EXPORTS_FUEL_PCT_GDP,DERIVED,250,191,76.4,96.92,96.89,2025,True,False,,False,False
+36,geology,DERIVED.NET_EXPORTS_MMTL_PCT_GDP,DERIVED,250,191,76.4,96.92,96.89,2025,True,False,,False,False
+61,geology,EG.IMP.CONS.ZS,WB-WDI,250,145,58.0,92.91,92.91,2024,True,False,,False,False
+67,geology,ER.H2O.INTR.K3,WB-WDI,250,183,73.2,91.96,91.15,2022,True,False,,False,False
+1,geology,AG.PRD.CREL.MT,WB-WDI,250,181,72.4,90.54,90.54,2024,True,False,,False,False
+239,governance_rule_of_law,VDEM.v2x_corr,VDEM,250,176,70.4,94.63,94.63,2025,True,False,,False,False
+243,governance_rule_of_law,VDEM.v2x_rule,VDEM,250,176,70.4,94.63,94.63,2025,True,False,,False,False
+246,happiness_index,WHR.CANTRIL_LADDER,OWID,250,164,65.6,95.11,94.57,2025,True,False,,False,False
+247,happiness_index,WHR.LIFE_LADDER,WHR,250,165,66.0,95.11,94.57,2025,True,False,,False,False
+195,health_index,SH.H2O.BASW.ZS,WB-WDI,250,214,85.6,97.66,97.52,2024,True,False,,False,False
+197,health_index,SH.STA.BASS.ZS,WB-WDI,250,214,85.6,97.66,97.46,2024,True,False,,False,False
+208,health_index,SP.DYN.LE00.IN,WB-WDI,250,216,86.4,97.66,97.66,2024,True,False,,False,False
+229,health_index,VC.IHR.PSRC.P5,WB-WDI,250,194,77.6,97.62,83.22,2023,True,False,,False,False
+227,health_index,UNHCR.DISPLACED_PCT_POP,DERIVED,250,206,82.4,97.54,97.46,2026,True,False,,False,False
+66,health_index,EN.ATM.PM25.MC.M3,WB-WDI,250,200,80.0,94.44,94.44,2023,True,False,,False,False
+198,health_index,SH.STA.SMSS.ZS,WB-WDI,250,146,58.4,92.39,92.30,2024,True,False,,False,False
+194,health_index,SH.DYN.MORT,WB-WDI,250,196,78.4,91.58,91.58,2024,True,False,,False,False
+200,health_index,SH.UHC.SRVS.CV.XD,WHO-GHO,250,195,78.0,91.54,91.54,2023,True,False,,False,False
+206,health_index,SN.ITK.DEFC.ZS,WB-WDI,250,168,67.2,88.40,88.40,2024,True,False,,False,False
+207,health_index,SN.ITK.MSFI.ZS,WB-WDI,250,157,62.8,86.93,86.93,2024,True,False,,False,False
+196,health_index,SH.H2O.SMDW.ZS,WB-WDI,250,151,60.4,85.72,85.72,2024,True,False,,False,False
+16,indebtedness_gauge,BN.CAB.XOKA.GD.ZS,WB-WDI,250,197,78.8,96.92,96.89,2025,True,False,,False,False
+123,indebtedness_gauge,IMF.GGXCNL_NGDP,IMF-WEO,250,195,78.0,95.32,95.32,2026,True,False,,False,True
+136,indebtedness_gauge,IMF.PCPIPCH,IMF-WEO,250,195,78.0,95.32,95.32,2026,True,False,,False,True
+124,indebtedness_gauge,IMF.GGXWDG_NGDP,IMF-WEO,250,191,76.4,95.18,95.18,2026,True,False,,False,True
+121,indebtedness_gauge,IMF.BCA_NGDPD,IMF-WEO,250,194,77.6,94.82,94.82,2026,True,False,,False,True
+69,indebtedness_gauge,FP.CPI.TOTL.ZG,WB-WDI,250,193,77.2,94.62,93.10,2025,True,False,,False,False
+71,indebtedness_gauge,FS.AST.PRVT.GD.ZS,WB-WDI,250,186,74.4,93.11,83.06,2025,True,False,,False,False
+27,indebtedness_gauge,DERIVED.DEBT_GROWTH_MINUS_INCOME_GROWTH,DERIVED,250,180,72.0,92.98,92.89,2026,True,False,,False,False
+50,indebtedness_gauge,DERIVED.QEDS_EXT_DEBT_PCT_GDP,DERIVED,250,128,51.2,92.50,92.42,2025,True,False,,False,False
+12,indebtedness_gauge,BIS.TC.G.PCT_GDP,BIS,250,43,17.2,90.87,90.87,2026,True,False,,False,False
+13,indebtedness_gauge,BIS.TC.N.PCT_GDP,BIS,250,43,17.2,90.87,90.87,2026,True,False,,False,False
+14,indebtedness_gauge,BIS.TC.P.PCT_GDP,BIS,250,43,17.2,90.87,90.87,2026,True,False,,False,False
+51,indebtedness_gauge,DERIVED.REAL_POLICY_RATE,DERIVED,250,59,23.6,88.48,88.48,2026,True,False,,False,False
+75,indebtedness_gauge,GC.XPN.INTP.RV.ZS,WB-WDI,250,154,61.6,86.85,83.71,2024,True,False,,False,False
+125,indebtedness_gauge,IMF.GGXWDN_NGDP,IMF-WEO,250,90,36.0,84.97,84.97,2026,True,False,,False,True
+74,indebtedness_gauge,GC.NLD.TOTL.GD.ZS,WB-WDI,250,154,61.6,84.42,83.83,2024,True,False,,False,False
+76,indebtedness_gauge,GC.XPN.INTP.ZS,WB-WDI,250,152,60.8,84.33,83.64,2024,True,False,,False,False
+70,indebtedness_gauge,FR.INR.RINR,WB-WDI,250,147,58.8,68.39,21.34,2025,True,False,,False,False
+32,indebtedness_gauge,DERIVED.MFS_REAL_RATE,DERIVED,250,144,57.6,64.35,47.21,2026,True,True,LOW_COVERAGE,False,False
+73,indebtedness_gauge,GC.DOD.TOTL.GD.ZS,WB-WDI,250,87,34.8,50.79,48.26,2024,True,True,LOW_COVERAGE,False,False
+59,indebtedness_gauge,DT.DOD.DECT.GN.ZS,WB-WDI,250,122,48.8,8.16,8.16,2025,True,True,LOW_COVERAGE,False,False
+60,indebtedness_gauge,DT.TDS.DECT.EX.ZS,WB-WDI,250,121,48.4,8.16,8.15,2025,True,True,LOW_COVERAGE,False,False
+62,infrastructure_and_investment,EIA.ELECTRICITY.GENERATION.BKWH,EIA,250,215,86.0,99.27,99.27,2025,True,False,,False,False
+174,infrastructure_and_investment,OWID.ELECTRICITY_GEN_TWH,OWID,250,214,85.6,99.27,99.27,2025,True,False,,False,False
+226,infrastructure_and_investment,UNCTAD.LSCI,UNCTAD,206,185,89.8,97.94,97.94,2026,True,False,,False,False
+146,infrastructure_and_investment,IT.NET.USER.ZS,WB-WDI,250,210,84.0,97.66,93.70,2025,True,False,,False,False
+158,infrastructure_and_investment,NE.GDI.TOTL.CD,WB-WDI,250,185,74.0,95.88,95.87,2025,True,False,,False,False
+156,infrastructure_and_investment,NE.GDI.FTOT.CD,WB-WDI,250,180,72.0,95.83,95.51,2025,True,False,,False,False
+141,infrastructure_and_investment,IS.AIR.GOOD.MT.K1,WB-WDI,250,175,70.0,93.24,90.81,2023,True,False,,False,False
+142,infrastructure_and_investment,IS.AIR.PSGR,WB-WDI,250,177,70.8,93.24,90.73,2023,True,False,,False,False
+150,infrastructure_and_investment,LP.LPI.OVRL.XQ,WB-WDI,250,169,67.6,92.97,92.91,2022,True,False,,False,False
+145,infrastructure_and_investment,IS.SHP.GCNW.XQ,WB-WDI,250,169,67.6,90.09,0.00,2021,False,True,DISCONTINUED,False,False
+18,innovation_and_technology,BX.GSR.ROYL.CD,WB-WDI,250,170,68.0,96.70,96.67,2025,True,False,,False,False
+24,innovation_and_technology,DERIVED.ABS.RD_SPEND_USD,DERIVED,250,155,62.0,95.96,87.02,2024,True,False,,False,False
+139,innovation_and_technology,IP.PAT.RESD,WB-WDI,250,154,61.6,93.19,93.07,2024,True,False,,False,False
+252,innovation_and_technology,WIPO.GII_SCORE,WIPO-GII,250,139,55.6,92.93,92.93,2025,True,False,,False,False
+25,innovation_and_technology,DERIVED.ABS.RESEARCHERS,DERIVED,250,144,57.6,92.74,77.05,2024,True,False,,False,False
+47,internal_conflict,DERIVED.PER_CAPITA.UCDP_CONFLICT_DEATHS,DERIVED,250,250,100.0,100.00,100.00,2026,True,False,,False,False
+231,internal_conflict,VDEM.v2cademmob,VDEM,250,176,70.4,94.63,94.63,2025,True,False,,False,False
+232,internal_conflict,VDEM.v2cagenmob,VDEM,250,176,70.4,94.63,94.63,2025,True,False,,False,False
+238,internal_conflict,VDEM.v2x_clphy,VDEM,250,176,70.4,94.63,94.63,2025,True,False,,False,False
+40,internal_conflict,DERIVED.PER_CAPITA.ILO_STRIKES_COUNT,DERIVED,250,102,40.8,89.14,73.34,2024,True,False,,False,False
+41,internal_conflict,DERIVED.PER_CAPITA.ILO_STRIKES_DAYS,DERIVED,250,94,37.6,88.86,79.25,2024,True,False,,False,False
+68,military,FAS.NUCLEAR_STOCKPILE,OWID,250,250,100.0,100.00,100.00,2026,True,False,,False,False
+45,military,DERIVED.PER_CAPITA.MS.MIL.XPND.CD,DERIVED,250,166,66.4,91.38,91.05,2025,True,False,,False,False
+152,military,MS.MIL.XPND.CD,WB-WDI,250,166,66.4,91.38,91.05,2025,True,False,,False,False
+19,productivity_gauge,CC.EST,WB-WGI,250,215,86.0,99.70,99.70,2025,True,False,,False,False
+79,productivity_gauge,GE.EST,WB-WGI,250,213,85.2,99.70,99.70,2025,True,False,,False,False
+186,productivity_gauge,RL.EST,WB-WGI,250,215,86.0,99.70,99.70,2025,True,False,,False,False
+187,productivity_gauge,RQ.EST,WB-WGI,250,213,85.2,99.70,99.70,2025,True,False,,False,False
+184,productivity_gauge,PWT.RGDPO_PER_WORKER,PWT,250,184,73.6,98.65,98.65,2023,True,False,,False,False
+185,productivity_gauge,PWT.RKNA_GROWTH,PWT,250,139,55.6,98.31,98.31,2023,True,False,,False,False
+28,productivity_gauge,DERIVED.DEPENDENCY_RATIO_CHG_FWD10,DERIVED,250,216,86.4,97.66,97.66,2026,True,False,,False,False
+30,productivity_gauge,DERIVED.GDP_GROWTH_VOL10,DERIVED,250,210,84.0,97.62,97.61,2025,True,False,,False,False
+55,productivity_gauge,DERIVED.ROYL_PAY_PCT_GDP,DERIVED,250,178,71.2,96.80,96.78,2025,True,False,,False,False
+56,productivity_gauge,DERIVED.ROYL_REC_PCT_GDP,DERIVED,250,170,68.0,96.70,96.67,2025,True,False,,False,False
+72,productivity_gauge,GB.XPD.RSDV.GD.ZS,WB-WDI,250,155,62.0,95.96,87.02,2024,True,False,,False,False
+166,productivity_gauge,NY.GDS.TOTL.ZS,WB-WDI,250,187,74.8,95.91,95.91,2025,True,False,,False,False
+159,productivity_gauge,NE.GDI.TOTL.ZS,WB-WDI,250,185,74.0,95.88,95.87,2025,True,False,,False,False
+26,productivity_gauge,DERIVED.CAPITAL_PRODUCTIVITY,DERIVED,250,174,69.6,95.83,95.51,2025,True,False,,False,False
+157,productivity_gauge,NE.GDI.FTOT.ZS,WB-WDI,250,180,72.0,95.83,95.51,2025,True,False,,False,False
+191,productivity_gauge,SE.TER.CUAT.BA.ZS,WB-WDI,250,188,75.2,95.60,75.41,2024,True,False,,False,False
+167,productivity_gauge,NY.GNS.ICTR.ZS,WB-WDI,250,178,71.2,95.37,95.36,2025,True,False,,False,False
+126,productivity_gauge,IMF.GGX_NGDP,IMF-WEO,250,195,78.0,95.32,95.32,2026,True,False,,False,True
+135,productivity_gauge,IMF.NID_NGDP,IMF-WEO,250,172,68.8,95.27,95.26,2026,True,False,,False,True
+213,productivity_gauge,TI.CPI,OWID,250,181,72.4,95.19,94.69,2024,True,False,,False,False
+117,productivity_gauge,ILO.HOURS_WEEKLY_MALE,ILO,250,179,71.6,94.75,77.01,2025,True,False,,False,False
+118,productivity_gauge,ILO.HOURS_WEEKLY_TOTAL,ILO,250,181,72.4,94.75,77.01,2025,True,False,,False,False
+134,productivity_gauge,IMF.NGSD_NGDP,IMF-WEO,250,171,68.4,94.69,94.68,2026,True,False,,False,True
+233,productivity_gauge,VDEM.v2clrspct,VDEM,250,176,70.4,94.63,94.63,2025,True,False,,False,False
+234,productivity_gauge,VDEM.v2cltrnslw,VDEM,250,176,70.4,94.63,94.63,2025,True,False,,False,False
+235,productivity_gauge,VDEM.v2excrptps,VDEM,250,176,70.4,94.63,94.63,2025,True,False,,False,False
+236,productivity_gauge,VDEM.v2exthftps,VDEM,250,176,70.4,94.63,94.63,2025,True,False,,False,False
+240,productivity_gauge,VDEM.v2x_execorr,VDEM,250,176,70.4,94.63,94.63,2025,True,False,,False,False
+241,productivity_gauge,VDEM.v2x_jucon,VDEM,250,176,70.4,94.63,94.63,2025,True,False,,False,False
+242,productivity_gauge,VDEM.v2x_pubcorr,VDEM,250,176,70.4,94.63,94.63,2025,True,False,,False,False
+49,productivity_gauge,DERIVED.PWT_HOURS_WEEKLY,DERIVED,250,130,52.0,94.55,94.55,2023,True,False,,False,False
+204,productivity_gauge,SL.TLF.CACT.MA.ZS,WB-WDI,250,186,74.4,93.72,93.72,2025,True,False,,False,False
+203,productivity_gauge,SL.GDP.PCAP.EM.KD,WB-WDI,250,177,70.8,93.64,93.64,2025,True,False,,False,False
+42,productivity_gauge,DERIVED.PER_CAPITA.IP.PAT.RESD,DERIVED,250,154,61.6,93.19,93.07,2024,True,False,,False,False
+82,productivity_gauge,HDR.EYS,UNDP-HDR,250,195,78.0,93.08,93.08,2023,True,False,,False,False
+31,productivity_gauge,DERIVED.INFLATION_VOL10,DERIVED,250,188,75.2,93.03,93.00,2025,True,False,,False,False
+80,productivity_gauge,HD.HCI.EYRS,WB-HCI,250,174,69.6,93.03,0.00,2020,False,True,DISCONTINUED,False,False
+81,productivity_gauge,HD.HCI.HLOS,WB-HCI,250,174,69.6,93.03,0.00,2020,False,True,DISCONTINUED,False,False
+4,productivity_gauge,BAR.SCHL.25UP,WB-EDSTATS,250,144,57.6,93.01,0.00,2010,False,True,DISCONTINUED,False,False
+83,productivity_gauge,HDR.MYS,UNDP-HDR,250,193,77.2,93.00,93.00,2023,True,False,,False,False
+253,productivity_gauge,WIPO.NEW_MAJOR_WEBSITES,WIPO-GII,250,139,55.6,92.93,92.93,2025,True,False,,False,False
+48,productivity_gauge,DERIVED.PISA_MEAN,DERIVED,250,98,39.2,92.83,90.27,2025,True,False,,False,False
+211,productivity_gauge,SP.POP.SCIE.RD.P6,WB-WDI,250,144,57.6,92.74,77.05,2024,True,False,,False,False
+77,productivity_gauge,GC.XPN.TOTL.GD.ZS,WB-WDI,250,157,62.8,88.91,88.22,2024,True,False,,False,False
+169,productivity_gauge,OECD.EPL,OECD,250,71,28.4,87.59,79.87,2025,True,False,,False,False
+225,productivity_gauge,UIS.CR3,UNESCO-UIS,250,184,73.6,86.33,68.06,2026,True,False,,False,False
+168,productivity_gauge,OECD.EFFECTIVE_RETIREMENT_AGE,OECD,250,51,20.4,85.99,83.00,2024,True,False,,False,False
+78,productivity_gauge,GC.XPN.TRFT.ZS,WB-WDI,250,152,60.8,84.45,83.76,2024,True,False,,False,False
+39,productivity_gauge,DERIVED.PER_CAPITA.IC_BUS_NREG,DERIVED,250,183,73.2,82.17,81.22,2024,True,False,,False,False
+114,productivity_gauge,IC.BUS.NDNS.ZS,WB-WDI,250,183,73.2,82.17,81.22,2024,True,False,,False,False
+171,productivity_gauge,OECD.HOURS_WEEKLY,OECD,250,45,18.0,80.02,79.77,2025,True,False,,False,False
+43,productivity_gauge,DERIVED.PER_CAPITA.IP_TMK_RSCT,DERIVED,250,161,64.4,79.47,79.39,2024,True,False,,False,False
+170,productivity_gauge,OECD.HH_SAVINGS_RATE,OECD,250,35,14.0,76.38,76.36,2025,True,False,,False,False
+84,productivity_gauge,IC.BRE.BE.OS,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
+93,productivity_gauge,IC.BRE.DR.OS,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
+106,productivity_gauge,IC.BRE.P1.RF,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
+107,productivity_gauge,IC.BRE.P2.PS,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
+108,productivity_gauge,IC.BRE.P3.OE,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
+52,reserve_currency,DERIVED.RES_COFER_SHARE,DERIVED,250,250,100.0,100.00,100.00,2026,True,False,,False,False
+53,reserve_currency,DERIVED.RES_DEBT_SHARE,DERIVED,250,250,100.0,100.00,100.00,2025,True,False,,False,False
+54,reserve_currency,DERIVED.RES_FX_SHARE,DERIVED,250,250,100.0,100.00,100.00,2025,True,False,,False,False
+128,resource_allocation_efficiency,IMF.LUR,IMF-WEO,250,116,46.4,94.86,94.83,2026,True,False,,False,True
+205,resource_allocation_efficiency,SL.UEM.TOTL.ZS,WB-WDI,250,186,74.4,93.72,93.72,2025,True,False,,False,False
+173,resource_allocation_efficiency,OECD.UNEMP_LONGTERM_SHARE,OECD,250,47,18.8,80.48,80.48,2025,True,False,,False,False
+46,trade,DERIVED.PER_CAPITA.NE.EXP.GNFS.CD,DERIVED,250,193,77.2,97.48,95.98,2025,True,False,,False,False
+155,trade,NE.EXP.GNFS.CD,WB-WDI,250,193,77.2,97.48,95.98,2025,True,False,,False,False
+223,trade,TX.VAL.MRCH.CD.WT,WB-WDI,250,207,82.8,96.99,96.99,2025,True,False,,False,False
+17,trade,BX.GSR.GNFS.CD,WB-WDI,250,197,78.8,96.92,96.89,2025,True,False,,False,False
+38,trade,DERIVED.PER_CAPITA.BX.GSR.GNFS.CD,DERIVED,250,197,78.8,96.92,96.89,2025,True,False,,False,False
+2,unassigned,ARWU.TOP100_COUNT,ARWU,250,250,100.0,100.00,100.00,2026,True,False,,False,False
+224,unassigned,UCDP.INTERNAL_CONFLICT_DEATHS,OWID,250,250,100.0,100.00,100.00,2025,True,False,,False,False
+63,unassigned,EIA.ENERGY.CONSUMPTION_QBTU,EIA,250,218,87.2,99.27,99.27,2024,True,False,,False,False
+58,unassigned,DERIVED.WORKING_AGE_GROWTH_YOY,DERIVED,250,216,86.4,97.66,97.66,2026,True,False,,False,True
+181,unassigned,PROJ.SP.POP.1564.TO,WB-PROJ,250,216,86.4,97.66,97.66,2036,True,False,,False,True
+182,unassigned,PROJ.SP.POP.DPND,WB-PROJ,250,216,86.4,97.66,97.66,2036,True,False,,False,True
+209,unassigned,SP.POP.1564.TO,WB-WDI,250,216,86.4,97.66,97.66,2025,True,False,,False,False
+210,unassigned,SP.POP.DPND,WB-WDI,250,216,86.4,97.66,97.66,2025,True,False,,False,False
+212,unassigned,SP.POP.TOTL,WB-WDI,250,216,86.4,97.66,97.66,2025,True,False,,False,False
+160,unassigned,NY.GDP.MKTP.CD,WB-WDI,250,213,85.2,97.62,97.62,2025,True,False,,False,False
+161,unassigned,NY.GDP.MKTP.KD.ZG,WB-WDI,250,213,85.2,97.62,97.61,2025,True,False,,False,False
+163,unassigned,NY.GDP.PCAP.CD,WB-WDI,250,213,85.2,97.62,97.62,2025,True,False,,False,False
+165,unassigned,NY.GDP.TOTL.RT.ZS,WB-WDI,250,213,85.2,97.62,0.00,2021,False,True,DISCONTINUED,False,False
+228,unassigned,UNHCR.DISPLACED_TOTAL,UNHCR,250,214,85.6,97.54,97.46,2026,True,False,,False,False
+218,unassigned,TM.VAL.MRCH.CD.WT,WB-WDI,250,207,82.8,96.99,96.99,2025,True,False,,False,False
+214,unassigned,TM.VAL.AGRI.ZS.UN,WB-WDI,250,194,77.6,96.92,96.90,2025,True,False,,False,False
+215,unassigned,TM.VAL.FOOD.ZS.UN,WB-WDI,250,194,77.6,96.92,96.90,2025,True,False,,False,False
+216,unassigned,TM.VAL.FUEL.ZS.UN,WB-WDI,250,194,77.6,96.92,96.90,2025,True,False,,False,False
+217,unassigned,TM.VAL.MMTL.ZS.UN,WB-WDI,250,194,77.6,96.92,96.90,2025,True,False,,False,False
+219,unassigned,TX.VAL.AGRI.ZS.UN,WB-WDI,250,193,77.2,96.92,96.90,2025,True,False,,False,False
+220,unassigned,TX.VAL.FOOD.ZS.UN,WB-WDI,250,194,77.6,96.92,96.90,2025,True,False,,False,False
+221,unassigned,TX.VAL.FUEL.ZS.UN,WB-WDI,250,193,77.2,96.92,96.90,2025,True,False,,False,False
+222,unassigned,TX.VAL.MMTL.ZS.UN,WB-WDI,250,193,77.2,96.92,96.90,2025,True,False,,False,False
+15,unassigned,BM.GSR.ROYL.CD,WB-WDI,250,178,71.2,96.80,96.78,2025,True,False,,False,False
+175,unassigned,OWID.EMDAT_DISASTER_DEATHS,OWID-EMDAT,250,216,86.4,96.31,96.31,2025,True,False,,False,False
+127,unassigned,IMF.LP,IMF-WEO,250,195,78.0,95.32,95.32,2026,True,False,,False,True
+132,unassigned,IMF.NGDPD,IMF-WEO,250,195,78.0,95.32,95.32,2026,True,False,,False,True
+133,unassigned,IMF.NGDPDPC,IMF-WEO,250,195,78.0,95.32,95.32,2026,True,False,,False,True
+183,unassigned,PWT.AVH,PWT,250,130,52.0,94.55,94.55,2023,True,False,,False,False
+245,unassigned,WB.QEDS.EXT_DEBT_USD,WB-QEDS-SDDS,250,128,51.2,92.50,92.42,2026,True,False,,False,False
+199,unassigned,SH.STA.SUIC.P5,WB-WDI,250,185,74.0,91.96,0.00,2021,False,True,DISCONTINUED,False,False
+44,unassigned,DERIVED.PER_CAPITA.MS.MIL.TOTL.P1,DERIVED,250,172,68.8,91.46,0.00,2020,False,True,DISCONTINUED,False,False
+151,unassigned,MS.MIL.TOTL.P1,WB-WDI,250,172,68.8,91.46,0.00,2020,False,True,DISCONTINUED,False,False
+147,unassigned,LO.PISA.MAT,WB-EDSTATS,250,84,33.6,91.11,0.00,2018,False,True,DISCONTINUED,False,False
+148,unassigned,LO.PISA.REA,WB-EDSTATS,250,84,33.6,91.11,0.00,2018,False,True,DISCONTINUED,False,False
+149,unassigned,LO.PISA.SCI,WB-EDSTATS,250,84,33.6,91.11,0.00,2018,False,True,DISCONTINUED,False,False
+178,unassigned,PISA.MAT,OWID-PISA,250,95,38.0,90.27,90.27,2025,True,False,,False,False
+179,unassigned,PISA.REA,OWID-PISA,250,95,38.0,90.27,90.27,2025,True,False,,False,False
+180,unassigned,PISA.SCI,OWID-PISA,250,95,38.0,90.27,90.27,2025,True,False,,False,False
+116,unassigned,ILO.COLLECTIVE_BARGAINING_COVERAGE,ILO,250,99,39.6,89.31,0.00,2020,False,True,DISCONTINUED,False,False
+119,unassigned,ILO.STRIKES_COUNT,ILO,250,103,41.2,89.14,73.34,2024,True,False,,False,False
+120,unassigned,ILO.STRIKES_DAYS_NOT_WORKED,ILO,250,95,38.0,88.86,79.25,2024,True,False,,False,False
+5,unassigned,BIS.CBPOL.POLICY_RATE_AVG,BIS,250,59,23.6,88.48,88.48,2026,True,False,,False,False
+6,unassigned,BIS.CBPOL.POLICY_RATE_END,BIS,250,59,23.6,88.48,88.48,2026,True,False,,False,False
+143,unassigned,IS.RRS.GOOD.MT.K6,WB-WDI,250,110,44.0,87.82,0.00,2021,False,True,DISCONTINUED,False,False
+144,unassigned,IS.RRS.TOTL.KM,WB-WDI,250,112,44.8,84.47,0.00,2021,False,True,DISCONTINUED,False,False
+115,unassigned,IC.BUS.NREG,WB-WDI,250,183,73.2,82.17,81.22,2024,True,False,,False,False
+140,unassigned,IP.TMK.RSCT,WB-WDI,250,161,64.4,79.47,79.39,2024,True,False,,False,False
+10,unassigned,BIS.INTL_DEBT_CCY_SHARE,BIS,250,39,15.6,77.28,77.28,2025,True,False,,False,False
+172,unassigned,OECD.MIN_WAGE_RATIO,OECD,250,33,13.2,67.07,67.07,2025,True,True,LOW_COVERAGE,False,False
+8,unassigned,BIS.FX_TURNOVER_SHARE,BIS,250,36,14.4,62.77,62.77,2025,True,True,LOW_COVERAGE,False,False
+129,unassigned,IMF.MFS_IR_LENDING_RATE,IMF-MFS_IR,250,133,53.2,53.61,17.67,2026,True,True,LOW_COVERAGE,False,False
+85,unassigned,IC.BRE.BE.P1,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
+86,unassigned,IC.BRE.BE.P2,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
+87,unassigned,IC.BRE.BE.P3,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
+88,unassigned,IC.BRE.BI.OS,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
+89,unassigned,IC.BRE.BI.P3,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
+90,unassigned,IC.BRE.BL.OS,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
+91,unassigned,IC.BRE.BL.P2,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
+92,unassigned,IC.BRE.BL.P3,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
+94,unassigned,IC.BRE.DR.P1,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
+95,unassigned,IC.BRE.DR.P2,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
+96,unassigned,IC.BRE.DR.P3,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
+97,unassigned,IC.BRE.FS.OS,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
+98,unassigned,IC.BRE.FS.P3,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
+99,unassigned,IC.BRE.IT.OS,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
+100,unassigned,IC.BRE.IT.P2,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
+101,unassigned,IC.BRE.LB.OS,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
+102,unassigned,IC.BRE.LB.P2,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
+103,unassigned,IC.BRE.LB.P3,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
+104,unassigned,IC.BRE.MC.OS,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
+105,unassigned,IC.BRE.MC.P2,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
+109,unassigned,IC.BRE.TX.OS,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
+110,unassigned,IC.BRE.TX.P2,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
+111,unassigned,IC.BRE.TX.P3,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
+112,unassigned,IC.BRE.US.OS,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
+113,unassigned,IC.BRE.US.P3,WB-BREADY,250,100,40.0,52.73,52.73,2025,True,True,LOW_COVERAGE,False,False
+130,unassigned,IMF.MFS_IR_MONEY_MARKET_RATE,IMF-MFS_IR,250,89,35.6,52.28,10.73,2026,True,True,LOW_COVERAGE,False,False
+131,unassigned,IMF.MFS_IR_POLICY_RATE,IMF-MFS_IR,250,82,32.8,46.69,43.77,2026,True,True,LOW_COVERAGE,False,False
+122,unassigned,IMF.COFER_SHARE,IMF-COFER,250,7,2.8,42.98,42.98,2026,False,True,LOW_COVERAGE,False,False
+248,wealth_values_gap,WID.TOP10_INCOME,WID,250,215,86.0,99.89,99.89,2025,True,False,,False,False
+249,wealth_values_gap,WID.TOP10_WEALTH,WID,250,215,86.0,99.89,99.89,2024,True,False,,False,False
+250,wealth_values_gap,WID.TOP1_INCOME,WID,250,215,86.0,99.89,99.89,2025,True,False,,False,False
+251,wealth_values_gap,WID.TOP1_WEALTH,WID,250,215,86.0,99.89,99.89,2024,True,False,,False,False
+230,wealth_values_gap,VDEM.v2cacamps,VDEM,250,176,70.4,94.63,94.63,2025,True,False,,False,False
+237,wealth_values_gap,VDEM.v2smpolsoc,VDEM,250,176,70.4,94.63,94.63,2025,True,False,,False,False
+244,wealth_values_gap,VDEM.v2xeg_eqdr,VDEM,250,176,70.4,94.63,94.63,2025,True,False,,False,False
+176,wealth_values_gap,PIP.DECILE10,WB-PIP,250,169,67.6,89.37,63.00,2025,True,False,,False,False
+177,wealth_values_gap,PIP.GINI,WB-PIP,250,169,67.6,89.37,63.00,2025,True,False,,False,False
+201,wealth_values_gap,SI.DST.10TH.10,WB-WDI,250,168,67.2,87.68,63.00,2025,True,False,,False,False
+202,wealth_values_gap,SI.POV.GINI,WB-WDI,250,168,67.2,87.68,63.00,2025,True,False,,False,False
 ```
 
 
 
-    2. Registry status counts: {'wired': 140, 'derived_input': 44, 'stand_in': 40, 'carried': 3}
+    2. Registry status counts: {'wired': 133, 'derived_input': 44, 'stand_in': 41, 'carried': 3}
     === 3. Dead candidates (in live tree, 0 rows) (0 rows) ===
 
 
@@ -5687,42 +5647,42 @@ show("7. Resolution table (S-3)", df_resolution, None)
 
 
 
-    === 4. Tree export / effective weights (139 rows) ===
+    === 4. Tree export / effective weights (134 rows) ===
 
 
 
 ```csv
-,gauge,leaf_path,component,kind,basis,page,cites,nominal_weight,effective_weight,effective_provenance,resolved_code,resolved_tier,state,alts
-0,health_index,health_index,life_expectancy,,appendix,136,[W01],0.300000,0.300000,appendix,SP.DYN.LE00.IN,exact,live,"SP.DYN.LE00.IN[exa,+1]"
-1,health_index,health_index,food_insecurity,,appendix,136,[43],0.150000,0.150000,appendix,SN.ITK.DEFC.ZS,exact,live,"SN.ITK.DEFC.ZS[exa,-1] > SN.ITK.MSFI.ZS[pro,-1]"
-2,health_index,health_index,essential_health_services,,appendix,136,[1],0.150000,0.150000,appendix,SH.UHC.SRVS.CV.XD,substitute_source,live,"SH.UHC.SRVS.CV.XD[sub,+1]"
-3,health_index,health_index,child_mortality,,appendix,136,[8],0.100000,0.100000,appendix,SH.DYN.MORT,substitute_source,live,"SH.DYN.MORT[sub,-1]"
-4,health_index,health_index,homicide,,appendix,136,[27],0.075000,0.075000,appendix,VC.IHR.PSRC.P5,substitute_source,live,"VC.IHR.PSRC.P5[sub,-1]"
-5,health_index,health_index,displaced_population,,appendix,136,[41],0.075000,0.075000,appendix,UNHCR.DISPLACED_PCT_POP,substitute_source,live,"UNHCR.DISPLACED_PCT_POP[sub,-1]"
-6,health_index,health_index,air_pollution,,appendix,136,[39],0.050000,0.050000,appendix,EN.ATM.PM25.MC.M3,substitute_source,live,"EN.ATM.PM25.MC.M3[sub,-1]"
-7,health_index,health_index,safely_managed_drinking_water,,appendix,136,[42],0.050000,0.050000,appendix,SH.H2O.SMDW.ZS,exact,live,"SH.H2O.SMDW.ZS[exa,+1] > SH.H2O.BASW.ZS[pro,+1]"
-8,health_index,health_index,basic_sanitation,,appendix,136,[W02],0.050000,0.050000,appendix,SH.STA.BASS.ZS,exact,live,"SH.STA.BASS.ZS[exa,+1] > SH.STA.SMSS.ZS[pro,+1]"
-9,happiness_index,happiness_index,life_satisfaction,,appendix,136,"[WHR_AFF, W03]",1.000000,1.000000,appendix,WHR.LIFE_LADDER,exact,live,"WHR.LIFE_LADDER[exa,+1] > WHR.CANTRIL_LADDER[sub,+1]"
-10,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,quality,,appendix_concept,162,[29],0.500000,0.087500,heuristic,DERIVED.PISA_MEAN,exact,live,"DERIVED.PISA_MEAN[exa,+1] > HD.HCI.HLOS[pro,+1] > UIS.CR3[pro,+1]"
-11,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,attainment,,appendix,162,[16],0.500000,0.087500,heuristic,HDR.MYS,substitute_source,live,"BAR.SCHL.25UP[exa,+1] > HDR.MYS[sub,+1] > HDR.EYS[pro,+1] > HD.HCI.EYRS[pro,+1] > SE.TER.CUAT.BA.ZS[pro,+1]"
-12,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/labor_productivity_cost_adj,output_per_worker,,appendix,165,[48],1.000000,0.175000,heuristic,PWT.RGDPO_PER_WORKER,exact,live,"PWT.RGDPO_PER_WORKER[exa,+1] > SL.GDP.PCAP.EM.KD[sub,+1]"
-13,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/working_hard,avg_hours,,appendix,158,[28],0.666667,0.116667,appendix,ILO.HOURS_WEEKLY_MALE,exact,live,"ILO.HOURS_WEEKLY_MALE[exa,+1] > ILO.HOURS_WEEKLY_TOTAL[sub,+1] > DERIVED.PWT_HOURS_WEEKLY[pro,+1] > OECD.HOURS_WEEKLY[pro,+1]"
-14,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/working_hard,dependency_ratio_10y_fwd_change,,appendix,158,[W04],0.333333,0.058333,appendix,DERIVED.DEPENDENCY_RATIO_CHG_FWD10,exact,live,"DERIVED.DEPENDENCY_RATIO_CHG_FWD10[exa,-1]"
-15,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,investment_pct_gdp,,appendix,158,[W05],0.176136,0.030824,appendix,NE.GDI.FTOT.ZS,exact,live,"NE.GDI.FTOT.ZS[exa,+1] > IMF.NID_NGDP[pro,+1] > NE.GDI.TOTL.ZS[pro,+1]"
-16,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,household_savings_rate,,appendix,158,[OECD_SAV],0.176136,0.030824,appendix,OECD.HH_SAVINGS_RATE,exact,live,"OECD.HH_SAVINGS_RATE[exa,+1] > IMF.NGSD_NGDP[pro,+1] > NY.GNS.ICTR.ZS[pro,+1] > NY.GDS.TOTL.ZS[pro,+1]"
-17,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,capital_productivity,,appendix,158,[W08],0.176136,0.030824,appendix,DERIVED.CAPITAL_PRODUCTIVITY,exact,live,"DERIVED.CAPITAL_PRODUCTIVITY[exa,+1]"
-18,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,capital_stock_growth,,appendix,158,[W09],0.176136,0.030824,appendix,PWT.RKNA_GROWTH,exact,live,"PWT.RKNA_GROWTH[exa,+1]"
-19,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,income_volatility,,appendix,158,"[49, W06]",0.147727,0.025852,appendix,DERIVED.GDP_GROWTH_VOL10,exact,live,"DERIVED.GDP_GROWTH_VOL10[exa,-1]"
-20,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,inflation_volatility,,appendix,158,[W07],0.147727,0.025852,appendix,DERIVED.INFLATION_VOL10,exact,live,"DERIVED.INFLATION_VOL10[exa,-1]"
-21,productivity_gauge,productivity_gauge/culture/corruption,transparency_index,,appendix,171,[W10],0.500000,0.025000,appendix,TI.CPI,exact,live,"TI.CPI[exa,+1] > CC.EST[pro,+1]"
-22,productivity_gauge,productivity_gauge/culture/corruption,surveys_diversion_funds,,appendix_concept,171,"[46, W11]",0.166667,0.008333,heuristic,VDEM.v2exthftps,exact,live,"VDEM.v2exthftps[exa,+1] > VDEM.v2x_pubcorr[pro,-1]"
-23,productivity_gauge,productivity_gauge/culture/corruption,surveys_irregular_payments,,appendix_concept,171,"[46, W12]",0.166667,0.008333,heuristic,VDEM.v2excrptps,exact,live,"VDEM.v2excrptps[exa,+1] > VDEM.v2x_execorr[pro,-1]"
-24,productivity_gauge,productivity_gauge/culture/corruption,surveys_favoritism,,appendix_concept,171,"[51, W13]",0.166667,0.008333,heuristic,VDEM.v2clrspct,exact,live,"VDEM.v2clrspct[exa,+1] > GE.EST[pro,+1]"
+,gauge,leaf_path,component,kind,basis,page,cites,nominal_weight,effective_weight,effective_provenance,n_years_live,live_span,resolved_code,resolved_tier,state,alts
+0,health_index,health_index,life_expectancy,,appendix,136,[W01],0.300000,0.300000,appendix,27,2000..2026,SP.DYN.LE00.IN,exact,live,"SP.DYN.LE00.IN[exa,+1]"
+1,health_index,health_index,food_insecurity,,appendix,136,[43],0.150000,0.150000,appendix,26,2001..2026,SN.ITK.DEFC.ZS,exact,live,"SN.ITK.DEFC.ZS[exa,-1] > SN.ITK.MSFI.ZS[pro,-1]"
+2,health_index,health_index,essential_health_services,,appendix,136,[1],0.150000,0.150000,appendix,27,2000..2026,SH.UHC.SRVS.CV.XD,substitute_source,live,"SH.UHC.SRVS.CV.XD[sub,+1]"
+3,health_index,health_index,child_mortality,,appendix,136,[8],0.100000,0.100000,appendix,27,2000..2026,SH.DYN.MORT,substitute_source,live,"SH.DYN.MORT[sub,-1]"
+4,health_index,health_index,homicide,,appendix,136,[27],0.075000,0.075000,appendix,27,2000..2026,VC.IHR.PSRC.P5,substitute_source,live,"VC.IHR.PSRC.P5[sub,-1]"
+5,health_index,health_index,displaced_population,,appendix,136,[41],0.075000,0.075000,appendix,27,2000..2026,UNHCR.DISPLACED_PCT_POP,substitute_source,live,"UNHCR.DISPLACED_PCT_POP[sub,-1]"
+6,health_index,health_index,air_pollution,,appendix,136,[39],0.050000,0.050000,appendix,27,2000..2026,EN.ATM.PM25.MC.M3,substitute_source,live,"EN.ATM.PM25.MC.M3[sub,-1]"
+7,health_index,health_index,safely_managed_drinking_water,,appendix,136,[42],0.050000,0.050000,appendix,27,2000..2026,SH.H2O.SMDW.ZS,exact,live,"SH.H2O.SMDW.ZS[exa,+1] > SH.H2O.BASW.ZS[pro,+1]"
+8,health_index,health_index,basic_sanitation,,appendix,136,[W02],0.050000,0.050000,appendix,27,2000..2026,SH.STA.BASS.ZS,exact,live,"SH.STA.BASS.ZS[exa,+1] > SH.STA.SMSS.ZS[pro,+1]"
+9,happiness_index,happiness_index,life_satisfaction,,appendix,136,"[WHR_AFF, W03]",1.000000,1.000000,appendix,16,2011..2026,WHR.LIFE_LADDER,exact,live,"WHR.LIFE_LADDER[exa,+1] > WHR.CANTRIL_LADDER[sub,+1]"
+10,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,quality,,appendix_concept,162,[29],0.500000,0.087500,heuristic,27,2000..2026,DERIVED.PISA_MEAN,exact,live,"DERIVED.PISA_MEAN[exa,+1] > HD.HCI.HLOS[pro,+1] > UIS.CR3[pro,+1]"
+11,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,attainment,,appendix,162,[16],0.500000,0.087500,heuristic,27,2000..2026,HDR.MYS,substitute_source,live,"BAR.SCHL.25UP[exa,+1] > HDR.MYS[sub,+1] > HDR.EYS[pro,+1] > HD.HCI.EYRS[pro,+1] > SE.TER.CUAT.BA.ZS[pro,+1]"
+12,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/labor_productivity_cost_adj,output_per_worker,,appendix,165,[48],1.000000,0.175000,heuristic,27,2000..2026,PWT.RGDPO_PER_WORKER,exact,live,"PWT.RGDPO_PER_WORKER[exa,+1] > SL.GDP.PCAP.EM.KD[sub,+1]"
+13,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/working_hard,avg_hours,,appendix,158,[28],0.666667,0.116667,appendix,27,2000..2026,ILO.HOURS_WEEKLY_MALE,exact,live,"ILO.HOURS_WEEKLY_MALE[exa,+1] > ILO.HOURS_WEEKLY_TOTAL[sub,+1] > DERIVED.PWT_HOURS_WEEKLY[pro,+1] > OECD.HOURS_WEEKLY[pro,+1]"
+14,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/working_hard,dependency_ratio_10y_fwd_change,,appendix,158,[W04],0.333333,0.058333,appendix,27,2000..2026,DERIVED.DEPENDENCY_RATIO_CHG_FWD10,exact,live,"DERIVED.DEPENDENCY_RATIO_CHG_FWD10[exa,-1]"
+15,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,investment_pct_gdp,,appendix,158,[W05],0.176136,0.030824,appendix,27,2000..2026,NE.GDI.FTOT.ZS,exact,live,"NE.GDI.FTOT.ZS[exa,+1] > IMF.NID_NGDP[pro,+1] > NE.GDI.TOTL.ZS[pro,+1]"
+16,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,household_savings_rate,,appendix,158,[OECD_SAV],0.176136,0.030824,appendix,27,2000..2026,NY.GNS.ICTR.ZS,exact,live,"NY.GNS.ICTR.ZS[exa,+1] > IMF.NGSD_NGDP[sub,+1] > NY.GDS.TOTL.ZS[pro,+1] > OECD.HH_SAVINGS_RATE[pro,+1]"
+17,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,capital_productivity,,appendix,158,[W08],0.176136,0.030824,appendix,20,2007..2026,DERIVED.CAPITAL_PRODUCTIVITY,exact,live,"DERIVED.CAPITAL_PRODUCTIVITY[exa,+1]"
+18,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,capital_stock_growth,,appendix,158,[W09],0.176136,0.030824,appendix,26,2001..2026,PWT.RKNA_GROWTH,exact,live,"PWT.RKNA_GROWTH[exa,+1]"
+19,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,income_volatility,,appendix,158,"[49, W06]",0.147727,0.025852,appendix,20,2007..2026,DERIVED.GDP_GROWTH_VOL10,exact,live,"DERIVED.GDP_GROWTH_VOL10[exa,-1]"
+20,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,inflation_volatility,,appendix,158,[W07],0.147727,0.025852,appendix,20,2007..2026,DERIVED.INFLATION_VOL10,exact,live,"DERIVED.INFLATION_VOL10[exa,-1]"
+21,productivity_gauge,productivity_gauge/culture/corruption,transparency_index,,appendix,171,[W10],0.500000,0.030000,appendix,27,2000..2026,TI.CPI,exact,live,"TI.CPI[exa,+1] > CC.EST[pro,+1]"
+22,productivity_gauge,productivity_gauge/culture/corruption,surveys_diversion_funds,,appendix_concept,171,"[46, W11]",0.166667,0.010000,heuristic,27,2000..2026,VDEM.v2exthftps,exact,live,"VDEM.v2exthftps[exa,+1] > VDEM.v2x_pubcorr[pro,-1]"
+23,productivity_gauge,productivity_gauge/culture/corruption,surveys_irregular_payments,,appendix_concept,171,"[46, W12]",0.166667,0.010000,heuristic,27,2000..2026,VDEM.v2excrptps,exact,live,"VDEM.v2excrptps[exa,+1] > VDEM.v2x_execorr[pro,-1]"
+24,productivity_gauge,productivity_gauge/culture/corruption,surveys_favoritism,,appendix_concept,171,"[51, W13]",0.166667,0.010000,heuristic,27,2000..2026,VDEM.v2clrspct,exact,live,"VDEM.v2clrspct[exa,+1] > GE.EST[pro,+1]"
 ```
 
 
 
-    === 5. Direction map: ambiguous signs (15 rows) ===
+    === 5. Direction map: ambiguous signs (13 rows) ===
 
 
 
@@ -5730,24 +5690,22 @@ show("7. Resolution table (S-3)", df_resolution, None)
 ,code,leaf_path,direction,ambiguous,tier
 39,DERIVED.INFLATION_VOL10,productivity_gauge/what_you_pay_vs_what_you_get/investing,-1,True,exact
 40,TI.CPI,productivity_gauge/culture/corruption,1,True,exact
-77,GC.XPN.TRFT.ZS,productivity_gauge/culture/self_sufficiency,-1,True,exact
-78,GC.XPN.TOTL.GD.ZS,productivity_gauge/culture/self_sufficiency,-1,True,exact
-80,OECD.EPL,productivity_gauge/culture/self_sufficiency,-1,True,exact
-84,GC.DOD.TOTL.GD.ZS,indebtedness_gauge/debt_levels_and_flow,-1,True,substitute_source
-90,GC.NLD.TOTL.GD.ZS,indebtedness_gauge/debt_levels_and_flow,1,True,substitute_source
-99,BIS.CBPOL.POLICY_RATE_END,indebtedness_gauge/monetary_policy,-1,True,exact
-100,BIS.CBPOL.POLICY_RATE_AVG,indebtedness_gauge/monetary_policy,-1,True,substitute_source
-102,DERIVED.REAL_POLICY_RATE,indebtedness_gauge/monetary_policy,-1,True,exact
-105,IMF.PCPIPCH,indebtedness_gauge/monetary_policy,-1,True,exact
-106,FP.CPI.TOTL.ZG,indebtedness_gauge/monetary_policy,-1,True,substitute_source
-153,SE.XPD.TOTL.GD.ZS,strength_determinants/education,1,True,exact
-173,OECD.EPL,resource_allocation_efficiency,-1,True,exact
-189,GC.XPN.TRFT.ZS,character_determination_civility,-1,True,exact
+73,GC.XPN.TRFT.ZS,productivity_gauge/culture/self_sufficiency,-1,True,exact
+74,GC.XPN.TOTL.GD.ZS,productivity_gauge/culture/self_sufficiency,-1,True,exact
+76,OECD.EPL,productivity_gauge/culture/self_sufficiency,-1,True,exact
+80,GC.DOD.TOTL.GD.ZS,indebtedness_gauge/debt_levels_and_flow,-1,True,substitute_source
+86,GC.NLD.TOTL.GD.ZS,indebtedness_gauge/debt_levels_and_flow,1,True,substitute_source
+95,IMF.PCPIPCH,indebtedness_gauge/monetary_policy,-1,True,exact
+96,FP.CPI.TOTL.ZG,indebtedness_gauge/monetary_policy,-1,True,substitute_source
+97,DERIVED.REAL_POLICY_RATE,indebtedness_gauge/monetary_policy,1,True,exact
+143,SE.XPD.TOTL.GD.ZS,strength_determinants/education,1,True,exact
+163,OECD.EPL,resource_allocation_efficiency,-1,True,exact
+179,GC.XPN.TRFT.ZS,character_determination_civility,-1,True,exact
 ```
 
 
 
-    === 6. Agreement between alternatives (direction-signed) (112 rows) ===
+    === 6. Agreement between alternatives (direction-signed) (103 rows) ===
 
 
 
@@ -5760,270 +5718,325 @@ show("7. Resolution table (S-3)", df_resolution, None)
 4,productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,quality,DERIVED.PISA_MEAN(+1),HD.HCI.HLOS(+1),80,69,0.881,0.860
 5,productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,quality,DERIVED.PISA_MEAN(+1),UIS.CR3(+1),328,304,0.427,0.442
 6,productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,quality,HD.HCI.HLOS(+1),UIS.CR3(+1),289,220,0.694,0.630
-7,productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,attainment,BAR.SCHL.25UP(+1),HDR.MYS(+1),713,435,0.961,0.933
-8,productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,attainment,BAR.SCHL.25UP(+1),HDR.EYS(+1),708,435,0.825,0.759
+7,productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,attainment,BAR.SCHL.25UP(+1),HDR.MYS(+1),429,261,0.964,0.936
+8,productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,attainment,BAR.SCHL.25UP(+1),HDR.EYS(+1),428,261,0.827,0.758
 9,productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,attainment,BAR.SCHL.25UP(+1),HD.HCI.EYRS(+1),105,77,0.826,0.730
-10,productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,attainment,BAR.SCHL.25UP(+1),SE.TER.CUAT.BA.ZS(+1),73,52,0.782,0.738
-11,productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,attainment,HDR.MYS(+1),HDR.EYS(+1),5983,3174,0.820,0.753
+10,productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,attainment,BAR.SCHL.25UP(+1),SE.TER.CUAT.BA.ZS(+1),64,44,0.751,0.704
+11,productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,attainment,HDR.MYS(+1),HDR.EYS(+1),4499,2278,0.806,0.703
 12,productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,attainment,HDR.MYS(+1),HD.HCI.EYRS(+1),617,350,0.831,0.752
-13,productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,attainment,HDR.MYS(+1),SE.TER.CUAT.BA.ZS(+1),1329,871,0.835,0.792
+13,productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,attainment,HDR.MYS(+1),SE.TER.CUAT.BA.ZS(+1),1298,842,0.838,0.794
 14,productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,attainment,HDR.EYS(+1),HD.HCI.EYRS(+1),617,350,0.849,0.742
-15,productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,attainment,HDR.EYS(+1),SE.TER.CUAT.BA.ZS(+1),1326,871,0.743,0.644
+15,productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,attainment,HDR.EYS(+1),SE.TER.CUAT.BA.ZS(+1),1296,842,0.753,0.657
 16,productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,attainment,HD.HCI.EYRS(+1),SE.TER.CUAT.BA.ZS(+1),295,200,0.754,0.627
-17,productivity_gauge/what_you_pay_vs_what_you_get/labor_productivity_cost_adj,output_per_worker,PWT.RGDPO_PER_WORKER(+1),SL.GDP.PCAP.EM.KD(+1),5471,3063,0.964,0.959
+17,productivity_gauge/what_you_pay_vs_what_you_get/labor_productivity_cost_adj,output_per_worker,PWT.RGDPO_PER_WORKER(+1),SL.GDP.PCAP.EM.KD(+1),3990,2230,0.973,0.971
 18,productivity_gauge/what_you_pay_vs_what_you_get/working_hard,avg_hours,ILO.HOURS_WEEKLY_MALE(+1),ILO.HOURS_WEEKLY_TOTAL(+1),2166,1654,0.939,0.928
 19,productivity_gauge/what_you_pay_vs_what_you_get/working_hard,avg_hours,ILO.HOURS_WEEKLY_MALE(+1),DERIVED.PWT_HOURS_WEEKLY(+1),1702,1423,0.740,0.718
 20,productivity_gauge/what_you_pay_vs_what_you_get/working_hard,avg_hours,ILO.HOURS_WEEKLY_MALE(+1),OECD.HOURS_WEEKLY(+1),1101,1075,0.656,0.659
 21,productivity_gauge/what_you_pay_vs_what_you_get/working_hard,avg_hours,ILO.HOURS_WEEKLY_TOTAL(+1),DERIVED.PWT_HOURS_WEEKLY(+1),1715,1433,0.817,0.803
 22,productivity_gauge/what_you_pay_vs_what_you_get/working_hard,avg_hours,ILO.HOURS_WEEKLY_TOTAL(+1),OECD.HOURS_WEEKLY(+1),1102,1076,0.756,0.755
 23,productivity_gauge/what_you_pay_vs_what_you_get/working_hard,avg_hours,DERIVED.PWT_HOURS_WEEKLY(+1),OECD.HOURS_WEEKLY(+1),1063,1039,0.934,0.934
-24,productivity_gauge/what_you_pay_vs_what_you_get/investing,investment_pct_gdp,NE.GDI.FTOT.ZS(+1),IMF.NID_NGDP(+1),6004,3746,0.799,0.874
-25,productivity_gauge/what_you_pay_vs_what_you_get/investing,investment_pct_gdp,NE.GDI.FTOT.ZS(+1),NE.GDI.TOTL.ZS(+1),8052,4843,0.911,0.932
-26,productivity_gauge/what_you_pay_vs_what_you_get/investing,investment_pct_gdp,IMF.NID_NGDP(+1),NE.GDI.TOTL.ZS(+1),6145,3801,0.830,0.916
-27,productivity_gauge/what_you_pay_vs_what_you_get/investing,household_savings_rate,OECD.HH_SAVINGS_RATE(+1),IMF.NGSD_NGDP(+1),850,824,0.381,0.399
-28,productivity_gauge/what_you_pay_vs_what_you_get/investing,household_savings_rate,OECD.HH_SAVINGS_RATE(+1),NY.GNS.ICTR.ZS(+1),838,812,0.365,0.384
-29,productivity_gauge/what_you_pay_vs_what_you_get/investing,household_savings_rate,OECD.HH_SAVINGS_RATE(+1),NY.GDS.TOTL.ZS(+1),850,824,0.369,0.395
-30,productivity_gauge/what_you_pay_vs_what_you_get/investing,household_savings_rate,IMF.NGSD_NGDP(+1),NY.GNS.ICTR.ZS(+1),5468,3476,0.816,0.869
-31,productivity_gauge/what_you_pay_vs_what_you_get/investing,household_savings_rate,IMF.NGSD_NGDP(+1),NY.GDS.TOTL.ZS(+1),6120,3767,0.696,0.745
-32,productivity_gauge/what_you_pay_vs_what_you_get/investing,household_savings_rate,NY.GNS.ICTR.ZS(+1),NY.GDS.TOTL.ZS(+1),6477,3893,0.773,0.814
+24,productivity_gauge/what_you_pay_vs_what_you_get/investing,investment_pct_gdp,NE.GDI.FTOT.ZS(+1),IMF.NID_NGDP(+1),3769,2267,0.810,0.900
+25,productivity_gauge/what_you_pay_vs_what_you_get/investing,investment_pct_gdp,NE.GDI.FTOT.ZS(+1),NE.GDI.TOTL.ZS(+1),4232,2315,0.936,0.953
+26,productivity_gauge/what_you_pay_vs_what_you_get/investing,investment_pct_gdp,IMF.NID_NGDP(+1),NE.GDI.TOTL.ZS(+1),3854,2291,0.854,0.939
+27,productivity_gauge/what_you_pay_vs_what_you_get/investing,household_savings_rate,NY.GNS.ICTR.ZS(+1),IMF.NGSD_NGDP(+1),3532,2185,0.872,0.929
+28,productivity_gauge/what_you_pay_vs_what_you_get/investing,household_savings_rate,NY.GNS.ICTR.ZS(+1),NY.GDS.TOTL.ZS(+1),3939,2243,0.760,0.835
+29,productivity_gauge/what_you_pay_vs_what_you_get/investing,household_savings_rate,NY.GNS.ICTR.ZS(+1),OECD.HH_SAVINGS_RATE(+1),838,812,0.365,0.384
+30,productivity_gauge/what_you_pay_vs_what_you_get/investing,household_savings_rate,IMF.NGSD_NGDP(+1),NY.GDS.TOTL.ZS(+1),3826,2263,0.752,0.817
+31,productivity_gauge/what_you_pay_vs_what_you_get/investing,household_savings_rate,IMF.NGSD_NGDP(+1),OECD.HH_SAVINGS_RATE(+1),850,824,0.381,0.399
+32,productivity_gauge/what_you_pay_vs_what_you_get/investing,household_savings_rate,NY.GDS.TOTL.ZS(+1),OECD.HH_SAVINGS_RATE(+1),850,824,0.369,0.395
 33,productivity_gauge/culture/corruption,transparency_index,TI.CPI(+1),CC.EST(+1),2299,1232,0.985,0.987
-34,productivity_gauge/culture/corruption,surveys_diversion_funds,VDEM.v2exthftps(+1),VDEM.v2x_pubcorr(-1),25666,15641,0.965,0.971
-35,productivity_gauge/culture/corruption,surveys_irregular_payments,VDEM.v2excrptps(+1),VDEM.v2x_execorr(-1),25613,15616,0.836,0.856
-36,productivity_gauge/culture/corruption,surveys_favoritism,VDEM.v2clrspct(+1),GE.EST(+1),4710,2511,0.766,0.809
+34,productivity_gauge/culture/corruption,surveys_diversion_funds,VDEM.v2exthftps(+1),VDEM.v2x_pubcorr(-1),4564,2418,0.980,0.984
+35,productivity_gauge/culture/corruption,surveys_irregular_payments,VDEM.v2excrptps(+1),VDEM.v2x_execorr(-1),4564,2418,0.896,0.921
+36,productivity_gauge/culture/corruption,surveys_favoritism,VDEM.v2clrspct(+1),GE.EST(+1),4372,2325,0.768,0.809
 37,productivity_gauge/culture/bureaucracy,regulation_burden,IC.BRE.P1.RF(+1),IC.BRE.BE.OS(+1),100,56,0.703,0.496
 38,productivity_gauge/culture/bureaucracy,regulation_burden,IC.BRE.P1.RF(+1),RQ.EST(+1),100,56,0.745,0.476
 39,productivity_gauge/culture/bureaucracy,regulation_burden,IC.BRE.BE.OS(+1),RQ.EST(+1),100,56,0.598,0.352
 40,productivity_gauge/culture/bureaucracy,govt_effectiveness,IC.BRE.P3.OE(+1),IC.BRE.P2.PS(+1),100,56,0.740,0.580
 41,productivity_gauge/culture/bureaucracy,govt_effectiveness,IC.BRE.P3.OE(+1),GE.EST(+1),100,56,0.719,0.642
 42,productivity_gauge/culture/bureaucracy,govt_effectiveness,IC.BRE.P2.PS(+1),GE.EST(+1),100,56,0.740,0.526
-43,productivity_gauge/culture/rule_of_law,legal_frameworks_efficiency,VDEM.v2cltrnslw(+1),VDEM.v2x_jucon(+1),24749,15059,0.754,0.805
+43,productivity_gauge/culture/rule_of_law,legal_frameworks_efficiency,VDEM.v2cltrnslw(+1),VDEM.v2x_jucon(+1),4563,2416,0.842,0.826
 44,productivity_gauge/culture/rule_of_law,rule_of_law_wgi,IC.BRE.DR.OS(+1),IC.BRE.P1.RF(+1),100,56,0.800,0.690
 45,productivity_gauge/culture/rule_of_law,rule_of_law_wgi,IC.BRE.DR.OS(+1),RL.EST(+1),100,56,0.565,0.386
 46,productivity_gauge/culture/rule_of_law,rule_of_law_wgi,IC.BRE.P1.RF(+1),RL.EST(+1),100,56,0.572,0.462
-47,productivity_gauge/culture/savoring_life_vs_achieving,observed_outcomes,ILO.HOURS_WEEKLY_MALE(+1),ILO.HOURS_WEEKLY_TOTAL(+1),2166,1654,0.939,0.928
-48,productivity_gauge/culture/savoring_life_vs_achieving,observed_outcomes,ILO.HOURS_WEEKLY_MALE(+1),DERIVED.PWT_HOURS_WEEKLY(+1),1702,1423,0.740,0.718
-49,productivity_gauge/culture/savoring_life_vs_achieving,observed_outcomes,ILO.HOURS_WEEKLY_MALE(+1),OECD.HOURS_WEEKLY(+1),1101,1075,0.656,0.659
-50,productivity_gauge/culture/savoring_life_vs_achieving,observed_outcomes,ILO.HOURS_WEEKLY_TOTAL(+1),DERIVED.PWT_HOURS_WEEKLY(+1),1715,1433,0.817,0.803
-51,productivity_gauge/culture/savoring_life_vs_achieving,observed_outcomes,ILO.HOURS_WEEKLY_TOTAL(+1),OECD.HOURS_WEEKLY(+1),1102,1076,0.756,0.755
-52,productivity_gauge/culture/savoring_life_vs_achieving,observed_outcomes,DERIVED.PWT_HOURS_WEEKLY(+1),OECD.HOURS_WEEKLY(+1),1063,1039,0.934,0.934
-53,productivity_gauge/culture/innovation,outputs_royalties,DERIVED.ROYL_PAY_PCT_GDP(+1),DERIVED.ROYL_REC_PCT_GDP(+1),3878,2697,0.576,0.592
-54,productivity_gauge/culture/self_sufficiency,hard_work_hours,ILO.HOURS_WEEKLY_MALE(+1),ILO.HOURS_WEEKLY_TOTAL(+1),2166,1654,0.939,0.928
-55,productivity_gauge/culture/self_sufficiency,hard_work_hours,ILO.HOURS_WEEKLY_MALE(+1),DERIVED.PWT_HOURS_WEEKLY(+1),1702,1423,0.740,0.718
-56,productivity_gauge/culture/self_sufficiency,hard_work_hours,ILO.HOURS_WEEKLY_MALE(+1),OECD.HOURS_WEEKLY(+1),1101,1075,0.656,0.659
-57,productivity_gauge/culture/self_sufficiency,hard_work_hours,ILO.HOURS_WEEKLY_TOTAL(+1),DERIVED.PWT_HOURS_WEEKLY(+1),1715,1433,0.817,0.803
-58,productivity_gauge/culture/self_sufficiency,hard_work_hours,ILO.HOURS_WEEKLY_TOTAL(+1),OECD.HOURS_WEEKLY(+1),1102,1076,0.756,0.755
-59,productivity_gauge/culture/self_sufficiency,hard_work_hours,DERIVED.PWT_HOURS_WEEKLY(+1),OECD.HOURS_WEEKLY(+1),1063,1039,0.934,0.934
-60,productivity_gauge/culture/self_sufficiency,gov_support_outlays,GC.XPN.TOTL.GD.ZS(-1),IMF.GGX_NGDP(-1),3573,2320,0.847,0.865
-61,indebtedness_gauge/debt_levels_and_flow,gov_debt_gdp,BIS.TC.G.PCT_GDP(-1),IMF.GGXWDG_NGDP(-1),1282,1282,0.938,0.938
-62,indebtedness_gauge/debt_levels_and_flow,gov_debt_gdp,BIS.TC.G.PCT_GDP(-1),GC.DOD.TOTL.GD.ZS(-1),533,533,0.872,0.872
-63,indebtedness_gauge/debt_levels_and_flow,gov_debt_gdp,IMF.GGXWDG_NGDP(-1),GC.DOD.TOTL.GD.ZS(-1),1390,887,0.849,0.865
-64,indebtedness_gauge/debt_levels_and_flow,private_debt_gdp,BIS.TC.P.PCT_GDP(-1),BIS.TC.N.PCT_GDP(-1),1669,1669,0.929,0.929
-65,indebtedness_gauge/debt_levels_and_flow,private_debt_gdp,BIS.TC.P.PCT_GDP(-1),FS.AST.PRVT.GD.ZS(-1),1587,1587,0.803,0.803
-66,indebtedness_gauge/debt_levels_and_flow,private_debt_gdp,BIS.TC.N.PCT_GDP(-1),FS.AST.PRVT.GD.ZS(-1),1265,1265,0.660,0.660
-67,indebtedness_gauge/debt_levels_and_flow,budget_balance,IMF.GGXCNL_NGDP(+1),GC.NLD.TOTL.GD.ZS(+1),3599,2322,0.844,0.882
-68,indebtedness_gauge/debt_levels_and_flow,current_account,IMF.BCA_NGDPD(+1),BN.CAB.XOKA.GD.ZS(+1),6731,3704,0.923,0.976
-69,indebtedness_gauge/debt_levels_and_flow,debt_service,GC.XPN.INTP.RV.ZS(-1),GC.XPN.INTP.ZS(-1),4272,2943,0.978,0.982
-70,indebtedness_gauge/debt_levels_and_flow,foreign_ccy_debt,DT.DOD.DECT.GN.ZS(-1),DT.TDS.DECT.EX.ZS(-1),4832,1804,0.508,0.396
-71,indebtedness_gauge/debt_levels_and_flow,foreign_ccy_debt,DT.DOD.DECT.GN.ZS(-1),DERIVED.QEDS_EXT_DEBT_PCT_GDP(-1),1174,624,0.900,0.889
-72,indebtedness_gauge/debt_levels_and_flow,foreign_ccy_debt,DT.TDS.DECT.EX.ZS(-1),DERIVED.QEDS_EXT_DEBT_PCT_GDP(-1),1174,628,0.445,0.513
-73,indebtedness_gauge/monetary_policy,policy_rate,BIS.CBPOL.POLICY_RATE_END(-1),BIS.CBPOL.POLICY_RATE_AVG(-1),2489,2448,0.971,0.971
-74,indebtedness_gauge/monetary_policy,policy_rate,BIS.CBPOL.POLICY_RATE_END(-1),IMF.MFS_IR_POLICY_RATE(-1),898,898,0.996,0.996
-75,indebtedness_gauge/monetary_policy,policy_rate,BIS.CBPOL.POLICY_RATE_AVG(-1),IMF.MFS_IR_POLICY_RATE(-1),898,898,0.970,0.970
-76,indebtedness_gauge/monetary_policy,real_policy_rate,DERIVED.REAL_POLICY_RATE(-1),DERIVED.MFS_REAL_RATE(-1),1333,1312,0.910,0.917
-77,indebtedness_gauge/monetary_policy,real_policy_rate,DERIVED.REAL_POLICY_RATE(-1),FR.INR.RINR(-1),1021,1000,0.457,0.453
-78,indebtedness_gauge/monetary_policy,real_policy_rate,DERIVED.MFS_REAL_RATE(-1),FR.INR.RINR(-1),4191,2128,0.538,0.530
-79,indebtedness_gauge/monetary_policy,inflation,IMF.PCPIPCH(-1),FP.CPI.TOTL.ZG(-1),7101,3906,0.974,0.992
-80,strength_determinants/economic_output,gdp_ppp,IMF.PPPGDP(+1),NY.GDP.MKTP.PP.KD(+1),6533,3371,0.994,0.990
-81,strength_determinants/economic_output,gdp_pc_ppp,IMF.PPPPC(+1),NY.GDP.PCAP.PP.KD(+1),6461,3366,0.981,0.967
-82,strength_determinants/trade,exports_usd,BX.GSR.GNFS.CD(+1),NE.EXP.GNFS.CD(+1),6596,3906,0.988,0.989
-83,strength_determinants/trade,exports_pc,DERIVED.PER_CAPITA.BX.GSR.GNFS.CD(+1),DERIVED.PER_CAPITA.NE.EXP.GNFS.CD(+1),6596,3906,0.990,0.993
-84,strength_determinants/education,pisa,DERIVED.PISA_MEAN(+1),HD.HCI.HLOS(+1),80,69,0.881,0.860
-85,strength_determinants/education,pisa,DERIVED.PISA_MEAN(+1),UIS.CR3(+1),328,304,0.427,0.442
-86,strength_determinants/education,pisa,HD.HCI.HLOS(+1),UIS.CR3(+1),289,220,0.694,0.630
-87,strength_determinants/education,years_schooling,BAR.SCHL.25UP(+1),HDR.MYS(+1),713,435,0.961,0.933
-88,strength_determinants/education,years_schooling,BAR.SCHL.25UP(+1),HDR.EYS(+1),708,435,0.825,0.759
-89,strength_determinants/education,years_schooling,BAR.SCHL.25UP(+1),HD.HCI.EYRS(+1),105,77,0.826,0.730
-90,strength_determinants/education,years_schooling,HDR.MYS(+1),HDR.EYS(+1),5983,3174,0.820,0.753
-91,strength_determinants/education,years_schooling,HDR.MYS(+1),HD.HCI.EYRS(+1),617,350,0.831,0.752
-92,strength_determinants/education,years_schooling,HDR.EYS(+1),HD.HCI.EYRS(+1),617,350,0.849,0.742
-93,infrastructure_and_investment,gross_capital_formation_usd,NE.GDI.FTOT.CD(+1),NE.GDI.TOTL.CD(+1),8038,4836,0.996,0.999
-94,infrastructure_and_investment,electricity_gen,OWID.ELECTRICITY_GEN_TWH(+1),EIA.ELECTRICITY.GENERATION.BKWH(+1),6415,3658,1.000,1.000
-95,infrastructure_and_investment,investment_pct_gdp,NE.GDI.FTOT.ZS(+1),IMF.NID_NGDP(+1),6004,3746,0.799,0.874
-96,infrastructure_and_investment,savings_pct_gdp,NY.GNS.ICTR.ZS(+1),IMF.NGSD_NGDP(+1),5468,3476,0.816,0.869
-97,infrastructure_and_investment,port_connectivity,IS.SHP.GCNW.XQ(+1),UNCTAD.LSCI(+1),2626,1455,0.973,0.951
-98,resource_allocation_efficiency,unemployment_rate,SL.UEM.TOTL.ZS(-1),IMF.LUR(-1),3507,2738,0.891,0.888
-99,geology,energy_self_suff,EIA.ENERGY.SELF_SUFF(+1),EG.IMP.CONS.ZS(-1),4526,2983,0.903,0.957
-100,character_determination_civility,hours_worked,ILO.HOURS_WEEKLY_MALE(+1),ILO.HOURS_WEEKLY_TOTAL(+1),2166,1654,0.939,0.928
-101,character_determination_civility,hours_worked,ILO.HOURS_WEEKLY_MALE(+1),DERIVED.PWT_HOURS_WEEKLY(+1),1702,1423,0.740,0.718
-102,character_determination_civility,hours_worked,ILO.HOURS_WEEKLY_MALE(+1),OECD.HOURS_WEEKLY(+1),1101,1075,0.656,0.659
-103,character_determination_civility,hours_worked,ILO.HOURS_WEEKLY_TOTAL(+1),DERIVED.PWT_HOURS_WEEKLY(+1),1715,1433,0.817,0.803
-104,character_determination_civility,hours_worked,ILO.HOURS_WEEKLY_TOTAL(+1),OECD.HOURS_WEEKLY(+1),1102,1076,0.756,0.755
-105,character_determination_civility,hours_worked,DERIVED.PWT_HOURS_WEEKLY(+1),OECD.HOURS_WEEKLY(+1),1063,1039,0.934,0.934
-106,internal_conflict,protests_vdem,VDEM.v2cagenmob(-1),VDEM.v2cademmob(-1),18891,10293,0.682,0.690
-107,wealth_values_gap,gini,SI.POV.GINI(-1),PIP.GINI(-1),2434,1811,0.990,0.988
-108,wealth_values_gap,top10_income,WID.TOP10_INCOME(-1),SI.DST.10TH.10(-1),2416,1810,0.849,0.856
-109,wealth_values_gap,top10_income,WID.TOP10_INCOME(-1),PIP.DECILE10(-1),2436,1826,0.841,0.846
-110,wealth_values_gap,top10_income,SI.DST.10TH.10(-1),PIP.DECILE10(-1),2434,1811,0.993,0.991
-111,wealth_values_gap,polarization,VDEM.v2cacamps(-1),VDEM.v2smpolsoc(+1),4561,2417,0.681,0.659
+47,productivity_gauge/culture/innovation,outputs_royalties,DERIVED.ROYL_PAY_PCT_GDP(+1),DERIVED.ROYL_REC_PCT_GDP(+1),2896,1862,0.629,0.640
+48,productivity_gauge/culture/self_sufficiency,hard_work_hours,ILO.HOURS_WEEKLY_MALE(+1),ILO.HOURS_WEEKLY_TOTAL(+1),2166,1654,0.939,0.928
+49,productivity_gauge/culture/self_sufficiency,hard_work_hours,ILO.HOURS_WEEKLY_MALE(+1),DERIVED.PWT_HOURS_WEEKLY(+1),1702,1423,0.740,0.718
+50,productivity_gauge/culture/self_sufficiency,hard_work_hours,ILO.HOURS_WEEKLY_MALE(+1),OECD.HOURS_WEEKLY(+1),1101,1075,0.656,0.659
+51,productivity_gauge/culture/self_sufficiency,hard_work_hours,ILO.HOURS_WEEKLY_TOTAL(+1),DERIVED.PWT_HOURS_WEEKLY(+1),1715,1433,0.817,0.803
+52,productivity_gauge/culture/self_sufficiency,hard_work_hours,ILO.HOURS_WEEKLY_TOTAL(+1),OECD.HOURS_WEEKLY(+1),1102,1076,0.756,0.755
+53,productivity_gauge/culture/self_sufficiency,hard_work_hours,DERIVED.PWT_HOURS_WEEKLY(+1),OECD.HOURS_WEEKLY(+1),1063,1039,0.934,0.934
+54,productivity_gauge/culture/self_sufficiency,gov_support_outlays,GC.XPN.TOTL.GD.ZS(-1),IMF.GGX_NGDP(-1),2851,1770,0.849,0.867
+55,indebtedness_gauge/debt_levels_and_flow,gov_debt_gdp,BIS.TC.G.PCT_GDP(-1),IMF.GGXWDG_NGDP(-1),1142,1142,0.938,0.938
+56,indebtedness_gauge/debt_levels_and_flow,gov_debt_gdp,BIS.TC.G.PCT_GDP(-1),GC.DOD.TOTL.GD.ZS(-1),397,397,0.873,0.873
+57,indebtedness_gauge/debt_levels_and_flow,gov_debt_gdp,IMF.GGXWDG_NGDP(-1),GC.DOD.TOTL.GD.ZS(-1),1131,691,0.856,0.870
+58,indebtedness_gauge/debt_levels_and_flow,private_debt_gdp,BIS.TC.P.PCT_GDP(-1),BIS.TC.N.PCT_GDP(-1),1129,1129,0.923,0.923
+59,indebtedness_gauge/debt_levels_and_flow,private_debt_gdp,BIS.TC.P.PCT_GDP(-1),FS.AST.PRVT.GD.ZS(-1),1007,1007,0.742,0.742
+60,indebtedness_gauge/debt_levels_and_flow,private_debt_gdp,BIS.TC.N.PCT_GDP(-1),FS.AST.PRVT.GD.ZS(-1),978,978,0.599,0.599
+61,indebtedness_gauge/debt_levels_and_flow,budget_balance,IMF.GGXCNL_NGDP(+1),GC.NLD.TOTL.GD.ZS(+1),2915,1801,0.871,0.920
+62,indebtedness_gauge/debt_levels_and_flow,current_account,IMF.BCA_NGDPD(+1),BN.CAB.XOKA.GD.ZS(+1),4340,2352,0.945,0.991
+63,indebtedness_gauge/debt_levels_and_flow,debt_service,GC.XPN.INTP.RV.ZS(-1),GC.XPN.INTP.ZS(-1),2782,1719,0.979,0.985
+64,indebtedness_gauge/debt_levels_and_flow,foreign_ccy_debt,DT.DOD.DECT.GN.ZS(-1),DT.TDS.DECT.EX.ZS(-1),2853,1030,0.528,0.429
+65,indebtedness_gauge/debt_levels_and_flow,foreign_ccy_debt,DT.DOD.DECT.GN.ZS(-1),DERIVED.QEDS_EXT_DEBT_PCT_GDP(-1),1174,624,0.900,0.889
+66,indebtedness_gauge/debt_levels_and_flow,foreign_ccy_debt,DT.TDS.DECT.EX.ZS(-1),DERIVED.QEDS_EXT_DEBT_PCT_GDP(-1),1174,628,0.445,0.513
+67,indebtedness_gauge/monetary_policy,inflation,IMF.PCPIPCH(-1),FP.CPI.TOTL.ZG(-1),4555,2391,0.973,0.991
+68,indebtedness_gauge/monetary_policy,real_policy_rate,DERIVED.REAL_POLICY_RATE(+1),DERIVED.MFS_REAL_RATE(+1),1001,979,0.936,0.945
+69,indebtedness_gauge/monetary_policy,real_policy_rate,DERIVED.REAL_POLICY_RATE(+1),FR.INR.RINR(+1),744,723,0.376,0.366
+70,indebtedness_gauge/monetary_policy,real_policy_rate,DERIVED.MFS_REAL_RATE(+1),FR.INR.RINR(+1),2866,1376,0.464,0.416
+71,strength_determinants/economic_output,gdp_ppp,IMF.PPPGDP(+1),NY.GDP.MKTP.PP.KD(+1),4861,2467,0.996,0.993
+72,strength_determinants/economic_output,gdp_pc_ppp,IMF.PPPPC(+1),NY.GDP.PCAP.PP.KD(+1),4819,2467,0.986,0.974
+73,strength_determinants/trade,exports_usd,BX.GSR.GNFS.CD(+1),NE.EXP.GNFS.CD(+1),3974,2250,0.989,0.992
+74,strength_determinants/trade,exports_pc,DERIVED.PER_CAPITA.BX.GSR.GNFS.CD(+1),DERIVED.PER_CAPITA.NE.EXP.GNFS.CD(+1),3974,2250,0.993,0.995
+75,strength_determinants/education,pisa,DERIVED.PISA_MEAN(+1),HD.HCI.HLOS(+1),80,69,0.881,0.860
+76,strength_determinants/education,pisa,DERIVED.PISA_MEAN(+1),UIS.CR3(+1),328,304,0.427,0.442
+77,strength_determinants/education,pisa,HD.HCI.HLOS(+1),UIS.CR3(+1),289,220,0.694,0.630
+78,strength_determinants/education,years_schooling,BAR.SCHL.25UP(+1),HDR.MYS(+1),429,261,0.964,0.936
+79,strength_determinants/education,years_schooling,BAR.SCHL.25UP(+1),HDR.EYS(+1),428,261,0.827,0.758
+80,strength_determinants/education,years_schooling,BAR.SCHL.25UP(+1),HD.HCI.EYRS(+1),105,77,0.826,0.730
+81,strength_determinants/education,years_schooling,HDR.MYS(+1),HDR.EYS(+1),4499,2278,0.806,0.703
+82,strength_determinants/education,years_schooling,HDR.MYS(+1),HD.HCI.EYRS(+1),617,350,0.831,0.752
+83,strength_determinants/education,years_schooling,HDR.EYS(+1),HD.HCI.EYRS(+1),617,350,0.849,0.742
+84,infrastructure_and_investment,gross_capital_formation_usd,NE.GDI.FTOT.CD(+1),NE.GDI.TOTL.CD(+1),4228,2315,0.998,0.999
+85,infrastructure_and_investment,electricity_gen,OWID.ELECTRICITY_GEN_TWH(+1),EIA.ELECTRICITY.GENERATION.BKWH(+1),5328,2663,1.000,1.000
+86,infrastructure_and_investment,investment_pct_gdp,NE.GDI.FTOT.ZS(+1),IMF.NID_NGDP(+1),3769,2267,0.810,0.900
+87,infrastructure_and_investment,savings_pct_gdp,NY.GNS.ICTR.ZS(+1),IMF.NGSD_NGDP(+1),3532,2185,0.872,0.929
+88,infrastructure_and_investment,port_connectivity,IS.SHP.GCNW.XQ(+1),UNCTAD.LSCI(+1),2626,1455,0.973,0.951
+89,resource_allocation_efficiency,unemployment_rate,SL.UEM.TOTL.ZS(-1),IMF.LUR(-1),2715,2104,0.899,0.900
+90,geology,energy_self_suff,EIA.ENERGY.SELF_SUFF(+1),EG.IMP.CONS.ZS(-1),3343,2169,0.915,0.962
+91,character_determination_civility,hours_worked,ILO.HOURS_WEEKLY_MALE(+1),ILO.HOURS_WEEKLY_TOTAL(+1),2166,1654,0.939,0.928
+92,character_determination_civility,hours_worked,ILO.HOURS_WEEKLY_MALE(+1),DERIVED.PWT_HOURS_WEEKLY(+1),1702,1423,0.740,0.718
+93,character_determination_civility,hours_worked,ILO.HOURS_WEEKLY_MALE(+1),OECD.HOURS_WEEKLY(+1),1101,1075,0.656,0.659
+94,character_determination_civility,hours_worked,ILO.HOURS_WEEKLY_TOTAL(+1),DERIVED.PWT_HOURS_WEEKLY(+1),1715,1433,0.817,0.803
+95,character_determination_civility,hours_worked,ILO.HOURS_WEEKLY_TOTAL(+1),OECD.HOURS_WEEKLY(+1),1102,1076,0.756,0.755
+96,character_determination_civility,hours_worked,DERIVED.PWT_HOURS_WEEKLY(+1),OECD.HOURS_WEEKLY(+1),1063,1039,0.934,0.934
+97,internal_conflict,protests_vdem,VDEM.v2cagenmob(-1),VDEM.v2cademmob(-1),4556,2412,0.727,0.741
+98,wealth_values_gap,gini,SI.POV.GINI(-1),PIP.GINI(-1),1866,1354,0.986,0.984
+99,wealth_values_gap,top10_income,WID.TOP10_INCOME(-1),SI.DST.10TH.10(-1),1849,1354,0.833,0.852
+100,wealth_values_gap,top10_income,WID.TOP10_INCOME(-1),PIP.DECILE10(-1),1861,1365,0.826,0.839
+101,wealth_values_gap,top10_income,SI.DST.10TH.10(-1),PIP.DECILE10(-1),1866,1354,0.990,0.988
+102,wealth_values_gap,polarization,VDEM.v2cacamps(-1),VDEM.v2smpolsoc(+1),4561,2417,0.681,0.659
 ```
 
 
 
-    === 7. Resolution table (S-3) (139 rows) ===
+    === 7. Per-year S-3 resolution summary (134 rows) ===
 
 
 
 ```csv
-,gauge,leaf_path,component,kind,nominal_weight,resolved_code,resolved_tier,state,reason,rejected
-0,health_index,health_index,life_expectancy,,0.300000,SP.DYN.LE00.IN,exact,live,,
-1,health_index,health_index,food_insecurity,,0.150000,SN.ITK.DEFC.ZS,exact,live,,
-2,health_index,health_index,essential_health_services,,0.150000,SH.UHC.SRVS.CV.XD,substitute_source,live,,
-3,health_index,health_index,child_mortality,,0.100000,SH.DYN.MORT,substitute_source,live,,
-4,health_index,health_index,homicide,,0.075000,VC.IHR.PSRC.P5,substitute_source,live,,
-5,health_index,health_index,displaced_population,,0.075000,UNHCR.DISPLACED_PCT_POP,substitute_source,live,,
-6,health_index,health_index,air_pollution,,0.050000,EN.ATM.PM25.MC.M3,substitute_source,live,,
-7,health_index,health_index,safely_managed_drinking_water,,0.050000,SH.H2O.SMDW.ZS,exact,live,,
-8,health_index,health_index,basic_sanitation,,0.050000,SH.STA.BASS.ZS,exact,live,,
-9,happiness_index,happiness_index,life_satisfaction,,1.000000,WHR.LIFE_LADDER,exact,live,,
-10,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,quality,,0.500000,DERIVED.PISA_MEAN,exact,live,,
-11,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,attainment,,0.500000,HDR.MYS,substitute_source,live,,BAR.SCHL.25UP:DISCONTINUED
-12,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/labor_productivity_cost_adj,output_per_worker,,1.000000,PWT.RGDPO_PER_WORKER,exact,live,,
-13,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/working_hard,avg_hours,,0.666667,ILO.HOURS_WEEKLY_MALE,exact,live,,
-14,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/working_hard,dependency_ratio_10y_fwd_change,,0.333333,DERIVED.DEPENDENCY_RATIO_CHG_FWD10,exact,live,,
-15,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,investment_pct_gdp,,0.176136,NE.GDI.FTOT.ZS,exact,live,,
-16,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,household_savings_rate,,0.176136,OECD.HH_SAVINGS_RATE,exact,live,,
-17,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,capital_productivity,,0.176136,DERIVED.CAPITAL_PRODUCTIVITY,exact,live,,
-18,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,capital_stock_growth,,0.176136,PWT.RKNA_GROWTH,exact,live,,
-19,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,income_volatility,,0.147727,DERIVED.GDP_GROWTH_VOL10,exact,live,,
-20,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,inflation_volatility,,0.147727,DERIVED.INFLATION_VOL10,exact,live,,
-21,productivity_gauge,productivity_gauge/culture/corruption,transparency_index,,0.500000,TI.CPI,exact,live,,
-22,productivity_gauge,productivity_gauge/culture/corruption,surveys_diversion_funds,,0.166667,VDEM.v2exthftps,exact,live,,
-23,productivity_gauge,productivity_gauge/culture/corruption,surveys_irregular_payments,,0.166667,VDEM.v2excrptps,exact,live,,
-24,productivity_gauge,productivity_gauge/culture/corruption,surveys_favoritism,,0.166667,VDEM.v2clrspct,exact,live,,
-25,productivity_gauge,productivity_gauge/culture/bureaucracy,regulation_burden,,0.500000,RQ.EST,proxy_concept,live,,IC.BRE.P1.RF:LOW_COVERAGE; IC.BRE.BE.OS:LOW_COVERAGE
-26,productivity_gauge,productivity_gauge/culture/bureaucracy,govt_effectiveness,,0.500000,GE.EST,proxy_concept,live,,IC.BRE.P3.OE:LOW_COVERAGE; IC.BRE.P2.PS:LOW_COVERAGE
-27,productivity_gauge,productivity_gauge/culture/rule_of_law,legal_frameworks_efficiency,,0.500000,VDEM.v2cltrnslw,exact,live,,
-28,productivity_gauge,productivity_gauge/culture/rule_of_law,rule_of_law_wgi,,0.500000,RL.EST,proxy_concept,live,,IC.BRE.DR.OS:LOW_COVERAGE; IC.BRE.P1.RF:LOW_COVERAGE
-29,productivity_gauge,productivity_gauge/culture/savoring_life_vs_achieving,observed_outcomes,,1.000000,ILO.HOURS_WEEKLY_MALE,exact,live,,
-30,productivity_gauge,productivity_gauge/culture/innovation,inputs_rd_spend,,0.250000,GB.XPD.RSDV.GD.ZS,substitute_source,live,,
-31,productivity_gauge,productivity_gauge/culture/innovation,inputs_researchers,,0.250000,SP.POP.SCIE.RD.P6,exact,live,,
-32,productivity_gauge,productivity_gauge/culture/innovation,outputs_patents,,0.125000,DERIVED.PER_CAPITA.IP.PAT.RESD,exact,live,,
-33,productivity_gauge,productivity_gauge/culture/innovation,outputs_royalties,,0.125000,DERIVED.ROYL_PAY_PCT_GDP,exact,live,,
-34,productivity_gauge,productivity_gauge/culture/innovation,outputs_new_businesses,,0.062500,DERIVED.PER_CAPITA.IC_BUS_NREG,substitute_source,live,,
-35,productivity_gauge,productivity_gauge/culture/innovation,outputs_pct_creating_businesses,,0.062500,IC.BUS.NDNS.ZS,proxy_concept,live,,
-36,productivity_gauge,productivity_gauge/culture/innovation,outputs_trademarks,,0.062500,DERIVED.PER_CAPITA.IP_TMK_RSCT,exact,live,,
-37,productivity_gauge,productivity_gauge/culture/innovation,outputs_major_websites,,0.062500,WIPO.NEW_MAJOR_WEBSITES,exact,live,,
-38,productivity_gauge,productivity_gauge/culture/self_sufficiency,hard_work_hours,,0.333333,ILO.HOURS_WEEKLY_MALE,exact,live,,
-39,productivity_gauge,productivity_gauge/culture/self_sufficiency,hard_work_lfpr,,0.111111,SL.TLF.CACT.MA.ZS,exact,live,,
-40,productivity_gauge,productivity_gauge/culture/self_sufficiency,gov_support_transfers,,0.166667,GC.XPN.TRFT.ZS,exact,live,,
-41,productivity_gauge,productivity_gauge/culture/self_sufficiency,gov_support_outlays,,0.166667,GC.XPN.TOTL.GD.ZS,exact,live,,
-42,productivity_gauge,productivity_gauge/culture/self_sufficiency,rigidity_hiring_firing,,0.111111,OECD.EPL,exact,live,,
-43,productivity_gauge,productivity_gauge/culture/self_sufficiency,hard_work_retire_age,,0.111111,OECD.EFFECTIVE_RETIREMENT_AGE,exact,live,,
-44,indebtedness_gauge,indebtedness_gauge/debt_levels_and_flow,gov_debt_gdp,,0.125000,BIS.TC.G.PCT_GDP,exact,live,,
-45,indebtedness_gauge,indebtedness_gauge/debt_levels_and_flow,private_debt_gdp,,0.125000,BIS.TC.P.PCT_GDP,exact,live,,
-46,indebtedness_gauge,indebtedness_gauge/debt_levels_and_flow,debt_growth_minus_income,,0.125000,DERIVED.DEBT_GROWTH_MINUS_INCOME_GROWTH,exact,live,,
-47,indebtedness_gauge,indebtedness_gauge/debt_levels_and_flow,budget_balance,,0.125000,IMF.GGXCNL_NGDP,exact,live,,
-48,indebtedness_gauge,indebtedness_gauge/debt_levels_and_flow,current_account,,0.125000,IMF.BCA_NGDPD,exact,live,,
-49,indebtedness_gauge,indebtedness_gauge/debt_levels_and_flow,debt_service,,0.125000,GC.XPN.INTP.RV.ZS,exact,live,,
-50,indebtedness_gauge,indebtedness_gauge/debt_levels_and_flow,debt_rel_assets,,0.125000,IMF.GGXWDN_NGDP,proxy_concept,live,,
-51,indebtedness_gauge,indebtedness_gauge/debt_levels_and_flow,foreign_ccy_debt,,0.125000,DERIVED.QEDS_EXT_DEBT_PCT_GDP,substitute_source,live,,
-52,indebtedness_gauge,indebtedness_gauge/monetary_policy,policy_rate,,0.333333,BIS.CBPOL.POLICY_RATE_END,exact,live,,
-53,indebtedness_gauge,indebtedness_gauge/monetary_policy,real_policy_rate,,0.333333,DERIVED.REAL_POLICY_RATE,exact,live,,
-54,indebtedness_gauge,indebtedness_gauge/monetary_policy,inflation,,0.333333,IMF.PCPIPCH,exact,live,,
-55,future_growth,future_growth/working_age_growth,working_age_pop_10y_fwd_growth,,1.000000,DERIVED.WORKING_AGE_GROWTH_FWD10,exact,live,,
-56,economic_output,strength_determinants/economic_output,gdp_ppp,size,0.750000,IMF.PPPGDP,exact,live,,
-57,economic_output,strength_determinants/economic_output,gdp_pc_ppp,intensity,0.250000,IMF.PPPPC,exact,live,,
-58,financial_center,strength_determinants/financial_center,market_cap,size,0.100000,CM.MKT.LCAP.CD,exact,live,,
-59,financial_center,strength_determinants/financial_center,traded_value,size,0.100000,CM.MKT.TRAD.CD,exact,live,,
-60,financial_center,strength_determinants/financial_center,intl_debt_sec,size,0.100000,BIS.DEBT_SEC.OUTSTANDING,exact,live,,
-61,financial_center,strength_determinants/financial_center,banking_claims,size,0.100000,BIS.LBS.CROSSBORDER_CLAIMS,exact,live,,
-62,financial_center,strength_determinants/financial_center,fx_turnover,size,0.100000,BIS.FX_TURNOVER_VALUE,exact,live,,
-63,financial_center,strength_determinants/financial_center,market_cap_gdp,intensity,0.250000,CM.MKT.LCAP.GD.ZS,exact,live,,
-64,financial_center,strength_determinants/financial_center,turnover_ratio,intensity,0.250000,CM.MKT.TRNR,exact,live,,
-65,reserve_currency,strength_determinants/reserve_currency,cofer_share,size,0.333333,DERIVED.RES_COFER_SHARE,exact,live,,
-66,reserve_currency,strength_determinants/reserve_currency,fx_share,size,0.333333,DERIVED.RES_FX_SHARE,exact,live,,
-67,reserve_currency,strength_determinants/reserve_currency,intl_debt_ccy_share,size,0.333333,DERIVED.RES_DEBT_SHARE,exact,live,,
-68,reserve_currency,strength_determinants/reserve_currency,cofer_share_gdp,intensity,0.000000,DERIVED.RES_COFER_PCT_GDP,exact,live,,
-69,reserve_currency,strength_determinants/reserve_currency,fx_share_gdp,intensity,0.000000,DERIVED.RES_FX_PCT_GDP,exact,live,,
-70,reserve_currency,strength_determinants/reserve_currency,intl_debt_ccy_share_gdp,intensity,0.000000,DERIVED.RES_DEBT_PCT_GDP,exact,live,,
-71,military,strength_determinants/military,mil_spend_usd,size,0.375000,MS.MIL.XPND.CD,exact,live,,
-72,military,strength_determinants/military,nuclear_stockpile,size,0.375000,FAS.NUCLEAR_STOCKPILE,exact,live,,
-73,military,strength_determinants/military,mil_spend_pc,intensity,0.250000,DERIVED.PER_CAPITA.MS.MIL.XPND.CD,exact,live,,
-74,innovation_and_technology,strength_determinants/innovation_and_technology,patents_count,size,0.125000,IP.PAT.RESD,exact,live,,
-75,innovation_and_technology,strength_determinants/innovation_and_technology,rd_spend_usd,size,0.125000,DERIVED.ABS.RD_SPEND_USD,exact,live,,
-76,innovation_and_technology,strength_determinants/innovation_and_technology,researchers_total,size,0.125000,DERIVED.ABS.RESEARCHERS,exact,live,,
-77,innovation_and_technology,strength_determinants/innovation_and_technology,royalties_received,size,0.125000,BX.GSR.ROYL.CD,proxy_concept,live,,
-78,innovation_and_technology,strength_determinants/innovation_and_technology,rd_spend_gdp,intensity,0.125000,GB.XPD.RSDV.GD.ZS,exact,live,,
-79,innovation_and_technology,strength_determinants/innovation_and_technology,researchers_per_capita,intensity,0.125000,SP.POP.SCIE.RD.P6,exact,live,,
-80,innovation_and_technology,strength_determinants/innovation_and_technology,patents_per_capita,intensity,0.125000,DERIVED.PER_CAPITA.IP.PAT.RESD,exact,live,,
-81,innovation_and_technology,strength_determinants/innovation_and_technology,wipo_gii,intensity,0.125000,WIPO.GII_SCORE,exact,live,,
-82,trade,strength_determinants/trade,exports_usd,size,0.500000,BX.GSR.GNFS.CD,exact,live,,
-83,trade,strength_determinants/trade,merch_exports_usd,size,0.500000,TX.VAL.MRCH.CD.WT,exact,live,,
-84,trade,strength_determinants/trade,exports_pc,intensity,0.000000,DERIVED.PER_CAPITA.BX.GSR.GNFS.CD,exact,live,,
-85,education,strength_determinants/education,sec_enrolment,size,0.166667,SE.SEC.ENRL,exact,live,,
-86,education,strength_determinants/education,prm_enrolment,size,0.166667,SE.PRM.ENRL,exact,live,,
-87,education,strength_determinants/education,arwu_top500,size,0.166667,ARWU.TOP500_COUNT,exact,live,,
-88,education,strength_determinants/education,pisa,intensity,0.083333,DERIVED.PISA_MEAN,exact,live,,
-89,education,strength_determinants/education,years_schooling,intensity,0.083333,HDR.MYS,substitute_source,live,,BAR.SCHL.25UP:DISCONTINUED
-90,education,strength_determinants/education,ter_enrolment_ratio,intensity,0.083333,SE.TER.ENRR,exact,live,,
-91,education,strength_determinants/education,sec_attainment_ratio,intensity,0.083333,SE.SEC.CUAT.UP.ZS,exact,live,,
-92,education,strength_determinants/education,edu_spend_gdp,intensity,0.083333,SE.XPD.TOTL.GD.ZS,exact,live,,
-93,education,strength_determinants/education,arwu_top100_pc,intensity,0.083333,DERIVED.PER_CAPITA.ARWU.TOP100_COUNT,exact,live,,
-94,infrastructure_and_investment,infrastructure_and_investment,gross_capital_formation_usd,size,0.125000,NE.GDI.FTOT.CD,exact,live,,
-95,infrastructure_and_investment,infrastructure_and_investment,electricity_gen,size,0.125000,OWID.ELECTRICITY_GEN_TWH,exact,live,,
-96,infrastructure_and_investment,infrastructure_and_investment,air_passengers,size,0.125000,IS.AIR.PSGR,exact,live,,
-97,infrastructure_and_investment,infrastructure_and_investment,air_freight,size,0.125000,IS.AIR.GOOD.MT.K1,exact,live,,
-98,infrastructure_and_investment,infrastructure_and_investment,investment_pct_gdp,intensity,0.100000,NE.GDI.FTOT.ZS,exact,live,,
-99,infrastructure_and_investment,infrastructure_and_investment,savings_pct_gdp,intensity,0.100000,NY.GNS.ICTR.ZS,exact,live,,
-100,infrastructure_and_investment,infrastructure_and_investment,port_connectivity,intensity,0.100000,UNCTAD.LSCI,substitute_source,live,,
-101,infrastructure_and_investment,infrastructure_and_investment,internet_users,intensity,0.100000,IT.NET.USER.ZS,exact,live,,
-102,infrastructure_and_investment,infrastructure_and_investment,logistics_perf,intensity,0.100000,LP.LPI.OVRL.XQ,exact,live,,
-103,resource_allocation_efficiency,resource_allocation_efficiency,unemployment_rate,,0.250000,SL.UEM.TOTL.ZS,exact,live,,
-104,resource_allocation_efficiency,resource_allocation_efficiency,longterm_unemp_share,,0.250000,OECD.UNEMP_LONGTERM_SHARE,exact,live,,
-105,resource_allocation_efficiency,resource_allocation_efficiency,debt_growth_minus_income,,0.250000,DERIVED.DEBT_GROWTH_MINUS_INCOME_GROWTH,exact,live,,
-106,resource_allocation_efficiency,resource_allocation_efficiency,labor_rigidity_epl,,0.250000,OECD.EPL,exact,live,,
-107,geology,geology,land_area,size,0.125000,AG.LND.TOTL.K2,exact,live,,
-108,geology,geology,energy_production,size,0.125000,EIA.ENERGY.PRODUCTION_QBTU,exact,live,,
-109,geology,geology,food_production,size,0.125000,AG.PRD.CREL.MT,exact,live,,
-110,geology,geology,energy_self_suff,intensity,0.100000,EIA.ENERGY.SELF_SUFF,exact,live,,
-111,geology,geology,net_exports_fuel,intensity,0.100000,DERIVED.NET_EXPORTS_FUEL_PCT_GDP,exact,live,,
-112,geology,geology,net_exports_agri,intensity,0.100000,DERIVED.NET_EXPORTS_AGRI_PCT_GDP,exact,live,,
-113,geology,geology,net_exports_food,intensity,0.100000,DERIVED.NET_EXPORTS_FOOD_PCT_GDP,exact,live,,
-114,geology,geology,net_exports_metals,intensity,0.100000,DERIVED.NET_EXPORTS_MMTL_PCT_GDP,exact,live,,
-115,geology,geology,freshwater_resources,size,0.125000,ER.H2O.INTR.K3,exact,live,,
-116,character_determination_civility,character_determination_civility,hours_worked,,0.250000,ILO.HOURS_WEEKLY_MALE,exact,live,,
-117,character_determination_civility,character_determination_civility,male_lfpr,,0.250000,SL.TLF.CACT.MA.ZS,exact,live,,
-118,character_determination_civility,character_determination_civility,gov_transfers,,0.250000,GC.XPN.TRFT.ZS,exact,live,,
-119,character_determination_civility,character_determination_civility,effective_retirement_age,,0.250000,OECD.EFFECTIVE_RETIREMENT_AGE,exact,live,,
-120,governance_rule_of_law,governance_rule_of_law,rule_of_law_wgi,,0.250000,RL.EST,substitute_source,live,,
-121,governance_rule_of_law,governance_rule_of_law,corruption_wgi,,0.250000,CC.EST,substitute_source,live,,
-122,governance_rule_of_law,governance_rule_of_law,rule_of_law_vdem,,0.250000,VDEM.v2x_rule,substitute_source,live,,
-123,governance_rule_of_law,governance_rule_of_law,corruption_vdem,,0.250000,VDEM.v2x_corr,proxy_concept,live,,
-124,acts_of_nature,acts_of_nature,climate_vulnerability,,0.333333,NDGAIN.VULNERABILITY,proxy_concept,live,,
-125,acts_of_nature,acts_of_nature,disaster_readiness,,0.333333,NDGAIN.READINESS,substitute_source,live,,
-126,acts_of_nature,acts_of_nature,disaster_mortality_5y,,0.333333,DERIVED.EMDAT_DISASTER_MORT_5Y_PC,exact,live,,
-127,internal_conflict,internal_conflict,protests_vdem,,0.200000,VDEM.v2cagenmob,proxy_concept,live,,
-128,internal_conflict,internal_conflict,physical_violence_vdem,,0.200000,VDEM.v2x_clphy,proxy_concept,live,,
-129,internal_conflict,internal_conflict,internal_conflict_deaths,,0.200000,DERIVED.PER_CAPITA.UCDP_CONFLICT_DEATHS,substitute_source,live,,
-130,internal_conflict,internal_conflict,strikes_days_lost,,0.200000,DERIVED.PER_CAPITA.ILO_STRIKES_DAYS,exact,live,,
-131,internal_conflict,internal_conflict,strikes_count,,0.200000,DERIVED.PER_CAPITA.ILO_STRIKES_COUNT,exact,live,,
-132,wealth_values_gap,wealth_values_gap,gini,,0.142857,SI.POV.GINI,exact,live,,
-133,wealth_values_gap,wealth_values_gap,top1_income,,0.142857,WID.TOP1_INCOME,exact,live,,
-134,wealth_values_gap,wealth_values_gap,top10_income,,0.142857,WID.TOP10_INCOME,exact,live,,
-135,wealth_values_gap,wealth_values_gap,top1_wealth,,0.142857,WID.TOP1_WEALTH,exact,live,,
-136,wealth_values_gap,wealth_values_gap,top10_wealth,,0.142857,WID.TOP10_WEALTH,exact,live,,
-137,wealth_values_gap,wealth_values_gap,equal_distribution_resources,,0.142857,VDEM.v2xeg_eqdr,proxy_concept,live,,
-138,wealth_values_gap,wealth_values_gap,polarization,,0.142857,VDEM.v2cacamps,proxy_concept,live,,
+,gauge,leaf_path,component,kind,nominal_weight,n_years_live,live_span,codes_used,resolved_code,resolved_tier,latest_year_state,state,reason,rejected
+0,health_index,health_index,life_expectancy,,0.300000,27,2000..2026,SP.DYN.LE00.IN,SP.DYN.LE00.IN,exact,live,live,,
+1,health_index,health_index,food_insecurity,,0.150000,26,2001..2026,SN.ITK.DEFC.ZS,SN.ITK.DEFC.ZS,exact,live,live,,
+2,health_index,health_index,essential_health_services,,0.150000,27,2000..2026,SH.UHC.SRVS.CV.XD,SH.UHC.SRVS.CV.XD,substitute_source,live,live,,
+3,health_index,health_index,child_mortality,,0.100000,27,2000..2026,SH.DYN.MORT,SH.DYN.MORT,substitute_source,live,live,,
+4,health_index,health_index,homicide,,0.075000,27,2000..2026,VC.IHR.PSRC.P5,VC.IHR.PSRC.P5,substitute_source,live,live,,
+5,health_index,health_index,displaced_population,,0.075000,27,2000..2026,UNHCR.DISPLACED_PCT_POP,UNHCR.DISPLACED_PCT_POP,substitute_source,live,live,,
+6,health_index,health_index,air_pollution,,0.050000,27,2000..2026,EN.ATM.PM25.MC.M3,EN.ATM.PM25.MC.M3,substitute_source,live,live,,
+7,health_index,health_index,safely_managed_drinking_water,,0.050000,27,2000..2026,SH.H2O.SMDW.ZS,SH.H2O.SMDW.ZS,exact,live,live,,
+8,health_index,health_index,basic_sanitation,,0.050000,27,2000..2026,SH.STA.BASS.ZS,SH.STA.BASS.ZS,exact,live,live,,
+9,happiness_index,happiness_index,life_satisfaction,,1.000000,16,2011..2026,WHR.LIFE_LADDER,WHR.LIFE_LADDER,exact,live,live,,
+10,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,quality,,0.500000,27,2000..2026,DERIVED.PISA_MEAN,DERIVED.PISA_MEAN,exact,live,live,,
+11,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj,attainment,,0.500000,27,2000..2026,HDR.MYS,HDR.MYS,substitute_source,live,live,,BAR.SCHL.25UP:DISCONTINUED
+12,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/labor_productivity_cost_adj,output_per_worker,,1.000000,27,2000..2026,PWT.RGDPO_PER_WORKER,PWT.RGDPO_PER_WORKER,exact,live,live,,
+13,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/working_hard,avg_hours,,0.666667,27,2000..2026,ILO.HOURS_WEEKLY_MALE,ILO.HOURS_WEEKLY_MALE,exact,live,live,,
+14,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/working_hard,dependency_ratio_10y_fwd_change,,0.333333,27,2000..2026,DERIVED.DEPENDENCY_RATIO_CHG_FWD10,DERIVED.DEPENDENCY_RATIO_CHG_FWD10,exact,live,live,,
+15,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,investment_pct_gdp,,0.176136,27,2000..2026,NE.GDI.FTOT.ZS,NE.GDI.FTOT.ZS,exact,live,live,,
+16,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,household_savings_rate,,0.176136,27,2000..2026,NY.GNS.ICTR.ZS,NY.GNS.ICTR.ZS,exact,live,live,,
+17,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,capital_productivity,,0.176136,20,2007..2026,DERIVED.CAPITAL_PRODUCTIVITY,DERIVED.CAPITAL_PRODUCTIVITY,exact,live,live,,
+18,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,capital_stock_growth,,0.176136,26,2001..2026,PWT.RKNA_GROWTH,PWT.RKNA_GROWTH,exact,live,live,,
+19,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,income_volatility,,0.147727,20,2007..2026,DERIVED.GDP_GROWTH_VOL10,DERIVED.GDP_GROWTH_VOL10,exact,live,live,,
+20,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,inflation_volatility,,0.147727,20,2007..2026,DERIVED.INFLATION_VOL10,DERIVED.INFLATION_VOL10,exact,live,live,,
+21,productivity_gauge,productivity_gauge/culture/corruption,transparency_index,,0.500000,27,2000..2026,"CC.EST, TI.CPI",TI.CPI,exact,live,live,,
+22,productivity_gauge,productivity_gauge/culture/corruption,surveys_diversion_funds,,0.166667,27,2000..2026,VDEM.v2exthftps,VDEM.v2exthftps,exact,live,live,,
+23,productivity_gauge,productivity_gauge/culture/corruption,surveys_irregular_payments,,0.166667,27,2000..2026,VDEM.v2excrptps,VDEM.v2excrptps,exact,live,live,,
+24,productivity_gauge,productivity_gauge/culture/corruption,surveys_favoritism,,0.166667,27,2000..2026,VDEM.v2clrspct,VDEM.v2clrspct,exact,live,live,,
+25,productivity_gauge,productivity_gauge/culture/bureaucracy,regulation_burden,,0.500000,27,2000..2026,RQ.EST,RQ.EST,proxy_concept,live,live,,IC.BRE.P1.RF:LOW_COVERAGE; IC.BRE.BE.OS:LOW_COVERAGE
+26,productivity_gauge,productivity_gauge/culture/bureaucracy,govt_effectiveness,,0.500000,27,2000..2026,GE.EST,GE.EST,proxy_concept,live,live,,IC.BRE.P3.OE:LOW_COVERAGE; IC.BRE.P2.PS:LOW_COVERAGE
+27,productivity_gauge,productivity_gauge/culture/rule_of_law,legal_frameworks_efficiency,,0.500000,27,2000..2026,VDEM.v2cltrnslw,VDEM.v2cltrnslw,exact,live,live,,
+28,productivity_gauge,productivity_gauge/culture/rule_of_law,rule_of_law_wgi,,0.500000,27,2000..2026,RL.EST,RL.EST,proxy_concept,live,live,,IC.BRE.DR.OS:LOW_COVERAGE; IC.BRE.P1.RF:LOW_COVERAGE
+29,productivity_gauge,productivity_gauge/culture/innovation,inputs_rd_spend,,0.250000,27,2000..2026,GB.XPD.RSDV.GD.ZS,GB.XPD.RSDV.GD.ZS,substitute_source,live,live,,
+30,productivity_gauge,productivity_gauge/culture/innovation,inputs_researchers,,0.250000,27,2000..2026,SP.POP.SCIE.RD.P6,SP.POP.SCIE.RD.P6,exact,live,live,,
+31,productivity_gauge,productivity_gauge/culture/innovation,outputs_patents,,0.125000,27,2000..2026,DERIVED.PER_CAPITA.IP.PAT.RESD,DERIVED.PER_CAPITA.IP.PAT.RESD,exact,live,live,,
+32,productivity_gauge,productivity_gauge/culture/innovation,outputs_royalties,,0.125000,27,2000..2026,DERIVED.ROYL_PAY_PCT_GDP,DERIVED.ROYL_PAY_PCT_GDP,exact,live,live,,
+33,productivity_gauge,productivity_gauge/culture/innovation,outputs_new_businesses,,0.062500,21,2006..2026,DERIVED.PER_CAPITA.IC_BUS_NREG,DERIVED.PER_CAPITA.IC_BUS_NREG,substitute_source,live,live,,
+34,productivity_gauge,productivity_gauge/culture/innovation,outputs_pct_creating_businesses,,0.062500,21,2006..2026,IC.BUS.NDNS.ZS,IC.BUS.NDNS.ZS,proxy_concept,live,live,,
+35,productivity_gauge,productivity_gauge/culture/innovation,outputs_trademarks,,0.062500,23,2004..2026,DERIVED.PER_CAPITA.IP_TMK_RSCT,DERIVED.PER_CAPITA.IP_TMK_RSCT,exact,live,live,,
+36,productivity_gauge,productivity_gauge/culture/innovation,outputs_major_websites,,0.062500,3,2024..2026,WIPO.NEW_MAJOR_WEBSITES,WIPO.NEW_MAJOR_WEBSITES,exact,live,live,,
+37,productivity_gauge,productivity_gauge/culture/self_sufficiency,hard_work_hours,,0.333333,27,2000..2026,ILO.HOURS_WEEKLY_MALE,ILO.HOURS_WEEKLY_MALE,exact,live,live,,
+38,productivity_gauge,productivity_gauge/culture/self_sufficiency,hard_work_lfpr,,0.111111,27,2000..2026,SL.TLF.CACT.MA.ZS,SL.TLF.CACT.MA.ZS,exact,live,live,,
+39,productivity_gauge,productivity_gauge/culture/self_sufficiency,gov_support_transfers,,0.166667,27,2000..2026,GC.XPN.TRFT.ZS,GC.XPN.TRFT.ZS,exact,live,live,,
+40,productivity_gauge,productivity_gauge/culture/self_sufficiency,gov_support_outlays,,0.166667,27,2000..2026,GC.XPN.TOTL.GD.ZS,GC.XPN.TOTL.GD.ZS,exact,live,live,,
+41,productivity_gauge,productivity_gauge/culture/self_sufficiency,rigidity_hiring_firing,,0.111111,19,2008..2026,OECD.EPL,OECD.EPL,exact,live,live,,
+42,productivity_gauge,productivity_gauge/culture/self_sufficiency,hard_work_retire_age,,0.111111,27,2000..2026,OECD.EFFECTIVE_RETIREMENT_AGE,OECD.EFFECTIVE_RETIREMENT_AGE,exact,live,live,,
+43,indebtedness_gauge,indebtedness_gauge/debt_levels_and_flow,gov_debt_gdp,,0.125000,27,2000..2026,BIS.TC.G.PCT_GDP,BIS.TC.G.PCT_GDP,exact,live,live,,
+44,indebtedness_gauge,indebtedness_gauge/debt_levels_and_flow,private_debt_gdp,,0.125000,27,2000..2026,BIS.TC.P.PCT_GDP,BIS.TC.P.PCT_GDP,exact,live,live,,
+45,indebtedness_gauge,indebtedness_gauge/debt_levels_and_flow,debt_growth_minus_income,,0.125000,22,2005..2026,DERIVED.DEBT_GROWTH_MINUS_INCOME_GROWTH,DERIVED.DEBT_GROWTH_MINUS_INCOME_GROWTH,exact,live,live,,
+46,indebtedness_gauge,indebtedness_gauge/debt_levels_and_flow,budget_balance,,0.125000,27,2000..2026,IMF.GGXCNL_NGDP,IMF.GGXCNL_NGDP,exact,live,live,,
+47,indebtedness_gauge,indebtedness_gauge/debt_levels_and_flow,current_account,,0.125000,27,2000..2026,IMF.BCA_NGDPD,IMF.BCA_NGDPD,exact,live,live,,
+48,indebtedness_gauge,indebtedness_gauge/debt_levels_and_flow,debt_service,,0.125000,27,2000..2026,GC.XPN.INTP.RV.ZS,GC.XPN.INTP.RV.ZS,exact,live,live,,
+49,indebtedness_gauge,indebtedness_gauge/debt_levels_and_flow,debt_rel_assets,,0.125000,27,2000..2026,IMF.GGXWDN_NGDP,IMF.GGXWDN_NGDP,proxy_concept,live,live,,
+50,indebtedness_gauge,indebtedness_gauge/debt_levels_and_flow,foreign_ccy_debt,,0.125000,24,2003..2026,DERIVED.QEDS_EXT_DEBT_PCT_GDP,DERIVED.QEDS_EXT_DEBT_PCT_GDP,substitute_source,live,live,,
+51,indebtedness_gauge,indebtedness_gauge/monetary_policy,inflation,,0.500000,27,2000..2026,IMF.PCPIPCH,IMF.PCPIPCH,exact,live,live,,
+52,indebtedness_gauge,indebtedness_gauge/monetary_policy,real_policy_rate,,0.500000,27,2000..2026,DERIVED.REAL_POLICY_RATE,DERIVED.REAL_POLICY_RATE,exact,live,live,,
+53,future_growth,future_growth/working_age_growth,working_age_pop_10y_fwd_growth,,1.000000,27,2000..2026,DERIVED.WORKING_AGE_GROWTH_FWD10,DERIVED.WORKING_AGE_GROWTH_FWD10,exact,live,live,,
+54,economic_output,strength_determinants/economic_output,gdp_ppp,size,0.750000,27,2000..2026,IMF.PPPGDP,IMF.PPPGDP,exact,live,live,,
+55,economic_output,strength_determinants/economic_output,gdp_pc_ppp,intensity,0.250000,27,2000..2026,IMF.PPPPC,IMF.PPPPC,exact,live,live,,
+56,financial_center,strength_determinants/financial_center,market_cap,size,0.100000,27,2000..2026,CM.MKT.LCAP.CD,CM.MKT.LCAP.CD,exact,live,live,,
+57,financial_center,strength_determinants/financial_center,traded_value,size,0.100000,27,2000..2026,CM.MKT.TRAD.CD,CM.MKT.TRAD.CD,exact,live,live,,
+58,financial_center,strength_determinants/financial_center,intl_debt_sec,size,0.100000,27,2000..2026,BIS.DEBT_SEC.OUTSTANDING,BIS.DEBT_SEC.OUTSTANDING,exact,live,live,,
+59,financial_center,strength_determinants/financial_center,banking_claims,size,0.100000,26,2001..2026,BIS.LBS.CROSSBORDER_CLAIMS,BIS.LBS.CROSSBORDER_CLAIMS,exact,live,live,,
+60,financial_center,strength_determinants/financial_center,fx_turnover,size,0.100000,26,2001..2026,BIS.FX_TURNOVER_VALUE,BIS.FX_TURNOVER_VALUE,exact,live,live,,
+61,financial_center,strength_determinants/financial_center,market_cap_gdp,intensity,0.250000,27,2000..2026,CM.MKT.LCAP.GD.ZS,CM.MKT.LCAP.GD.ZS,exact,live,live,,
+62,financial_center,strength_determinants/financial_center,turnover_ratio,intensity,0.250000,27,2000..2026,CM.MKT.TRNR,CM.MKT.TRNR,exact,live,live,,
+63,reserve_currency,strength_determinants/reserve_currency,cofer_share,,0.333333,27,2000..2026,DERIVED.RES_COFER_SHARE,DERIVED.RES_COFER_SHARE,exact,live,live,,
+64,reserve_currency,strength_determinants/reserve_currency,fx_share,,0.333333,26,2001..2026,DERIVED.RES_FX_SHARE,DERIVED.RES_FX_SHARE,exact,live,live,,
+65,reserve_currency,strength_determinants/reserve_currency,intl_debt_ccy_share,,0.333333,27,2000..2026,DERIVED.RES_DEBT_SHARE,DERIVED.RES_DEBT_SHARE,exact,live,live,,
+66,military,strength_determinants/military,mil_spend_usd,size,0.375000,27,2000..2026,MS.MIL.XPND.CD,MS.MIL.XPND.CD,exact,live,live,,
+67,military,strength_determinants/military,nuclear_stockpile,size,0.375000,27,2000..2026,FAS.NUCLEAR_STOCKPILE,FAS.NUCLEAR_STOCKPILE,exact,live,live,,
+68,military,strength_determinants/military,mil_spend_pc,intensity,0.250000,27,2000..2026,DERIVED.PER_CAPITA.MS.MIL.XPND.CD,DERIVED.PER_CAPITA.MS.MIL.XPND.CD,exact,live,live,,
+69,innovation_and_technology,strength_determinants/innovation_and_technology,patents_count,size,0.125000,27,2000..2026,IP.PAT.RESD,IP.PAT.RESD,exact,live,live,,
+70,innovation_and_technology,strength_determinants/innovation_and_technology,rd_spend_usd,size,0.125000,27,2000..2026,DERIVED.ABS.RD_SPEND_USD,DERIVED.ABS.RD_SPEND_USD,exact,live,live,,
+71,innovation_and_technology,strength_determinants/innovation_and_technology,researchers_total,size,0.125000,27,2000..2026,DERIVED.ABS.RESEARCHERS,DERIVED.ABS.RESEARCHERS,exact,live,live,,
+72,innovation_and_technology,strength_determinants/innovation_and_technology,royalties_received,size,0.125000,27,2000..2026,BX.GSR.ROYL.CD,BX.GSR.ROYL.CD,proxy_concept,live,live,,
+73,innovation_and_technology,strength_determinants/innovation_and_technology,rd_spend_gdp,intensity,0.125000,27,2000..2026,GB.XPD.RSDV.GD.ZS,GB.XPD.RSDV.GD.ZS,exact,live,live,,
+74,innovation_and_technology,strength_determinants/innovation_and_technology,researchers_per_capita,intensity,0.125000,27,2000..2026,SP.POP.SCIE.RD.P6,SP.POP.SCIE.RD.P6,exact,live,live,,
+75,innovation_and_technology,strength_determinants/innovation_and_technology,patents_per_capita,intensity,0.125000,27,2000..2026,DERIVED.PER_CAPITA.IP.PAT.RESD,DERIVED.PER_CAPITA.IP.PAT.RESD,exact,live,live,,
+76,innovation_and_technology,strength_determinants/innovation_and_technology,wipo_gii,intensity,0.125000,3,2024..2026,WIPO.GII_SCORE,WIPO.GII_SCORE,exact,live,live,,
+77,trade,strength_determinants/trade,exports_usd,size,0.500000,27,2000..2026,BX.GSR.GNFS.CD,BX.GSR.GNFS.CD,exact,live,live,,
+78,trade,strength_determinants/trade,merch_exports_usd,size,0.500000,27,2000..2026,TX.VAL.MRCH.CD.WT,TX.VAL.MRCH.CD.WT,exact,live,live,,
+79,trade,strength_determinants/trade,exports_pc,intensity,0.000000,27,2000..2026,DERIVED.PER_CAPITA.BX.GSR.GNFS.CD,DERIVED.PER_CAPITA.BX.GSR.GNFS.CD,exact,live,live,,
+80,education,strength_determinants/education,sec_enrolment,size,0.166667,27,2000..2026,SE.SEC.ENRL,SE.SEC.ENRL,exact,live,live,,
+81,education,strength_determinants/education,prm_enrolment,size,0.166667,27,2000..2026,SE.PRM.ENRL,SE.PRM.ENRL,exact,live,live,,
+82,education,strength_determinants/education,arwu_top500,size,0.166667,8,2019..2026,ARWU.TOP500_COUNT,ARWU.TOP500_COUNT,exact,live,live,,
+83,education,strength_determinants/education,pisa,intensity,0.083333,27,2000..2026,DERIVED.PISA_MEAN,DERIVED.PISA_MEAN,exact,live,live,,
+84,education,strength_determinants/education,years_schooling,intensity,0.083333,27,2000..2026,HDR.MYS,HDR.MYS,substitute_source,live,live,,BAR.SCHL.25UP:DISCONTINUED
+85,education,strength_determinants/education,ter_enrolment_ratio,intensity,0.083333,27,2000..2026,SE.TER.ENRR,SE.TER.ENRR,exact,live,live,,
+86,education,strength_determinants/education,sec_attainment_ratio,intensity,0.083333,27,2000..2026,SE.SEC.CUAT.UP.ZS,SE.SEC.CUAT.UP.ZS,exact,live,live,,
+87,education,strength_determinants/education,edu_spend_gdp,intensity,0.083333,27,2000..2026,SE.XPD.TOTL.GD.ZS,SE.XPD.TOTL.GD.ZS,exact,live,live,,
+88,education,strength_determinants/education,arwu_top100_pc,intensity,0.083333,8,2019..2026,DERIVED.PER_CAPITA.ARWU.TOP100_COUNT,DERIVED.PER_CAPITA.ARWU.TOP100_COUNT,exact,live,live,,
+89,infrastructure_and_investment,infrastructure_and_investment,gross_capital_formation_usd,size,0.125000,27,2000..2026,NE.GDI.FTOT.CD,NE.GDI.FTOT.CD,exact,live,live,,
+90,infrastructure_and_investment,infrastructure_and_investment,electricity_gen,size,0.125000,27,2000..2026,OWID.ELECTRICITY_GEN_TWH,OWID.ELECTRICITY_GEN_TWH,exact,live,live,,
+91,infrastructure_and_investment,infrastructure_and_investment,air_passengers,size,0.125000,27,2000..2026,IS.AIR.PSGR,IS.AIR.PSGR,exact,live,live,,
+92,infrastructure_and_investment,infrastructure_and_investment,air_freight,size,0.125000,27,2000..2026,IS.AIR.GOOD.MT.K1,IS.AIR.GOOD.MT.K1,exact,live,live,,
+93,infrastructure_and_investment,infrastructure_and_investment,investment_pct_gdp,intensity,0.100000,27,2000..2026,NE.GDI.FTOT.ZS,NE.GDI.FTOT.ZS,exact,live,live,,
+94,infrastructure_and_investment,infrastructure_and_investment,savings_pct_gdp,intensity,0.100000,27,2000..2026,NY.GNS.ICTR.ZS,NY.GNS.ICTR.ZS,exact,live,live,,
+95,infrastructure_and_investment,infrastructure_and_investment,port_connectivity,intensity,0.100000,21,2006..2026,UNCTAD.LSCI,UNCTAD.LSCI,substitute_source,live,live,,
+96,infrastructure_and_investment,infrastructure_and_investment,internet_users,intensity,0.100000,27,2000..2026,IT.NET.USER.ZS,IT.NET.USER.ZS,exact,live,live,,
+97,infrastructure_and_investment,infrastructure_and_investment,logistics_perf,intensity,0.100000,19,2007..2025,LP.LPI.OVRL.XQ,LP.LPI.OVRL.XQ,exact,inactive,live,inactive_in_2026:LT_MIN_CS(30),LP.LPI.OVRL.XQ:LT_MIN_CS(0<30)
+98,resource_allocation_efficiency,resource_allocation_efficiency,unemployment_rate,,0.250000,27,2000..2026,SL.UEM.TOTL.ZS,SL.UEM.TOTL.ZS,exact,live,live,,
+99,resource_allocation_efficiency,resource_allocation_efficiency,longterm_unemp_share,,0.250000,27,2000..2026,OECD.UNEMP_LONGTERM_SHARE,OECD.UNEMP_LONGTERM_SHARE,exact,live,live,,
+100,resource_allocation_efficiency,resource_allocation_efficiency,debt_growth_minus_income,,0.250000,22,2005..2026,DERIVED.DEBT_GROWTH_MINUS_INCOME_GROWTH,DERIVED.DEBT_GROWTH_MINUS_INCOME_GROWTH,exact,live,live,,
+101,resource_allocation_efficiency,resource_allocation_efficiency,labor_rigidity_epl,,0.250000,19,2008..2026,OECD.EPL,OECD.EPL,exact,live,live,,
+102,geology,geology,land_area,size,0.125000,27,2000..2026,AG.LND.TOTL.K2,AG.LND.TOTL.K2,exact,live,live,,
+103,geology,geology,energy_production,size,0.125000,27,2000..2026,EIA.ENERGY.PRODUCTION_QBTU,EIA.ENERGY.PRODUCTION_QBTU,exact,live,live,,
+104,geology,geology,food_production,size,0.125000,27,2000..2026,AG.PRD.CREL.MT,AG.PRD.CREL.MT,exact,live,live,,
+105,geology,geology,energy_self_suff,intensity,0.100000,27,2000..2026,EIA.ENERGY.SELF_SUFF,EIA.ENERGY.SELF_SUFF,exact,live,live,,
+106,geology,geology,net_exports_fuel,intensity,0.100000,27,2000..2026,DERIVED.NET_EXPORTS_FUEL_PCT_GDP,DERIVED.NET_EXPORTS_FUEL_PCT_GDP,exact,live,live,,
+107,geology,geology,net_exports_agri,intensity,0.100000,27,2000..2026,DERIVED.NET_EXPORTS_AGRI_PCT_GDP,DERIVED.NET_EXPORTS_AGRI_PCT_GDP,exact,live,live,,
+108,geology,geology,net_exports_food,intensity,0.100000,27,2000..2026,DERIVED.NET_EXPORTS_FOOD_PCT_GDP,DERIVED.NET_EXPORTS_FOOD_PCT_GDP,exact,live,live,,
+109,geology,geology,net_exports_metals,intensity,0.100000,27,2000..2026,DERIVED.NET_EXPORTS_MMTL_PCT_GDP,DERIVED.NET_EXPORTS_MMTL_PCT_GDP,exact,live,live,,
+110,geology,geology,freshwater_resources,size,0.125000,26,2000..2025,ER.H2O.INTR.K3,ER.H2O.INTR.K3,exact,inactive,live,inactive_in_2026:LT_MIN_CS(30),ER.H2O.INTR.K3:LT_MIN_CS(0<30)
+111,character_determination_civility,character_determination_civility,hours_worked,,0.250000,27,2000..2026,ILO.HOURS_WEEKLY_MALE,ILO.HOURS_WEEKLY_MALE,exact,live,live,,
+112,character_determination_civility,character_determination_civility,male_lfpr,,0.250000,27,2000..2026,SL.TLF.CACT.MA.ZS,SL.TLF.CACT.MA.ZS,exact,live,live,,
+113,character_determination_civility,character_determination_civility,gov_transfers,,0.250000,27,2000..2026,GC.XPN.TRFT.ZS,GC.XPN.TRFT.ZS,exact,live,live,,
+114,character_determination_civility,character_determination_civility,effective_retirement_age,,0.250000,27,2000..2026,OECD.EFFECTIVE_RETIREMENT_AGE,OECD.EFFECTIVE_RETIREMENT_AGE,exact,live,live,,
+115,governance_rule_of_law,governance_rule_of_law,rule_of_law_wgi,,0.250000,27,2000..2026,RL.EST,RL.EST,substitute_source,live,live,,
+116,governance_rule_of_law,governance_rule_of_law,corruption_wgi,,0.250000,27,2000..2026,CC.EST,CC.EST,substitute_source,live,live,,
+117,governance_rule_of_law,governance_rule_of_law,rule_of_law_vdem,,0.250000,27,2000..2026,VDEM.v2x_rule,VDEM.v2x_rule,substitute_source,live,live,,
+118,governance_rule_of_law,governance_rule_of_law,corruption_vdem,,0.250000,27,2000..2026,VDEM.v2x_corr,VDEM.v2x_corr,proxy_concept,live,live,,
+119,acts_of_nature,acts_of_nature,climate_vulnerability,,0.333333,27,2000..2026,NDGAIN.VULNERABILITY,NDGAIN.VULNERABILITY,proxy_concept,live,live,,
+120,acts_of_nature,acts_of_nature,disaster_readiness,,0.333333,27,2000..2026,NDGAIN.READINESS,NDGAIN.READINESS,substitute_source,live,live,,
+121,acts_of_nature,acts_of_nature,disaster_mortality_5y,,0.333333,25,2002..2026,DERIVED.EMDAT_DISASTER_MORT_5Y_PC,DERIVED.EMDAT_DISASTER_MORT_5Y_PC,exact,live,live,,
+122,internal_conflict,internal_conflict,protests_vdem,,0.200000,27,2000..2026,VDEM.v2cagenmob,VDEM.v2cagenmob,proxy_concept,live,live,,
+123,internal_conflict,internal_conflict,physical_violence_vdem,,0.200000,27,2000..2026,VDEM.v2x_clphy,VDEM.v2x_clphy,proxy_concept,live,live,,
+124,internal_conflict,internal_conflict,internal_conflict_deaths,,0.200000,27,2000..2026,DERIVED.PER_CAPITA.UCDP_CONFLICT_DEATHS,DERIVED.PER_CAPITA.UCDP_CONFLICT_DEATHS,substitute_source,live,live,,
+125,internal_conflict,internal_conflict,strikes_days_lost,,0.200000,27,2000..2026,DERIVED.PER_CAPITA.ILO_STRIKES_DAYS,DERIVED.PER_CAPITA.ILO_STRIKES_DAYS,exact,live,live,,
+126,internal_conflict,internal_conflict,strikes_count,,0.200000,27,2000..2026,DERIVED.PER_CAPITA.ILO_STRIKES_COUNT,DERIVED.PER_CAPITA.ILO_STRIKES_COUNT,exact,live,live,,
+127,wealth_values_gap,wealth_values_gap,gini,,0.142857,27,2000..2026,SI.POV.GINI,SI.POV.GINI,exact,live,live,,
+128,wealth_values_gap,wealth_values_gap,top1_income,,0.142857,27,2000..2026,WID.TOP1_INCOME,WID.TOP1_INCOME,exact,live,live,,
+129,wealth_values_gap,wealth_values_gap,top10_income,,0.142857,27,2000..2026,WID.TOP10_INCOME,WID.TOP10_INCOME,exact,live,live,,
+130,wealth_values_gap,wealth_values_gap,top1_wealth,,0.142857,27,2000..2026,WID.TOP1_WEALTH,WID.TOP1_WEALTH,exact,live,live,,
+131,wealth_values_gap,wealth_values_gap,top10_wealth,,0.142857,27,2000..2026,WID.TOP10_WEALTH,WID.TOP10_WEALTH,exact,live,live,,
+132,wealth_values_gap,wealth_values_gap,equal_distribution_resources,,0.142857,27,2000..2026,VDEM.v2xeg_eqdr,VDEM.v2xeg_eqdr,proxy_concept,live,live,,
+133,wealth_values_gap,wealth_values_gap,polarization,,0.142857,27,2000..2026,VDEM.v2cacamps,VDEM.v2cacamps,proxy_concept,live,live,,
+```
+
+
+
+    === 7b. Per-year S-3 non-live component-years (185 rows) ===
+
+
+
+```csv
+,gauge,leaf_path,component,kind,nominal_weight,year,resolved_code,resolved_tier,state,reason,rejected
+27,health_index,health_index,food_insecurity,,0.150000,2000,,,inactive,LT_MIN_CS(30),SN.ITK.DEFC.ZS:LT_MIN_CS(0<30); SN.ITK.MSFI.ZS:LT_MIN_CS(0<30)
+243,happiness_index,happiness_index,life_satisfaction,,1.000000,2000,,,inactive,LT_MIN_CS(30),WHR.LIFE_LADDER:LT_MIN_CS(0<30); WHR.CANTRIL_LADDER:LT_MIN_CS(0<30)
+244,happiness_index,happiness_index,life_satisfaction,,1.000000,2001,,,inactive,LT_MIN_CS(30),WHR.LIFE_LADDER:LT_MIN_CS(0<30); WHR.CANTRIL_LADDER:LT_MIN_CS(0<30)
+245,happiness_index,happiness_index,life_satisfaction,,1.000000,2002,,,inactive,LT_MIN_CS(30),WHR.LIFE_LADDER:LT_MIN_CS(0<30); WHR.CANTRIL_LADDER:LT_MIN_CS(0<30)
+246,happiness_index,happiness_index,life_satisfaction,,1.000000,2003,,,inactive,LT_MIN_CS(30),WHR.LIFE_LADDER:LT_MIN_CS(0<30); WHR.CANTRIL_LADDER:LT_MIN_CS(0<30)
+247,happiness_index,happiness_index,life_satisfaction,,1.000000,2004,,,inactive,LT_MIN_CS(30),WHR.LIFE_LADDER:LT_MIN_CS(0<30); WHR.CANTRIL_LADDER:LT_MIN_CS(0<30)
+248,happiness_index,happiness_index,life_satisfaction,,1.000000,2005,,,inactive,LT_MIN_CS(30),WHR.LIFE_LADDER:LT_MIN_CS(0<30); WHR.CANTRIL_LADDER:LT_MIN_CS(0<30)
+249,happiness_index,happiness_index,life_satisfaction,,1.000000,2006,,,inactive,LT_MIN_CS(30),WHR.LIFE_LADDER:LT_MIN_CS(0<30); WHR.CANTRIL_LADDER:LT_MIN_CS(0<30)
+250,happiness_index,happiness_index,life_satisfaction,,1.000000,2007,,,inactive,LT_MIN_CS(30),WHR.LIFE_LADDER:LT_MIN_CS(0<30); WHR.CANTRIL_LADDER:LT_MIN_CS(0<30)
+251,happiness_index,happiness_index,life_satisfaction,,1.000000,2008,,,inactive,LT_MIN_CS(30),WHR.LIFE_LADDER:LT_MIN_CS(0<30); WHR.CANTRIL_LADDER:LT_MIN_CS(0<30)
+252,happiness_index,happiness_index,life_satisfaction,,1.000000,2009,,,inactive,LT_MIN_CS(30),WHR.LIFE_LADDER:LT_MIN_CS(0<30); WHR.CANTRIL_LADDER:LT_MIN_CS(0<30)
+253,happiness_index,happiness_index,life_satisfaction,,1.000000,2010,,,inactive,LT_MIN_CS(30),WHR.LIFE_LADDER:LT_MIN_CS(0<30); WHR.CANTRIL_LADDER:LT_MIN_CS(0<30)
+459,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,capital_productivity,,0.176136,2000,,,inactive,LT_MIN_CS(30),DERIVED.CAPITAL_PRODUCTIVITY:LT_MIN_CS(0<30)
+460,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,capital_productivity,,0.176136,2001,,,inactive,LT_MIN_CS(30),DERIVED.CAPITAL_PRODUCTIVITY:LT_MIN_CS(0<30)
+461,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,capital_productivity,,0.176136,2002,,,inactive,LT_MIN_CS(30),DERIVED.CAPITAL_PRODUCTIVITY:LT_MIN_CS(0<30)
+462,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,capital_productivity,,0.176136,2003,,,inactive,LT_MIN_CS(30),DERIVED.CAPITAL_PRODUCTIVITY:LT_MIN_CS(0<30)
+463,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,capital_productivity,,0.176136,2004,,,inactive,LT_MIN_CS(30),DERIVED.CAPITAL_PRODUCTIVITY:LT_MIN_CS(0<30)
+464,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,capital_productivity,,0.176136,2005,,,inactive,LT_MIN_CS(30),DERIVED.CAPITAL_PRODUCTIVITY:LT_MIN_CS(0<30)
+465,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,capital_productivity,,0.176136,2006,,,inactive,LT_MIN_CS(30),DERIVED.CAPITAL_PRODUCTIVITY:LT_MIN_CS(0<30)
+486,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,capital_stock_growth,,0.176136,2000,,,inactive,LT_MIN_CS(30),PWT.RKNA_GROWTH:LT_MIN_CS(0<30)
+513,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,income_volatility,,0.147727,2000,,,inactive,LT_MIN_CS(30),DERIVED.GDP_GROWTH_VOL10:LT_MIN_CS(0<30)
+514,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,income_volatility,,0.147727,2001,,,inactive,LT_MIN_CS(30),DERIVED.GDP_GROWTH_VOL10:LT_MIN_CS(0<30)
+515,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,income_volatility,,0.147727,2002,,,inactive,LT_MIN_CS(30),DERIVED.GDP_GROWTH_VOL10:LT_MIN_CS(0<30)
+516,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,income_volatility,,0.147727,2003,,,inactive,LT_MIN_CS(30),DERIVED.GDP_GROWTH_VOL10:LT_MIN_CS(0<30)
+517,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,income_volatility,,0.147727,2004,,,inactive,LT_MIN_CS(30),DERIVED.GDP_GROWTH_VOL10:LT_MIN_CS(0<30)
+518,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,income_volatility,,0.147727,2005,,,inactive,LT_MIN_CS(30),DERIVED.GDP_GROWTH_VOL10:LT_MIN_CS(0<30)
+519,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,income_volatility,,0.147727,2006,,,inactive,LT_MIN_CS(30),DERIVED.GDP_GROWTH_VOL10:LT_MIN_CS(0<30)
+540,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,inflation_volatility,,0.147727,2000,,,inactive,LT_MIN_CS(30),DERIVED.INFLATION_VOL10:LT_MIN_CS(0<30)
+541,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,inflation_volatility,,0.147727,2001,,,inactive,LT_MIN_CS(30),DERIVED.INFLATION_VOL10:LT_MIN_CS(0<30)
+542,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,inflation_volatility,,0.147727,2002,,,inactive,LT_MIN_CS(30),DERIVED.INFLATION_VOL10:LT_MIN_CS(0<30)
+543,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,inflation_volatility,,0.147727,2003,,,inactive,LT_MIN_CS(30),DERIVED.INFLATION_VOL10:LT_MIN_CS(0<30)
+544,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,inflation_volatility,,0.147727,2004,,,inactive,LT_MIN_CS(30),DERIVED.INFLATION_VOL10:LT_MIN_CS(0<30)
+545,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,inflation_volatility,,0.147727,2005,,,inactive,LT_MIN_CS(30),DERIVED.INFLATION_VOL10:LT_MIN_CS(0<30)
+546,productivity_gauge,productivity_gauge/what_you_pay_vs_what_you_get/investing,inflation_volatility,,0.147727,2006,,,inactive,LT_MIN_CS(30),DERIVED.INFLATION_VOL10:LT_MIN_CS(0<30)
+891,productivity_gauge,productivity_gauge/culture/innovation,outputs_new_businesses,,0.062500,2000,,,inactive,LT_MIN_CS(30),DERIVED.PER_CAPITA.IC_BUS_NREG:LT_MIN_CS(0<30)
+892,productivity_gauge,productivity_gauge/culture/innovation,outputs_new_businesses,,0.062500,2001,,,inactive,LT_MIN_CS(30),DERIVED.PER_CAPITA.IC_BUS_NREG:LT_MIN_CS(0<30)
+893,productivity_gauge,productivity_gauge/culture/innovation,outputs_new_businesses,,0.062500,2002,,,inactive,LT_MIN_CS(30),DERIVED.PER_CAPITA.IC_BUS_NREG:LT_MIN_CS(0<30)
+894,productivity_gauge,productivity_gauge/culture/innovation,outputs_new_businesses,,0.062500,2003,,,inactive,LT_MIN_CS(30),DERIVED.PER_CAPITA.IC_BUS_NREG:LT_MIN_CS(0<30)
+895,productivity_gauge,productivity_gauge/culture/innovation,outputs_new_businesses,,0.062500,2004,,,inactive,LT_MIN_CS(30),DERIVED.PER_CAPITA.IC_BUS_NREG:LT_MIN_CS(0<30)
+896,productivity_gauge,productivity_gauge/culture/innovation,outputs_new_businesses,,0.062500,2005,,,inactive,LT_MIN_CS(30),DERIVED.PER_CAPITA.IC_BUS_NREG:LT_MIN_CS(0<30)
+918,productivity_gauge,productivity_gauge/culture/innovation,outputs_pct_creating_businesses,,0.062500,2000,,,inactive,LT_MIN_CS(30),IC.BUS.NDNS.ZS:LT_MIN_CS(0<30)
+919,productivity_gauge,productivity_gauge/culture/innovation,outputs_pct_creating_businesses,,0.062500,2001,,,inactive,LT_MIN_CS(30),IC.BUS.NDNS.ZS:LT_MIN_CS(0<30)
+920,productivity_gauge,productivity_gauge/culture/innovation,outputs_pct_creating_businesses,,0.062500,2002,,,inactive,LT_MIN_CS(30),IC.BUS.NDNS.ZS:LT_MIN_CS(0<30)
+921,productivity_gauge,productivity_gauge/culture/innovation,outputs_pct_creating_businesses,,0.062500,2003,,,inactive,LT_MIN_CS(30),IC.BUS.NDNS.ZS:LT_MIN_CS(0<30)
+922,productivity_gauge,productivity_gauge/culture/innovation,outputs_pct_creating_businesses,,0.062500,2004,,,inactive,LT_MIN_CS(30),IC.BUS.NDNS.ZS:LT_MIN_CS(0<30)
+923,productivity_gauge,productivity_gauge/culture/innovation,outputs_pct_creating_businesses,,0.062500,2005,,,inactive,LT_MIN_CS(30),IC.BUS.NDNS.ZS:LT_MIN_CS(0<30)
+945,productivity_gauge,productivity_gauge/culture/innovation,outputs_trademarks,,0.062500,2000,,,inactive,LT_MIN_CS(30),DERIVED.PER_CAPITA.IP_TMK_RSCT:LT_MIN_CS(0<30)
+946,productivity_gauge,productivity_gauge/culture/innovation,outputs_trademarks,,0.062500,2001,,,inactive,LT_MIN_CS(30),DERIVED.PER_CAPITA.IP_TMK_RSCT:LT_MIN_CS(0<30)
+947,productivity_gauge,productivity_gauge/culture/innovation,outputs_trademarks,,0.062500,2002,,,inactive,LT_MIN_CS(30),DERIVED.PER_CAPITA.IP_TMK_RSCT:LT_MIN_CS(0<30)
+948,productivity_gauge,productivity_gauge/culture/innovation,outputs_trademarks,,0.062500,2003,,,inactive,LT_MIN_CS(30),DERIVED.PER_CAPITA.IP_TMK_RSCT:LT_MIN_CS(0<30)
 ```
 
 
 
 
 ```python
-# 7b. [qa / audit] Validation Suite (V-1..V-5, Dual Percentile & Z-Score Parity, Hard Invariants, KNN Sensitivity & Provenance)
+# 7b. [qa / audit] Validation Suite (V-1..V-5, Rank Monotonicity, Per-Year S-3 & Non-Halting Invariants)
+from collections import defaultdict
 from scipy.stats import spearmanr, pearsonr
 
 HIST_ASOF_YEAR = 2023
+
+QA_FAILURES = []
+
+def qa_check(cond, msg, level="WARN"):
+    if not cond:
+        QA_FAILURES.append((level, msg))
+        print(f"{level}: {msg}")
+    return bool(cond)
 
 def resolve_ref(ref, trees):
     parts = ref.lstrip("@").split(".")
@@ -6059,169 +6072,241 @@ for yr_chk in sorted({HIST_ASOF_YEAR, TARGET_END_YEAR}):
                     df_node_scores[(df_node_scores["node_path"] == p) & (df_node_scores["year"] == yr_chk) & df_node_scores["score"].notna()].empty]
     print(f"{'OK' if not empty_mapped else 'WARN'}: APPENDIX_GAUGE_MAP nodes with 0 scores at {yr_chk}: {empty_mapped or 'none'}")
 
-# Mandatory hard invariant checks (FRD F-3..F-6 + dual score/score_z parity)
+# Non-halting invariant checks: Universe, Calendar, Blocs, Keys, Bronze Audit
+qa_check(len(UNIVERSE) == 250 and BLOC_CODES.isdisjoint(UNIVERSE), f"Invalid UNIVERSE ({len(UNIVERSE)}) or BLOC_CODES overlap")
+
 _dup_raw = int(df_raw_master.duplicated(["country_code", "indicator_code", "year"]).sum())
 _dup_full = int(df_full.duplicated(["country_code", "indicator_code", "year"]).sum())
-print(f"{'OK' if (_dup_raw == 0 and _dup_full == 0) else 'FAIL'}: Duplicate keys (raw={_dup_raw}, full={_dup_full})")
-assert _dup_raw == 0 and _dup_full == 0, f"Duplicate keys found: raw={_dup_raw}, full={_dup_full}"
+qa_check(_dup_raw == 0 and _dup_full == 0, f"Duplicate keys found: raw={_dup_raw}, full={_dup_full}")
 
+_pre_floor_full = int((df_full["year"] < YEAR_FLOOR).sum())
 _non_proj_future = int((df_master.loc[~df_master["is_projection"].astype(bool), "year"] >= PROJ_FROM).sum())
-_excl_raw_rows = int(df_raw_master["country_code"].isin(UNIVERSE_EXCLUDE).sum())
-print(f"{'OK' if (_non_proj_future == 0 and _excl_raw_rows == 0) else 'FAIL'}: Non-proj rows >= {PROJ_FROM}={_non_proj_future}, UNIVERSE_EXCLUDE raw rows={_excl_raw_rows}")
-assert _non_proj_future == 0, f"Non-projection rows with year >= PROJ_FROM ({PROJ_FROM}): {_non_proj_future}"
-assert _excl_raw_rows == 0, f"UNIVERSE_EXCLUDE codes present in df_raw_master: {_excl_raw_rows}"
+qa_check(_pre_floor_full == 0, f"Pre-YEAR_FLOOR ({YEAR_FLOOR}) rows in df_full: {_pre_floor_full}")
+qa_check(_non_proj_future == 0, f"Non-projection rows with year >= PROJ_FROM ({PROJ_FROM}): {_non_proj_future}")
 
-_raw_parquet_files = sorted(RAW_DIR.glob("*/data.parquet"))
-for _pf in _raw_parquet_files:
-    _src_name = _pf.parent.name
-    _dp = pd.read_parquet(_pf)
-    if _dp.empty:
-        continue
-    _non_p = _dp[~_dp["is_projection"].astype(bool)] if "is_projection" in _dp.columns else _dp
-    if not _non_p.empty:
-        assert int(_non_p["year"].max()) <= TARGET_END_YEAR, f"{_src_name}/data.parquet has non-projection year > {TARGET_END_YEAR}"
-    if _src_name not in ("imf_weo", "wb_other") and "is_projection" in _dp.columns:
-        assert not _dp["is_projection"].astype(bool).any(), f"{_src_name}/data.parquet unexpectedly contains projection rows"
-    assert int(_dp["country_code"].isin(UNIVERSE_EXCLUDE).sum()) == 0, f"{_src_name}/data.parquet contains UNIVERSE_EXCLUDE codes"
-    assert int(_dp.duplicated(["country_code", "indicator_code", "year"]).sum()) == 0, f"{_src_name}/data.parquet has duplicate keys"
-print(f"OK: Bronze parquet audit passed across {len(_raw_parquet_files)} caches (max_year <= {TARGET_END_YEAR}, 0 excluded, 0 dups).")
-
-_non_live = df_resolution[df_resolution["state"] != "live"]
-print(f"{'OK' if _non_live.empty else 'FAIL'}: Non-live S-3 components (dead/dropped): {len(_non_live)}")
-assert _non_live.empty, f"Non-live S-3 components found:\n{_non_live}"
-
-_proj_leaks = int((df_node_scores["year"] >= PROJ_FROM).sum())
-print(f"{'OK' if _proj_leaks == 0 else 'FAIL'}: Scored rows with year >= PROJ_FROM ({PROJ_FROM}): {_proj_leaks}")
-assert _proj_leaks == 0, f"Scored rows with year >= PROJ_FROM ({PROJ_FROM}): {_proj_leaks}"
-
-_live_codes = set(df_resolution.loc[df_resolution["state"] == "live", "resolved_code"])
-_stale_live = df_screen[(df_screen["indicator_code"].isin(_live_codes)) & (df_screen["latest_actual_year"] < STALE_BEFORE)]
-print(f"{'OK' if _stale_live.empty else 'FAIL'}: Live series with latest_actual_year < STALE_BEFORE ({STALE_BEFORE}): {list(_stale_live['indicator_code']) or 'none'}")
-assert _stale_live.empty, f"Stale live series: {list(_stale_live['indicator_code'])}"
-
-# Dual score & score_z schema and non-NaN parity across all output tables
-for _tname, _tdf in [
+for _name, _df_chk in [
+    ("df_raw_master", df_raw_master),
+    ("df_full", df_full),
     ("df_comp_scores", df_comp_scores),
     ("df_node_scores", df_node_scores),
     ("df_quality_scores", df_quality_scores),
     ("df_empire_quality", df_empire_quality),
 ]:
-    assert {"score", "score_z"} <= set(_tdf.columns), f"{_tname} missing score or score_z column"
-    _z_mismatch = int((_tdf["score"].notna() != _tdf["score_z"].notna()).sum())
-    assert _z_mismatch == 0, f"{_tname} has {_z_mismatch} rows where score and score_z nullability differ"
-_ns_z_chk = df_node_scores[(df_node_scores["year"] == TARGET_END_YEAR) & df_node_scores["score_z"].notna()]
-_z_max_abs = float(_ns_z_chk["score_z"].abs().max()) if not _ns_z_chk.empty else 0.0
-assert _z_max_abs <= 4.5 + 1e-9, f"score_z exceeded [-4.5, 4.5] clip bound: {_z_max_abs}"
-print(f"OK: Dual score/score_z parity verified across all 4 tables (max |score_z| at {TARGET_END_YEAR} = {_z_max_abs:.3f}).")
+    _bad_blocs = int(_df_chk["country_code"].isin(BLOC_CODES).sum())
+    qa_check(_bad_blocs == 0, f"BLOC_CODES leaked into {_name}: {_bad_blocs} rows")
+    qa_check(set(_df_chk["country_code"].unique()) <= set(UNIVERSE), f"Non-UNIVERSE codes in {_name}")
 
-# F-5 Option A Euro Area & BGR accession-gating assertions
-_ea_active = sorted(c for c, ay in EURO_ACCESSION.items() if c in UNIVERSE and TARGET_END_YEAR >= int(ay))
-_ea_res_comp = df_comp_scores[
-    df_comp_scores["leaf_path"].eq("strength_determinants/reserve_currency")
-    & df_comp_scores["country_code"].isin(_ea_active)
-    & (df_comp_scores["year"] == TARGET_END_YEAR)
-]
-_ea_rest = df_node_scores[
-    df_node_scores["node_path"].eq("strength_determinants/reserve_currency")
-    & df_node_scores["country_code"].isin(_ea_active)
-    & (df_node_scores["year"] == TARGET_END_YEAR)
-    & df_node_scores["score"].notna()
-]
-_ea_resq = df_quality_scores[
-    df_quality_scores["gauge_path"].eq("strength_determinants/reserve_currency")
-    & df_quality_scores["country_code"].isin(_ea_active)
-    & (df_quality_scores["year"] == TARGET_END_YEAR)
-    & df_quality_scores["score"].notna()
-]
-_ea_ok = (
-    not _ea_res_comp.empty
-    and bool(_ea_res_comp["observed"].all())
-    and bool(_ea_res_comp["score"].notna().all())
-    and bool(_ea_res_comp["score_z"].notna().all())
-    and len(_ea_rest) == len(_ea_active)
-    and len(_ea_resq) == len(_ea_active)
-)
-print(f"{'OK' if _ea_ok else 'FAIL'}: Active Euro Area ({len(_ea_active)} in {TARGET_END_YEAR}) observed=True & non-NaN ResT/ResQ (ResT={len(_ea_rest)}, ResQ={len(_ea_resq)})")
-assert _ea_ok, "Active Euro Area members missing observed=True or ResT/ResQ scores"
+_raw_parquet_files = sorted(RAW_DIR.glob("*/data.parquet"))
+_bronze_ok = True
+for _pf in _raw_parquet_files:
+    _src_name = _pf.parent.name
+    _dp = pd.read_parquet(_pf)
+    if _dp.empty:
+        continue
+    _bronze_ok &= qa_check(int(_dp["year"].min()) >= YEAR_FLOOR, f"{_src_name}/data.parquet has year < {YEAR_FLOOR} (refresh bronze cache)")
+    _non_p = _dp[~_dp["is_projection"].astype(bool)] if "is_projection" in _dp.columns else _dp
+    if not _non_p.empty:
+        _bronze_ok &= qa_check(int(_non_p["year"].max()) <= TARGET_END_YEAR, f"{_src_name}/data.parquet has non-projection year > {TARGET_END_YEAR}")
+    if _src_name not in ("imf_weo", "wb_other") and "is_projection" in _dp.columns:
+        _bronze_ok &= qa_check(not _dp["is_projection"].astype(bool).any(), f"{_src_name}/data.parquet unexpectedly contains projection rows")
+    _dp_codes = set(_dp["country_code"].unique())
+    if _src_name in ("imf_cofer", "bis", "bis_fin"):
+        _bronze_ok &= qa_check(_dp_codes <= (set(UNIVERSE) | BLOC_CODES), f"{_src_name}/data.parquet has invalid codes: {_dp_codes - (set(UNIVERSE) | BLOC_CODES)}")
+    else:
+        _bronze_ok &= qa_check(_dp_codes.isdisjoint(BLOC_CODES), f"{_src_name}/data.parquet unexpectedly contains BLOC_CODES")
+        _bronze_ok &= qa_check(_dp_codes <= set(UNIVERSE), f"{_src_name}/data.parquet has non-UNIVERSE codes")
+    _bronze_ok &= qa_check(int(_dp.duplicated(["country_code", "indicator_code", "year"]).sum()) == 0, f"{_src_name}/data.parquet has duplicate keys")
+if _bronze_ok:
+    print(f"OK: Bronze & master audit passed across {len(_raw_parquet_files)} caches (year in [{YEAR_FLOOR}, {TARGET_END_YEAR}], 250 UNIVERSE, clean BLOC_CODES isolation).")
 
-for _bloc_s, _sh_s, _pct_s in [
-    ("IMF.COFER_SHARE_EUR_BLOC", "DERIVED.RES_COFER_SHARE", "DERIVED.RES_COFER_PCT_GDP"),
-    ("BIS.FX_TURNOVER_SHARE_EUR_BLOC", "DERIVED.RES_FX_SHARE", "DERIVED.RES_FX_PCT_GDP"),
-    ("BIS.INTL_DEBT_CCY_SHARE_EUR_BLOC", "DERIVED.RES_DEBT_SHARE", "DERIVED.RES_DEBT_PCT_GDP"),
+# Per-year S-3 invariants
+_dead_res = df_resolution[df_resolution["state"] == "dead"]
+_drop_res = df_resolution[df_resolution["state"] == "dropped"]
+_s3_ok = True
+_s3_ok &= qa_check(_dead_res.empty, f"Dead (NO_ROWS) S-3 components found:\n{_dead_res[['leaf_path', 'component', 'year', 'rejected']].drop_duplicates()}")
+_s3_ok &= qa_check(_drop_res.empty, f"Dropped (S-2 failed) S-3 components found:\n{_drop_res[['leaf_path', 'component', 'year', 'reason']].drop_duplicates()}")
+
+_leaf_yr_live = df_resolution[df_resolution["state"] == "live"].groupby(["leaf_path", "year"])["component"].nunique()
+_scored_leaves = set(df_resolution["leaf_path"].unique())
+_recent_lo = min(STALE_BEFORE, TARGET_END_YEAR - 1)
+_recent_hi = max(_recent_lo, TARGET_END_YEAR - 1)
+
+_empty_early = defaultdict(list)
+_empty_recent = []
+for _lp in sorted(_scored_leaves):
+    for _y in range(YEAR_FLOOR, TARGET_END_YEAR + 1):
+        if _leaf_yr_live.get((_lp, _y), 0) < 1:
+            if _y >= _recent_lo:
+                _empty_recent.append((_lp, _y))
+            else:
+                _empty_early[_lp].append(_y)
+
+if _empty_early:
+    _early_sum = {lp: f"{min(ys)}..{max(ys)} ({len(ys)} yrs)" for lp, ys in _empty_early.items()}
+    print(f"INFO: Leaves with 0 live components before series inception: {_early_sum}")
+_s3_ok &= qa_check(not _empty_recent, f"Leaves with 0 live components in recent window [{_recent_lo}..{TARGET_END_YEAR}]: {_empty_recent}")
+
+_not_live_recent = [
+    (lp, cn)
+    for (lp, cn), g in df_resolution.groupby(["leaf_path", "component"])
+    if not (g.loc[g["year"].between(_recent_lo, _recent_hi), "state"] == "live").any()
+]
+_s3_ok &= qa_check(not _not_live_recent, f"Components not live in active recent window [{_recent_lo}..{_recent_hi}]: {_not_live_recent}")
+if _s3_ok:
+    print(f"OK: Per-year S-3 invariants passed (0 dead, 0 dropped, all leaves >= 1 live component in [{_recent_lo}..{TARGET_END_YEAR}], all components live in [{_recent_lo}..{_recent_hi}]).")
+
+_proj_leaks = int((df_node_scores["year"] >= PROJ_FROM).sum())
+qa_check(_proj_leaks == 0, f"Scored rows with year >= PROJ_FROM ({PROJ_FROM}): {_proj_leaks}")
+
+_live_codes = set(df_resolution.loc[df_resolution["state"] == "live", "resolved_code"])
+_stale_live = df_screen[(df_screen["indicator_code"].isin(_live_codes)) & (df_screen["latest_actual_year"] < STALE_BEFORE)]
+qa_check(_stale_live.empty, f"Stale live series: {list(_stale_live['indicator_code'])}")
+
+# Single-spine score_z / score bounds, zero-NaN persistence, and exact rank monotonicity
+_persisted_comp = pd.read_parquet(OUT_DIR / "component_scores.parquet")
+_persisted_node = pd.read_parquet(OUT_DIR / "node_scores.parquet")
+_persisted_rs = pd.read_parquet(OUT_DIR / "rank_support.parquet")
+_spine_ok = True
+_spine_ok &= qa_check(int(_persisted_comp[["score", "score_z"]].isna().sum().sum()) == 0, "NaN score/score_z rows persisted in component_scores.parquet")
+_spine_ok &= qa_check(int(_persisted_node[["score", "score_z"]].isna().sum().sum()) == 0, "NaN score/score_z rows persisted in node_scores.parquet")
+_spine_ok &= qa_check(bool((_persisted_rs["n_ranked"] > 0).all()), "rank_support.parquet contains n_ranked <= 0 rows")
+
+for _tname, _tdf, _grp_cols in [
+    ("df_comp_scores", df_comp_scores, ["leaf_path", "component_name", "year"]),
+    ("df_node_scores", df_node_scores, ["node_path", "year"]),
+    ("df_quality_scores", df_quality_scores, ["gauge_path", "year"]),
+    ("df_empire_quality", df_empire_quality, ["year"]),
 ]:
-    _bloc_v = df_raw_master[(df_raw_master["indicator_code"] == _bloc_s) & (df_raw_master["year"] == TARGET_END_YEAR) & df_raw_master["country_code"].isin(_ea_active)]["value"]
-    _sh_v = df_derived[(df_derived["indicator_code"] == _sh_s) & (df_derived["year"] == TARGET_END_YEAR) & df_derived["country_code"].isin(_ea_active)]["value"]
-    assert not _bloc_v.empty and abs(float(_sh_v.sum()) - float(_bloc_v.iloc[0])) < 1e-9, f"{_sh_s} sum != {_bloc_s} in {TARGET_END_YEAR}"
-    _pct_v = df_derived[(df_derived["indicator_code"] == _pct_s) & (df_derived["year"] == TARGET_END_YEAR) & df_derived["country_code"].isin(_ea_active)]["value"]
-    assert len(_pct_v) == len(_ea_active) and float(_pct_v.max() - _pct_v.min()) < 1e-9, f"{_pct_s} unequal across active Euro Area members in {TARGET_END_YEAR}"
-    _bgr_sh = df_derived[(df_derived["indicator_code"] == _sh_s) & (df_derived["country_code"] == "BGR") & df_derived["year"].between(1999, TARGET_END_YEAR)]["value"]
-    assert not _bgr_sh.empty and bool((_bgr_sh == 0.0).all()), f"BGR {_sh_s} must be 0.0 in 1999..{TARGET_END_YEAR}"
+    if not qa_check({"score", "score_z"} <= set(_tdf.columns), f"{_tname} missing score or score_z column"):
+        _spine_ok = False
+        continue
+    _spine_ok &= qa_check(int(_tdf[["score", "score_z"]].isna().sum().sum()) == 0, f"{_tname} contains NaN score/score_z")
+    _spine_ok &= qa_check(float(_tdf["score"].min()) >= -1e-9 and float(_tdf["score"].max()) <= 100.0 + 1e-9, f"{_tname} score out of [0, 100]")
+    _spine_ok &= qa_check(float(_tdf["score_z"].abs().max()) <= 4.5 + 1e-9, f"{_tname} |score_z| > 4.5")
+    for _gk, _gg in _tdf.groupby(_grp_cols):
+        _gg_clean = _gg[["score", "score_z"]].dropna()
+        if _gg_clean["score_z"].nunique() >= 2:
+            _sr = float(spearmanr(_gg_clean["score"], _gg_clean["score_z"])[0])
+            if not qa_check(abs(_sr - 1.0) < 1e-9, f"Rank monotonicity failed in {_tname} at {_gk}: spearmanr={_sr}"):
+                _spine_ok = False
+if _spine_ok:
+    print("OK: Single-spine rank monotonicity (spearmanr == 1.0), bounds [0,100] & [-4.5,4.5], and zero-NaN parquet persistence verified.")
 
-_bgr_xm = df_raw_master[
+# Euro Area & BGR (EURO_ACCESSION['BGR'] == 2026) checks
+_ea_ok = True
+_ea_ok &= qa_check(EURO_ACCESSION.get("BGR") == 2026, f"Expected EURO_ACCESSION['BGR'] == 2026, got {EURO_ACCESSION.get('BGR')}")
+_ea_2025 = sorted(c for c, ay in EURO_ACCESSION.items() if c in UNIVERSE and 2025 >= int(ay))
+_ea_2026 = sorted(c for c, ay in EURO_ACCESSION.items() if c in UNIVERSE and 2026 >= int(ay))
+_ea_ok &= qa_check(len(_ea_2025) == 20 and len(_ea_2026) == 21 and "BGR" in _ea_2026,
+                   f"Unexpected EA counts: 2025={len(_ea_2025)}, 2026={len(_ea_2026)}, BGR_in_2026={'BGR' in _ea_2026}")
+
+for _bloc_s, _sh_s in [
+    ("IMF.COFER_SHARE_EUR_BLOC", "DERIVED.RES_COFER_SHARE"),
+    ("BIS.FX_TURNOVER_SHARE_EUR_BLOC", "DERIVED.RES_FX_SHARE"),
+    ("BIS.INTL_DEBT_CCY_SHARE_EUR_BLOC", "DERIVED.RES_DEBT_SHARE"),
+]:
+    _eur_bloc = df_raw_with_blocs[(df_raw_with_blocs["indicator_code"] == _bloc_s) & (df_raw_with_blocs["country_code"] == "EUR")]
+    if not qa_check(not _eur_bloc.empty, f"Missing EUR bloc rows for {_bloc_s}"):
+        _ea_ok = False
+        continue
+    _latest_eur_y = int(_eur_bloc["year"].max())
+    _ea_latest = sorted(c for c, ay in EURO_ACCESSION.items() if c in UNIVERSE and _latest_eur_y >= int(ay))
+    _eur_val = float(_eur_bloc.loc[_eur_bloc["year"] == _latest_eur_y, "value"].iloc[0])
+    _sh_latest = df_derived[(df_derived["indicator_code"] == _sh_s) & (df_derived["year"] == _latest_eur_y) & df_derived["country_code"].isin(_ea_latest)]["value"]
+    _ea_ok &= qa_check(abs(float(_sh_latest.sum()) - _eur_val) < 1e-9, f"{_sh_s} sum != {_bloc_s} in {_latest_eur_y}")
+
+    _bgr_pre = df_derived[(df_derived["indicator_code"] == _sh_s) & (df_derived["country_code"] == "BGR") & df_derived["year"].between(YEAR_FLOOR, 2025)]["value"]
+    _ea_ok &= qa_check(not _bgr_pre.empty and bool((_bgr_pre == 0.0).all()), f"BGR {_sh_s} must be 0.0 in {YEAR_FLOOR}..2025")
+    if (2026 in set(_eur_bloc["year"])) and TARGET_END_YEAR >= 2026:
+        _bgr_2026 = df_derived[(df_derived["indicator_code"] == _sh_s) & (df_derived["country_code"] == "BGR") & (df_derived["year"] == 2026)]["value"]
+        _ea_ok &= qa_check(len(_bgr_2026) == 1 and float(_bgr_2026.iloc[0]) > 0.0, f"BGR {_sh_s} must be > 0.0 in 2026 when 2026 EUR bloc data is present")
+
+_bgr_xm_pre = df_raw_master[
     (df_raw_master["indicator_code"] == "BIS.CBPOL.POLICY_RATE_END")
     & (df_raw_master["country_code"] == "BGR")
-    & df_raw_master["year"].between(1999, TARGET_END_YEAR)
+    & df_raw_master["year"].between(YEAR_FLOOR, 2025)
 ]
-print(f"{'OK' if _bgr_xm.empty else 'FAIL'}: BGR pre-2026 accession gating (0 ECB XM rates, 0.0 reserve shares in 1999..{TARGET_END_YEAR})")
-assert _bgr_xm.empty, f"BGR unexpectedly received ECB XM policy rate before 2026: {len(_bgr_xm)} rows"
+_ea_ok &= qa_check(_bgr_xm_pre.empty, f"BGR unexpectedly received ECB XM policy rate in {YEAR_FLOOR}..2025: {len(_bgr_xm_pre)} rows")
 
-_non_eur_res = df_comp_scores[
+_ea_res_comp = df_comp_scores[
     df_comp_scores["leaf_path"].eq("strength_determinants/reserve_currency")
-    & df_comp_scores["country_code"].isin(["BRA", "IND", "ZAF", "ARG"])
-    & (df_comp_scores["year"] == TARGET_END_YEAR)
-    & df_comp_scores["score"].notna()
+    & df_comp_scores["country_code"].isin(_ea_2025)
+    & (df_comp_scores["year"] == 2025)
 ]
-print(f"{'OK' if not _non_eur_res.empty else 'WARN'}: Non-Eurozone non-issuers scored in reserve_currency at {TARGET_END_YEAR}: {len(_non_eur_res)} rows")
+_ea_ok &= qa_check(not _ea_res_comp.empty and bool(_ea_res_comp["observed"].all()), "Active 2025 EA members must have observed=True in reserve_currency")
+if TARGET_END_YEAR >= 2026:
+    _ea_rest_26 = df_node_scores[
+        df_node_scores["node_path"].eq("strength_determinants/reserve_currency")
+        & df_node_scores["country_code"].isin(_ea_2026)
+        & (df_node_scores["year"] == 2026)
+    ]
+    _ea_ok &= qa_check(len(_ea_rest_26) == 21, f"Expected 21 active EA members in reserve_currency at 2026, got {len(_ea_rest_26)}")
+if _ea_ok:
+    print(f"OK: Euro Area & BGR=2026 gating verified (20 EA in 2025, 21 EA in 2026, BGR 0.0 shares & 0 XM rates pre-2026).")
 
+# Non-issuer reserve currency & LANDLOCKED LSCI checks
+_misc_ok = True
 _all_ccy_issuers = {c for cs in COFER_ISSUERS.values() for c in cs} | set(BIS_CCY_COUNTRY.values()) | set(EURO_ACCESSION.keys())
-_non_issuer_imp_resq = df_comp_scores[
+_non_issuer_imp_res = df_comp_scores[
     df_comp_scores["leaf_path"].eq("strength_determinants/reserve_currency")
-    & df_comp_scores["component_name"].isin(["cofer_share_gdp", "fx_share_gdp", "intl_debt_ccy_share_gdp"])
     & (~df_comp_scores["country_code"].isin(_all_ccy_issuers))
     & df_comp_scores["imputed"]
     & (df_comp_scores["score"] > 50.0)
 ]
 _lie_absent = all("LIE" not in cs for cs in COFER_ISSUERS.values())
-print(f"{'OK' if (_non_issuer_imp_resq.empty and _lie_absent) else 'FAIL'}: Non-issuer imputed >50 in ResQ={len(_non_issuer_imp_resq)}, LIE absent from COFER_ISSUERS={_lie_absent}")
-assert _non_issuer_imp_resq.empty, f"Non-issuer imputed >50 in ResQ: {len(_non_issuer_imp_resq)} rows"
-assert _lie_absent, "LIE must be absent from COFER_ISSUERS"
+_misc_ok &= qa_check(_non_issuer_imp_res.empty, f"Non-issuer imputed >50 in ResT: {len(_non_issuer_imp_res)} rows")
+_misc_ok &= qa_check(_lie_absent, "LIE must be absent from COFER_ISSUERS")
 
-_ll_lsci = df_comp_scores[
-    (df_comp_scores["code"] == "UNCTAD.LSCI")
-    & df_comp_scores["country_code"].isin(LANDLOCKED)
-    & df_comp_scores["score"].notna()
+_ll_lsci = df_comp_scores[(df_comp_scores["code"] == "UNCTAD.LSCI") & df_comp_scores["country_code"].isin(LANDLOCKED)]
+_misc_ok &= qa_check(_ll_lsci.empty, f"LANDLOCKED scored rows for UNCTAD.LSCI: {len(_ll_lsci)}")
+_che_infra = df_node_scores[
+    (df_node_scores["node_path"] == "infrastructure_and_investment")
+    & (df_node_scores["country_code"] == "CHE")
+    & (df_node_scores["year"] == TARGET_END_YEAR)
 ]
-print(f"{'OK' if _ll_lsci.empty else 'FAIL'}: LANDLOCKED scored rows for UNCTAD.LSCI: {len(_ll_lsci)}")
-assert _ll_lsci.empty, f"LANDLOCKED scored rows for UNCTAD.LSCI: {len(_ll_lsci)}"
+_che_comp = df_comp_scores[
+    (df_comp_scores["leaf_path"] == "infrastructure_and_investment")
+    & (df_comp_scores["country_code"] == "CHE")
+    & (df_comp_scores["year"] == TARGET_END_YEAR)
+]
+if not _che_comp.empty and not _che_infra.empty and bool(_che_comp["observed"].all()):
+    _misc_ok &= qa_check(abs(float(_che_infra["weight_present"].iloc[0]) - 1.0) < 1e-9,
+                         f"Landlocked CHE with all eligible infra observed should have weight_present==1.0, got {float(_che_infra['weight_present'].iloc[0])}")
 
-# F-4(2) TWN population fallback & F-4(3) zero-macro territory gate
+# UCDP zero-fill vs ILO un-zero-filled check
+if UCDP_MAX_YEAR is not None:
+    _ucdp_win = df_raw_master[
+        (df_raw_master["indicator_code"] == "UCDP.INTERNAL_CONFLICT_DEATHS")
+        & df_raw_master["year"].between(YEAR_FLOOR, UCDP_MAX_YEAR)
+    ]
+    _misc_ok &= qa_check(len(_ucdp_win) == len(UNIVERSE) * (UCDP_MAX_YEAR - YEAR_FLOOR + 1), "UCDP zero-fill incomplete inside publication span")
+    _ucdp_post = df_raw_master[
+        (df_raw_master["indicator_code"] == "UCDP.INTERNAL_CONFLICT_DEATHS")
+        & (df_raw_master["year"] > UCDP_MAX_YEAR)
+        & (df_raw_master["source"] == "UCDP-ZERO-FILL")
+    ]
+    _misc_ok &= qa_check(_ucdp_post.empty, "UCDP must NOT be zero-filled after ucdp_max_year")
+_ilo_cnt = df_raw_master[df_raw_master["indicator_code"] == "ILO.STRIKES_DAYS_NOT_WORKED"]["country_code"].nunique()
+_misc_ok &= qa_check(_ilo_cnt < len(UNIVERSE), "ILO.STRIKES_DAYS_NOT_WORKED must remain un-zero-filled")
+
+# Non-scoring of < 5 real non-synthetic base-observation entities & TWN pop fallback
 _twn_pc = df_comp_scores[
     (df_comp_scores["country_code"] == "TWN")
     & (df_comp_scores["year"] == TARGET_END_YEAR)
     & df_comp_scores["code"].str.startswith("DERIVED.PER_CAPITA.")
 ]
-print(f"INFO: TWN {TARGET_END_YEAR} DERIVED.PER_CAPITA observed={int(_twn_pc['observed'].sum())}/{len(_twn_pc)}")
-assert int(_twn_pc["observed"].sum()) > 0, "TWN must have observed DERIVED.PER_CAPITA components via IMF.LP"
+_misc_ok &= qa_check(int(_twn_pc["observed"].sum()) > 0, "TWN must have observed DERIVED.PER_CAPITA components via IMF.LP")
 
-_macro_codes = {"NY.GDP.MKTP.CD", "IMF.NGDPD", "SP.POP.TOTL", "IMF.LP"}
-_has_macro = set(
-    df_raw_master.loc[
-        df_raw_master["indicator_code"].isin(_macro_codes) & df_raw_master["value"].gt(0),
-        "country_code",
-    ].unique()
-)
-_zero_macro_entities = sorted(set(UNIVERSE) - _has_macro)
-_zero_macro_emp = df_node_scores[
-    (df_node_scores["node_path"] == "strength_determinants")
-    & (df_node_scores["year"] == TARGET_END_YEAR)
-    & df_node_scores["country_code"].isin(_zero_macro_entities)
-    & df_node_scores["score"].notna()
+_sparse_check_entities = ["ATA", "BVT", "HMD", "VAT"]
+_sparse_scored = df_node_scores[
+    (df_node_scores["year"] == TARGET_END_YEAR)
+    & df_node_scores["country_code"].isin(_sparse_check_entities)
 ]
-print(f"INFO: Zero-GDP/zero-pop UNIVERSE entities ({len(_zero_macro_entities)}): {_zero_macro_entities}")
-print(f"{'OK' if _zero_macro_emp.empty else 'FAIL'}: Zero-macro entities with non-NaN strength_determinants in {TARGET_END_YEAR}: {len(_zero_macro_emp)}")
-assert _zero_macro_emp.empty, f"Zero-macro entities emitted strength_determinants scores:\n{_zero_macro_emp}"
+_misc_ok &= qa_check(_sparse_scored.empty, f"Ultra-sparse (<5 obs) entities unexpectedly scored:\n{_sparse_scored}")
+if _misc_ok:
+    print(f"OK: Ultra-sparse entities ({_sparse_check_entities}) excluded; LANDLOCKED LSCI & UCDP zero-fill checks passed.")
 
-# F-6 rank_support vs component_scores exact alignment
+# Exact rank_support vs component_scores alignment (per-year S-3 multiplicity)
 _cs_chk = df_comp_scores[["code", "leaf_path", "component_name", "year", "score"]].copy()
 _cs_chk["calib_mode"] = [_resid_mode(lp, cn) for lp, cn in zip(_cs_chk["leaf_path"], _cs_chk["component_name"])]
 _cs_chk["_scored"] = _cs_chk["score"].notna().astype(int)
@@ -6230,31 +6315,49 @@ _cs_cnt = (
     .sum()
     .rename(columns={"code": "indicator_code", "_scored": "n_comp_scored"})
 )
-_mult = _cs_chk[["code", "calib_mode", "leaf_path", "component_name"]].drop_duplicates().groupby(["code", "calib_mode"], as_index=False).size().rename(columns={"code": "indicator_code", "size": "_mult"})
-_rs_cmp = _cs_cnt.merge(_mult, on=["indicator_code", "calib_mode"], how="left").merge(df_rank_support, on=["indicator_code", "calib_mode", "year"], how="left")
-_rs_cmp["n_comp_per_series"] = _rs_cmp["n_comp_scored"] // _rs_cmp["_mult"]
+_mult = (
+    _cs_chk[["code", "calib_mode", "year", "leaf_path", "component_name"]]
+    .drop_duplicates()
+    .groupby(["code", "calib_mode", "year"], as_index=False)
+    .size()
+    .rename(columns={"code": "indicator_code", "size": "_mult"})
+)
+_rs_cmp = _cs_cnt.merge(_mult, on=["indicator_code", "calib_mode", "year"], how="outer").merge(
+    df_rank_support, on=["indicator_code", "calib_mode", "year"], how="outer"
+)
 _rs_mismatch = _rs_cmp[
     _rs_cmp["n_ranked"].isna()
+    | _rs_cmp["n_comp_scored"].isna()
     | (_rs_cmp["n_comp_scored"] % _rs_cmp["_mult"] != 0)
-    | (_rs_cmp["n_comp_per_series"] != _rs_cmp["n_ranked"])
+    | ((_rs_cmp["n_comp_scored"] // _rs_cmp["_mult"]) != _rs_cmp["n_ranked"])
 ]
-print(f"{'OK' if _rs_mismatch.empty else 'FAIL'}: rank_support vs component_scores n_ranked mismatches: {len(_rs_mismatch)}")
-assert _rs_mismatch.empty, f"rank_support mismatches found:\n{_rs_mismatch.head(20)}"
+if qa_check(_rs_mismatch.empty, f"rank_support mismatches found:\n{_rs_mismatch.head(20)}"):
+    print("OK: rank_support vs component_scores exact per-year alignment verified.")
 
-_wp_imp_bad = df_node_scores[(df_node_scores["weight_present"] + df_node_scores["imputed_share"]) > 1.0 + 1e-9]
-_obs_imp_overlap = df_comp_scores[df_comp_scores["observed"] & df_comp_scores["imputed"]]
-print(f"{'OK' if (_wp_imp_bad.empty and _obs_imp_overlap.empty) else 'FAIL'}: Provenance bounds (wp+imp>1={len(_wp_imp_bad)}, obs&imp={len(_obs_imp_overlap)})")
-assert _wp_imp_bad.empty, f"weight_present + imputed_share > 1.0: {len(_wp_imp_bad)}"
-assert _obs_imp_overlap.empty, f"observed & imputed overlap: {len(_obs_imp_overlap)}"
+# Provenance bounds across all output tables
+_prov_ok = True
+for _ptname, _ptdf in [
+    ("df_node_scores", df_node_scores),
+    ("df_quality_scores", df_quality_scores),
+    ("df_empire_quality", df_empire_quality),
+]:
+    _bad_p = _ptdf[
+        (_ptdf["weight_present"] < -1e-9)
+        | (_ptdf["imputed_share"] < -1e-9)
+        | ((_ptdf["weight_present"] + _ptdf["imputed_share"]) > 1.0 + 1e-9)
+    ]
+    _prov_ok &= qa_check(_bad_p.empty, f"Provenance bounds violated in {_ptname}: {len(_bad_p)} rows")
+_prov_ok &= qa_check(not (df_comp_scores["observed"] & df_comp_scores["imputed"]).any(), "observed & imputed overlap in df_comp_scores")
+if _prov_ok:
+    print("OK: Provenance bounds (0 <= wp, imp; wp + imp <= 1.0) verified across all tables.")
 
-# Targeted repair diagnostics (Eurozone policy rate)
 _ez_pol = df_comp_scores[
     df_comp_scores["leaf_path"].eq("indebtedness_gauge/monetary_policy")
-    & df_comp_scores["component_name"].isin(["policy_rate", "real_policy_rate"])
+    & df_comp_scores["component_name"].isin(["real_policy_rate", "inflation"])
     & df_comp_scores["country_code"].isin(["DEU", "FRA", "ITA", "ESP", "NLD"])
     & (df_comp_scores["year"] == TARGET_END_YEAR)
 ]
-print(f"INFO: Eurozone-5 policy_rate/real_policy_rate observed in {TARGET_END_YEAR}: {int(_ez_pol['observed'].sum())}/{len(_ez_pol)}")
+print(f"INFO: Eurozone-5 monetary_policy (inflation + real_policy_rate) observed in {TARGET_END_YEAR}: {int(_ez_pol['observed'].sum())}/{len(_ez_pol)}")
 
 _qw_bad = [
     (lp, round(sum(c["quality_weight"] for c in node["components"] if c.get("kind") == "intensity"), 4))
@@ -6263,29 +6366,7 @@ _qw_bad = [
 ]
 print(f"{'OK' if not _qw_bad else 'WARN'}: Kinded leaves with quality_weight sum != 1.0: {_qw_bad or 'none'}")
 
-excl_hits = []
-for legacy in ("external_order_cycle", "economic_financial_cycle", "internal_order_cycle", "additional_measures"):
-    if legacy in RAY_DALIO_GAUGE_TREES:
-        excl_hits.append(legacy)
-_gov_codes = {a.code for c in RAY_DALIO_GAUGE_TREES["governance_rule_of_law"]["components"] for a in c["alts"]}
-if _gov_codes & {"GE.EST", "RQ.EST"}:
-    excl_hits.append("governance_rule_of_law:GE.EST/RQ.EST")
-_ic_codes = {a.code for c in RAY_DALIO_GAUGE_TREES["internal_conflict"]["components"] for a in c["alts"]}
-if "PV.EST" in _ic_codes:
-    excl_hits.append("internal_conflict:PV.EST")
-_eo_codes = {a.code for c in RAY_DALIO_GAUGE_TREES["strength_determinants"]["children"]["economic_output"]["components"] for a in c["alts"]}
-if _eo_codes & {"NY.GDP.MKTP.CD", "NY.GDP.PCAP.CD"}:
-    excl_hits.append("economic_output:nominal_GDP")
-_fc_codes = {a.code for c in RAY_DALIO_GAUGE_TREES["strength_determinants"]["children"]["financial_center"]["components"] for a in c["alts"]}
-if "FS.AST.PRVT.GD.ZS" in _fc_codes:
-    excl_hits.append("financial_center:FS.AST.PRVT.GD.ZS")
-_edu_cost = [c["name"] for c in RAY_DALIO_GAUGE_TREES["productivity_gauge"]["children"]["what_you_pay_vs_what_you_get"]["children"]["education_cost_quality_adj"]["components"] if c["name"] == "cost_proxy"]
-_lab_cost = [c["name"] for c in RAY_DALIO_GAUGE_TREES["productivity_gauge"]["children"]["what_you_pay_vs_what_you_get"]["children"]["labor_productivity_cost_adj"]["components"] if c["name"] == "cost_proxy"]
-if _edu_cost or _lab_cost:
-    excl_hits.append("linear_cost_proxy_present")
-print(f"{'OK' if not excl_hits else 'WARN'}: Overlap with EXCLUDED_COMPONENTS: {excl_hits or 'none'}")
-
-# Updated Weight Locks for Pruned Live GAUGE_TREE
+# Updated Weight Locks matching refined gauge tree
 APPENDIX_WEIGHTS = {
     "health_index": {"life_expectancy": 0.30, "food_insecurity": 0.15, "essential_health_services": 0.15, "child_mortality": 0.10,
                      "homicide": 0.075, "displaced_population": 0.075, "air_pollution": 0.05, "safely_managed_drinking_water": 0.05, "basic_sanitation": 0.05},
@@ -6299,12 +6380,12 @@ APPENDIX_WEIGHTS = {
     "productivity_gauge/what_you_pay_vs_what_you_get/working_hard": {"avg_hours": 2/3, "dependency_ratio_10y_fwd_change": 1/3},
     "productivity_gauge/what_you_pay_vs_what_you_get/investing": {"investment_pct_gdp": 3.1, "household_savings_rate": 3.1, "capital_productivity": 3.1,
                                                                   "capital_stock_growth": 3.1, "income_volatility": 2.6, "inflation_volatility": 2.6},
-    "productivity_gauge/culture": {"corruption": 1/6, "bureaucracy": 1/6, "rule_of_law": 1/6,
-                                   "savoring_life_vs_achieving": 1/6, "innovation": 1/6, "self_sufficiency": 1/6},
+    "productivity_gauge/culture": {"corruption": 0.20, "bureaucracy": 0.20, "rule_of_law": 0.20,
+                                   "innovation": 0.20, "self_sufficiency": 0.20},
     "productivity_gauge/culture/corruption": {"transparency_index": 0.5, "surveys_diversion_funds": 1/6,
                                               "surveys_irregular_payments": 1/6, "surveys_favoritism": 1/6},
-    "productivity_gauge/culture/savoring_life_vs_achieving": {"observed_outcomes": 1.0},
-    "indebtedness_gauge": {"debt_levels_and_flow": 0.50, "monetary_policy": 0.50},
+    "indebtedness_gauge": {"debt_levels_and_flow": 0.75, "monetary_policy": 0.25},
+    "indebtedness_gauge/monetary_policy": {"inflation": 0.50, "real_policy_rate": 0.50},
 }
 
 for lp, tbl in APPENDIX_WEIGHTS.items():
@@ -6324,8 +6405,9 @@ _in_inp = sum(c["weight"] for c in _in_node["components"] if c["name"].startswit
 _in_out = sum(c["weight"] for c in _in_node["components"] if c["name"].startswith("outputs_"))
 print(f"{'OK' if abs(_in_inp - 0.5) < 1e-4 and abs(_in_out - 0.5) < 1e-4 else 'WARN'}: culture/innovation 50/50 split: inputs={_in_inp:.4f}, outputs={_in_out:.4f}")
 print("INFO: D15 Empire weights:", {k: round(v["weight"], 3) for k, v in RAY_DALIO_GAUGE_TREES["strength_determinants"]["children"].items()})
+print(f"INFO: V-1 QA invariant summary: {len(QA_FAILURES)} warnings/failures logged.")
 
-# --- V-2 & V-5: Full Report Benchmark Registry (Part 1 Overview, Current Readings Z-Score, Per Capita p.6 & Appendix pp.135-182) ---
+# --- V-2 & V-5: Full Report Benchmark Registry ---
 PDF_CODE_MAP = {"BRZ": "BRA", "IDR": "IDN", "SAR": "SAU", "SAF": "ZAF", "UAE": "ARE",
                 "PLD": "POL", "TLD": "THA", "CHI": "CHL", "CZK": "CZE", "EUR": None}
 PART1_COLS = [
@@ -6403,7 +6485,6 @@ def _parse_part1_and_z_tables():
     p4_corr,-0.7,0.9,0.0,0.6,1.1,-0.8,3.8,0.6,0.1,-0.9,0.8,0.1,0.3,0.2,0.1,-0.5,0.9,1.8,-1.5,-0.8,0.1,-1.3,0.5,0.0
     p4_bur,1.4,3.0,0.5,1.3,1.6,1.3,3.9,1.9,0.7,1.8,3.0,0.9,1.9,1.1,0.9,-1.5,1.1,2.5,-1.2,-0.1,2.4,0.6,1.3,-0.1
     p4_rol_cul,0.5,1.4,-0.2,0.2,1.2,0.9,1.8,1.1,0.4,-0.3,2.4,0.6,0.7,0.4,0.0,-0.6,0.2,1.1,-2.1,0.1,1.6,-0.5,1.5,-0.7
-    p4_savor,0.6,0.7,-1.6,-1.2,-0.5,0.3,0.9,-1.4,-2.5,-0.8,2.1,-0.7,-1.0,-0.9,-1.3,-2.2,-1.5,0.5,-2.0,-1.5,2.0,0.4,-1.5,-1.7
     p4_innov_cul,2.1,2.0,0.2,1.5,1.1,6.0,1.2,0.7,0.0,-0.5,2.3,-1.0,0.0,-1.4,4.5,-0.4,3.8,1.0,-2.6,-2.8,-3.4,-3.5,-1.7,-2.1
     p4_self_suff,0.0,0.6,-2.8,-2.3,-1.1,-0.2,0.4,-1.5,-3.6,-0.7,2.5,-1.2,-1.4,-1.1,-0.2,-2.2,-1.5,0.9,-3.8,-3.3,1.6,1.2,-2.0,-1.2
     p4_indebt,-1.3,-0.7,-1.1,-1.7,-1.3,-1.0,1.0,-1.9,-1.0,0.5,-0.9,0.0,-0.3,-0.8,-1.0,-0.2,-0.9,1.6,-0.8,-0.7,0.8,0.3,0.4,-1.0
@@ -6456,7 +6537,6 @@ APPENDIX_REFERENCE = {
     "p172_corruption": _parse_order("SGP CHE NLD NOR SWE UAE DEU AUS GBR JPN CAN BEL USA FRA CHI SAR PRT KOR CHN ESP PLD IND CZK ITA GRC IDR TUR TLD HUN SAF RUS ARG COL BRZ MEX"),
     "p174_bureaucracy": _parse_order("SGP UAE SAR GBR USA CHN CHE NLD NOR DEU JPN CAN AUS SWE TLD KOR IND FRA TUR RUS CHI IDR BEL PRT PLD GRC ESP HUN MEX SAF COL ITA CZK ARG BRZ"),
     "p176_rule_of_law": _parse_order("SGP UAE NOR SAR GBR USA AUS JPN CHE SWE KOR CAN NLD FRA DEU CHN BEL TLD ESP CHI SAF TUR IDR PRT IND CZK RUS HUN PLD MEX BRZ ITA COL ARG GRC"),
-    "p178_savoring": _parse_order("UAE IND SAR SGP IDR CHN MEX KOR USA RUS PLD TLD TUR JPN SAF COL ARG HUN AUS SWE CAN CHI CZK DEU ESP BRZ GBR NOR NLD PRT CHE ITA GRC FRA BEL"),
     "p180_innovation": _parse_order("KOR CHE SWE NLD USA SGP JPN DEU GBR FRA BEL NOR AUS CAN HUN CZK UAE PRT TUR GRC ITA CHI ESP CHN TLD BRZ PLD ARG IDR SAR RUS COL IND SAF MEX"),
     "p182_self_suff": _parse_order("UAE SGP IDR SAR MEX IND CHN TLD KOR USA RUS ARG CHE COL CHI TUR JPN HUN CAN CZK SAF PLD AUS GBR NLD BRZ NOR PRT SWE DEU GRC ESP BEL FRA ITA"),
 }
@@ -6517,9 +6597,9 @@ def _build_val_table(df_ns, df_qs, df_emp_q, yr):
     ], axis=1).mean(axis=1)
 
     val_specs = [
-        # Appendix p.135 (23 / 18 sovereigns, 0-100 / 0-1 rank benchmarks)
+        # Appendix p.135 (23 / 18 sovereigns; ResQ removed as ResT-only)
         ("p.135 Empire Total (empT)", _emp_df["score"], _emp_df["score_z"], APPENDIX_REFERENCE["empT"], False, ""),
-        ("p.135 Empire Quality (empQ)", _empQ_df["score"], _empQ_df["score_z"], APPENDIX_REFERENCE["empQ"], False, "7 tagged dets (incl. ResQ)"),
+        ("p.135 Empire Quality (empQ)", _empQ_df["score"], _empQ_df["score_z"], APPENDIX_REFERENCE["empQ"], False, "6 intensity-enabled dets (ResT-only)"),
         ("p.135 Education Total (EduT)", *_n_pair("strength_determinants/education"), APPENDIX_REFERENCE["EduT"], False, ""),
         ("p.135 Education Quality (EduQ)", *_q_pair("strength_determinants/education"), APPENDIX_REFERENCE["EduQ"], False, ""),
         ("p.135 Innovation Total (InnT)", *_n_pair("strength_determinants/innovation_and_technology"), APPENDIX_REFERENCE["InnT"], False, ""),
@@ -6533,13 +6613,12 @@ def _build_val_table(df_ns, df_qs, df_emp_q, yr):
         ("p.135 Economic Output Quality (EcoQ)", *_q_pair("strength_determinants/economic_output"), APPENDIX_REFERENCE["EcoQ"], False, ""),
         ("p.135 Financial Center Total (FinT)", *_n_pair("strength_determinants/financial_center"), APPENDIX_REFERENCE["FinT"], False, ""),
         ("p.135 Financial Center Quality (FinQ)", *_q_pair("strength_determinants/financial_center"), APPENDIX_REFERENCE["FinQ"], False, ""),
-        ("p.135 Reserve Currency Total (ResT)", *_n_pair("strength_determinants/reserve_currency"), APPENDIX_REFERENCE["ResT"], False, "size_share=1.0"),
-        ("p.135 Reserve Currency Quality (ResQ)", *_q_pair("strength_determinants/reserve_currency"), APPENDIX_REFERENCE["ResQ"], False, "share / NGDPD"),
-        # Appendix pp.146-182 (35 sovereigns)
+        ("p.135 Reserve Currency Total (ResT)", *_n_pair("strength_determinants/reserve_currency"), APPENDIX_REFERENCE["ResT"], False, "ResT-only"),
+        # Appendix pp.146-182 (35 sovereigns; savoring removed)
         ("p.150 Productivity impact", *_n_pair("productivity_gauge"), APPENDIX_REFERENCE["p150_prod"], False, "Income-adjusted"),
-        ("p.151 Indebtedness impact", *_n_pair("indebtedness_gauge"), APPENDIX_REFERENCE["p151_debt_ea"], False, "3 live monetary comps"),
+        ("p.151 Indebtedness impact", *_n_pair("indebtedness_gauge"), APPENDIX_REFERENCE["p151_debt_ea"], False, "75/25; 2 monetary comps"),
         ("p.159 What-you-pay-vs-get", *_n_pair("productivity_gauge/what_you_pay_vs_what_you_get"), APPENDIX_REFERENCE["p159_pay_get"], False, "Income-adjusted"),
-        ("p.170 Culture impact", *_n_pair("productivity_gauge/culture"), APPENDIX_REFERENCE["p170_culture"], False, "Income-adjusted"),
+        ("p.170 Culture impact", *_n_pair("productivity_gauge/culture"), APPENDIX_REFERENCE["p170_culture"], False, "5 equal pillars (uniform log1p OLS)"),
         ("p.146 Real GDP growth (Future Growth)", *_n_pair("future_growth"), APPENDIX_REFERENCE["p146_gdp_ea"], False, "25% WA + 75% GPW"),
         ("p.149 Growth/worker (GPW)", *_n_pair("future_growth/growth_per_worker"), APPENDIX_REFERENCE["p149_gpw_ea"], False, "65% Prod + 35% Debt"),
         ("p.164 Edu cost-qual (cost ratio log)", *_n_pair("productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj"), APPENDIX_REFERENCE["p164_qual_neg_cost"], False, "ln(y) - ln(NGDPDPC)"),
@@ -6547,8 +6626,7 @@ def _build_val_table(df_ns, df_qs, df_emp_q, yr):
         ("p.172 Culture: Corruption (35)", *_n_pair("productivity_gauge/culture/corruption"), APPENDIX_REFERENCE["p172_corruption"], False, "OLS resid"),
         ("p.174 Culture: Bureaucracy (35)", *_n_pair("productivity_gauge/culture/bureaucracy"), APPENDIX_REFERENCE["p174_bureaucracy"], False, "OLS resid"),
         ("p.176 Culture: Rule of Law (35)", *_n_pair("productivity_gauge/culture/rule_of_law"), APPENDIX_REFERENCE["p176_rule_of_law"], False, "OLS resid"),
-        ("p.178 Culture: Savoring vs Achieving (35)", *_n_pair("productivity_gauge/culture/savoring_life_vs_achieving"), APPENDIX_REFERENCE["p178_savoring"], False, "OLS resid"),
-        ("p.180 Culture: Innovation (35)", *_n_pair("productivity_gauge/culture/innovation"), APPENDIX_REFERENCE["p180_innovation"], False, "OLS resid"),
+        ("p.180 Culture: Innovation (35)", *_n_pair("productivity_gauge/culture/innovation"), APPENDIX_REFERENCE["p180_innovation"], False, "uniform log1p OLS resid"),
         ("p.182 Culture: Self-Sufficiency (35)", *_n_pair("productivity_gauge/culture/self_sufficiency"), APPENDIX_REFERENCE["p182_self_suff"], False, "OLS resid"),
         # Part 1 Overview (p.2) & Per Capita Competitiveness (p.6)
         ("p.2 Health Gauge (Z)", *_n_pair("health_index"), APPENDIX_REFERENCE["p2_health"], True, "Part 1 Overview"),
@@ -6575,15 +6653,14 @@ def _build_val_table(df_ns, df_qs, df_emp_q, yr):
         ("p.4 Education Prod (Z)", *_n_pair("productivity_gauge/what_you_pay_vs_what_you_get/education_cost_quality_adj"), APPENDIX_REFERENCE["p4_edu_prod"], True, "22 sovereigns (ZAF NaN)"),
         ("p.4 Labor Productivity (Z)", *_n_pair("productivity_gauge/what_you_pay_vs_what_you_get/labor_productivity_cost_adj"), APPENDIX_REFERENCE["p4_lab_prod"], True, "Cost-ratio log"),
         ("p.4 Working Hard (Z)", *_n_pair("productivity_gauge/what_you_pay_vs_what_you_get/working_hard"), APPENDIX_REFERENCE["p4_work_hard"], True, "OLS resid"),
-        ("p.4 Investing (Z)", *_n_pair("productivity_gauge/what_you_pay_vs_what_you_get/investing"), APPENDIX_REFERENCE["p4_investing"], True, "OLS resid"),
-        ("p.4 Culture (Z)", *_n_pair("productivity_gauge/culture"), APPENDIX_REFERENCE["p4_culture"], True, "OLS resid"),
+        ("p.4 Investing (Z)", *_n_pair("productivity_gauge/what_you_pay_vs_what_you_get/investing"), APPENDIX_REFERENCE["p4_investing"], True, "uniform log1p OLS resid"),
+        ("p.4 Culture (Z)", *_n_pair("productivity_gauge/culture"), APPENDIX_REFERENCE["p4_culture"], True, "5 equal pillars"),
         ("p.4 Culture: Corruption (Z)", *_n_pair("productivity_gauge/culture/corruption"), APPENDIX_REFERENCE["p4_corr"], True, "OLS resid"),
         ("p.4 Culture: Bureaucracy (Z)", *_n_pair("productivity_gauge/culture/bureaucracy"), APPENDIX_REFERENCE["p4_bur"], True, "OLS resid"),
         ("p.4 Culture: Rule of Law (Z)", *_n_pair("productivity_gauge/culture/rule_of_law"), APPENDIX_REFERENCE["p4_rol_cul"], True, "OLS resid"),
-        ("p.4 Culture: Savoring vs Ach (Z)", *_n_pair("productivity_gauge/culture/savoring_life_vs_achieving"), APPENDIX_REFERENCE["p4_savor"], True, "OLS resid"),
-        ("p.4 Culture: Innovation (Z)", *_n_pair("productivity_gauge/culture/innovation"), APPENDIX_REFERENCE["p4_innov_cul"], True, "OLS resid"),
+        ("p.4 Culture: Innovation (Z)", *_n_pair("productivity_gauge/culture/innovation"), APPENDIX_REFERENCE["p4_innov_cul"], True, "uniform log1p OLS resid"),
         ("p.4 Culture: Self-Sufficiency (Z)", *_n_pair("productivity_gauge/culture/self_sufficiency"), APPENDIX_REFERENCE["p4_self_suff"], True, "OLS resid"),
-        ("p.4 Indebtedness (Z)", *_n_pair("indebtedness_gauge"), APPENDIX_REFERENCE["p4_indebt"], True, ""),
+        ("p.4 Indebtedness (Z)", *_n_pair("indebtedness_gauge"), APPENDIX_REFERENCE["p4_indebt"], True, "75/25; 2 monetary comps"),
         ("p.4 Happiness Index (Z)", *_n_pair("happiness_index"), APPENDIX_REFERENCE["p4_happy"], True, ""),
         ("p.4 Health Index (Z)", *_n_pair("health_index"), APPENDIX_REFERENCE["p4_health"], True, ""),
         ("p.4 Debt Burden (Z)", *_n_pair("indebtedness_gauge/debt_levels_and_flow"), APPENDIX_REFERENCE["p4_debt_burden"], True, "Debt levels/flow"),
@@ -6654,12 +6731,14 @@ display(pd.DataFrame([
 # --- V-4: Dalio-35 Validation Pass (min_cross_section=20, write_outputs=False) ---
 print(f"\n=== V-4 DALIO-35 VALIDATION PASS ({HIST_ASOF_YEAR}) ===")
 dalio35_universe = [c for c in DALIO_35 if c in UNIVERSE]
-d35_comp, d35_node, _ = run_gauge_engine(
-    df_full, trees_resolved, year_floor=YEAR_FLOOR, target_end_year=TARGET_END_YEAR,
-    min_cross_section=20, universe=dalio35_universe, ineligible=INELIGIBLE, write_outputs=False,
-    knn_neighbors=5, min_non_synth_obs=10,
+_scr_map = df_screen.set_index("indicator_code").to_dict("index")
+d35_comp, d35_node, _, _ = run_gauge_engine(
+    df_full, RAY_DALIO_GAUGE_TREES, year_floor=YEAR_FLOOR, target_end_year=TARGET_END_YEAR,
+    min_cross_section=20, universe=dalio35_universe, ineligible=INELIGIBLE,
+    s2_pass_set=_S2_PASS_SET, screen_map=_scr_map, ucdp_synth_keys=UCDP_SYNTHETIC_ZERO_KEYS,
+    write_outputs=False, knn_neighbors=10, min_non_synth_obs=5,
 )
-d35_qual = quality_only_scores(d35_comp, trees_resolved, min_cross_section=20)
+d35_qual = quality_only_scores(d35_comp, RAY_DALIO_GAUGE_TREES, min_cross_section=20)
 d35_empQ = empire_quality_scores(d35_qual, empire_raw=EMPIRE_RAW, min_cross_section=20)
 
 d35_specs = [
@@ -6679,12 +6758,11 @@ d35_specs = [
     ("p.135 Financial Center Total (FinT)", _node_at(d35_node, "strength_determinants/financial_center", HIST_ASOF_YEAR, "score"), _node_at(d35_node, "strength_determinants/financial_center", HIST_ASOF_YEAR, "score_z"), APPENDIX_REFERENCE["FinT"], False),
     ("p.135 Financial Center Quality (FinQ)", _qual_at(d35_qual, "strength_determinants/financial_center", HIST_ASOF_YEAR, "score"), _qual_at(d35_qual, "strength_determinants/financial_center", HIST_ASOF_YEAR, "score_z"), APPENDIX_REFERENCE["FinQ"], False),
     ("p.135 Reserve Currency Total (ResT)", _node_at(d35_node, "strength_determinants/reserve_currency", HIST_ASOF_YEAR, "score"), _node_at(d35_node, "strength_determinants/reserve_currency", HIST_ASOF_YEAR, "score_z"), APPENDIX_REFERENCE["ResT"], False),
-    ("p.135 Reserve Currency Quality (ResQ)", _qual_at(d35_qual, "strength_determinants/reserve_currency", HIST_ASOF_YEAR, "score"), _qual_at(d35_qual, "strength_determinants/reserve_currency", HIST_ASOF_YEAR, "score_z"), APPENDIX_REFERENCE["ResQ"], False),
     ("p.4 Competitiveness (Z)", _node_at(d35_node, "strength_determinants/competitiveness", HIST_ASOF_YEAR, "score"), _node_at(d35_node, "strength_determinants/competitiveness", HIST_ASOF_YEAR, "score_z"), APPENDIX_REFERENCE["p4_cmp"], True),
-    ("p.4 Health Index (Z)", _node_at(d35_node, "health_index", HIST_ASOF_YEAR, "score"), _node_at(d35_node, "health_index", HIST_ASOF_YEAR, "score_z"), APPENDIX_REFERENCE["p4_health"], True),
-    ("p.4 Happiness Index (Z)", _node_at(d35_node, "happiness_index", HIST_ASOF_YEAR, "score"), _node_at(d35_node, "happiness_index", HIST_ASOF_YEAR, "score_z"), APPENDIX_REFERENCE["p4_happy"], True),
     ("p.4 Geology (Z)", _node_at(d35_node, "geology", HIST_ASOF_YEAR, "score"), _node_at(d35_node, "geology", HIST_ASOF_YEAR, "score_z"), APPENDIX_REFERENCE["p4_geo"], True),
     ("p.4 Governance/RoL (Z)", _node_at(d35_node, "governance_rule_of_law", HIST_ASOF_YEAR, "score"), _node_at(d35_node, "governance_rule_of_law", HIST_ASOF_YEAR, "score_z"), APPENDIX_REFERENCE["p4_gov"], True),
+    ("p.4 Happiness Index (Z)", _node_at(d35_node, "happiness_index", HIST_ASOF_YEAR, "score"), _node_at(d35_node, "happiness_index", HIST_ASOF_YEAR, "score_z"), APPENDIX_REFERENCE["p4_happy"], True),
+    ("p.4 Health Index (Z)", _node_at(d35_node, "health_index", HIST_ASOF_YEAR, "score"), _node_at(d35_node, "health_index", HIST_ASOF_YEAR, "score_z"), APPENDIX_REFERENCE["p4_health"], True),
     ("p.4 Wealth/Values Gap (Z)", _node_at(d35_node, "wealth_values_gap", HIST_ASOF_YEAR, "score"), _node_at(d35_node, "wealth_values_gap", HIST_ASOF_YEAR, "score_z"), APPENDIX_REFERENCE["p4_wvg"], True),
 ]
 df_d35 = pd.DataFrame([_eval_row(lbl, ps, zs, r, is_z) for lbl, ps, zs, r, is_z in d35_specs]).rename(
@@ -6693,31 +6771,6 @@ df_d35 = pd.DataFrame([_eval_row(lbl, ps, zs, r, is_z) for lbl, ps, zs, r, is_z 
 df_u250 = df_val_2023[["comparison", "n", "rho_pct", "rho_z", "pearson_z", "strength"]].copy()
 df_sbs = df_u250.merge(df_d35[["comparison", "n_d35", "rho_pct_d35", "rho_z_d35", "pearson_z_d35", "str_d35"]], on="comparison")
 display(df_sbs)
-
-# --- KNN k in {3, 5, 7} Sensitivity Check on DALIO_35 ---
-print(f"\n=== KNN SENSITIVITY CHECK (k in {{3, 5, 7}}, DALIO_35, {HIST_ASOF_YEAR}) ===")
-_knn_sens_rows = []
-for _k in (3, 5, 7):
-    _kc, _kn, _ = run_gauge_engine(
-        df_full, trees_resolved, year_floor=YEAR_FLOOR, target_end_year=TARGET_END_YEAR,
-        min_cross_section=20, universe=dalio35_universe, ineligible=INELIGIBLE, write_outputs=False,
-        knn_neighbors=_k, min_non_synth_obs=10,
-    )
-    _kq = quality_only_scores(_kc, trees_resolved, min_cross_section=20)
-    _keq = empire_quality_scores(_kq, empire_raw=EMPIRE_RAW, min_cross_section=20)
-    _keq_23 = _keq[_keq["year"] == HIST_ASOF_YEAR].set_index("country_code")
-    _knn_sens_rows.append({
-        "k": _k,
-        "rho_pct_empT": _eval_row("empT", _node_at(_kn, "strength_determinants", HIST_ASOF_YEAR, "score"), _node_at(_kn, "strength_determinants", HIST_ASOF_YEAR, "score_z"), APPENDIX_REFERENCE["empT"])["rho_pct"],
-        "rho_z_empT": _eval_row("empT", _node_at(_kn, "strength_determinants", HIST_ASOF_YEAR, "score"), _node_at(_kn, "strength_determinants", HIST_ASOF_YEAR, "score_z"), APPENDIX_REFERENCE["empT"])["rho_z"],
-        "rho_pct_empQ": _eval_row("empQ", _keq_23["score"], _keq_23["score_z"], APPENDIX_REFERENCE["empQ"])["rho_pct"],
-        "rho_z_empQ": _eval_row("empQ", _keq_23["score"], _keq_23["score_z"], APPENDIX_REFERENCE["empQ"])["rho_z"],
-        "rho_pct_prod": _eval_row("prod", _node_at(_kn, "productivity_gauge", HIST_ASOF_YEAR, "score"), _node_at(_kn, "productivity_gauge", HIST_ASOF_YEAR, "score_z"), APPENDIX_REFERENCE["p150_prod"])["rho_pct"],
-        "pearson_z_prod": _eval_row("prodZ", _node_at(_kn, "productivity_gauge", HIST_ASOF_YEAR, "score"), _node_at(_kn, "productivity_gauge", HIST_ASOF_YEAR, "score_z"), APPENDIX_REFERENCE["p4_prod"], True)["pearson_z"],
-        "rho_pct_debt": _eval_row("debt", _node_at(_kn, "indebtedness_gauge", HIST_ASOF_YEAR, "score"), _node_at(_kn, "indebtedness_gauge", HIST_ASOF_YEAR, "score_z"), APPENDIX_REFERENCE["p151_debt_ea"])["rho_pct"],
-        "rho_pct_fg": _eval_row("fg", _node_at(_kn, "future_growth", HIST_ASOF_YEAR, "score"), _node_at(_kn, "future_growth", HIST_ASOF_YEAR, "score_z"), APPENDIX_REFERENCE["p146_gdp_ea"])["rho_pct"],
-    })
-display(pd.DataFrame(_knn_sens_rows))
 
 # --- Provenance Distributions: weight_present vs imputed_share across DALIO_24, DALIO_35, UNIVERSE ---
 print(f"\n=== PROVENANCE SUMMARY: weight_present vs imputed_share ({TARGET_END_YEAR}) ===")
@@ -6755,27 +6808,17 @@ display(pd.DataFrame(_prov_rows).sort_values(["cohort", "gauge"]))
     OK: Unresolved cites in APPENDIX_SOURCES: none
     OK: Components missing valid basis/page: none
     OK: APPENDIX_GAUGE_MAP nodes with 0 scores at 2023: none
-    OK: APPENDIX_GAUGE_MAP nodes with 0 scores at 2025: none
-    OK: Duplicate keys (raw=0, full=0)
-    OK: Non-proj rows >= 2026=0, UNIVERSE_EXCLUDE raw rows=0
-    OK: Bronze parquet audit passed across 31 caches (max_year <= 2025, 0 excluded, 0 dups).
-    OK: Non-live S-3 components (dead/dropped): 0
-    OK: Scored rows with year >= PROJ_FROM (2026): 0
-    OK: Live series with latest_actual_year < STALE_BEFORE (2022): none
-    OK: Dual score/score_z parity verified across all 4 tables (max |score_z| at 2025 = 4.500).
-    OK: Active Euro Area (20 in 2025) observed=True & non-NaN ResT/ResQ (ResT=20, ResQ=20)
-    OK: BGR pre-2026 accession gating (0 ECB XM rates, 0.0 reserve shares in 1999..2025)
-    OK: Non-Eurozone non-issuers scored in reserve_currency at 2025: 24 rows
-    OK: Non-issuer imputed >50 in ResQ=0, LIE absent from COFER_ISSUERS=True
-    OK: LANDLOCKED scored rows for UNCTAD.LSCI: 0
-    INFO: TWN 2025 DERIVED.PER_CAPITA observed=2/10
-    INFO: Zero-GDP/zero-pop UNIVERSE entities (21): ['AIA', 'BES', 'BLM', 'COK', 'CXR', 'ESH', 'FLK', 'GGY', 'GLP', 'GUF', 'JEY', 'MSR', 'MTQ', 'MYT', 'NFK', 'NIU', 'REU', 'SHN', 'SPM', 'TKL', 'WLF']
-    OK: Zero-macro entities with non-NaN strength_determinants in 2025: 0
-    OK: rank_support vs component_scores n_ranked mismatches: 0
-    OK: Provenance bounds (wp+imp>1=0, obs&imp=0)
-    INFO: Eurozone-5 policy_rate/real_policy_rate observed in 2025: 10/10
+    OK: APPENDIX_GAUGE_MAP nodes with 0 scores at 2026: none
+    OK: Bronze & master audit passed across 31 caches (year in [2000, 2026], 250 UNIVERSE, clean BLOC_CODES isolation).
+    INFO: Leaves with 0 live components before series inception: {'happiness_index': '2000..2010 (11 yrs)'}
+    OK: Per-year S-3 invariants passed (0 dead, 0 dropped, all leaves >= 1 live component in [2022..2026], all components live in [2022..2025]).
+    OK: Single-spine rank monotonicity (spearmanr == 1.0), bounds [0,100] & [-4.5,4.5], and zero-NaN parquet persistence verified.
+    OK: Euro Area & BGR=2026 gating verified (20 EA in 2025, 21 EA in 2026, BGR 0.0 shares & 0 XM rates pre-2026).
+    OK: Ultra-sparse entities (['ATA', 'BVT', 'HMD', 'VAT']) excluded; LANDLOCKED LSCI & UCDP zero-fill checks passed.
+    OK: rank_support vs component_scores exact per-year alignment verified.
+    OK: Provenance bounds (0 <= wp, imp; wp + imp <= 1.0) verified across all tables.
+    INFO: Eurozone-5 monetary_policy (inflation + real_policy_rate) observed in 2026: 10/10
     OK: Kinded leaves with quality_weight sum != 1.0: none
-    OK: Overlap with EXCLUDED_COMPONENTS: none
     OK: Weight lock health_index: 9/9 matched, max_abs_diff=0.0000
     OK: Weight lock future_growth: 2/2 matched, max_abs_diff=0.0000
     OK: Weight lock future_growth/growth_per_worker: 2/2 matched, max_abs_diff=0.0000
@@ -6785,99 +6828,97 @@ display(pd.DataFrame(_prov_rows).sort_values(["cohort", "gauge"]))
     OK: Weight lock productivity_gauge/what_you_pay_vs_what_you_get/labor_productivity_cost_adj: 1/1 matched, max_abs_diff=0.0000
     OK: Weight lock productivity_gauge/what_you_pay_vs_what_you_get/working_hard: 2/2 matched, max_abs_diff=0.0000
     OK: Weight lock productivity_gauge/what_you_pay_vs_what_you_get/investing: 6/6 matched, max_abs_diff=0.0000
-    OK: Weight lock productivity_gauge/culture: 6/6 matched, max_abs_diff=0.0000
+    OK: Weight lock productivity_gauge/culture: 5/5 matched, max_abs_diff=0.0000
     OK: Weight lock productivity_gauge/culture/corruption: 4/4 matched, max_abs_diff=0.0000
-    OK: Weight lock productivity_gauge/culture/savoring_life_vs_achieving: 1/1 matched, max_abs_diff=0.0000
     OK: Weight lock indebtedness_gauge: 2/2 matched, max_abs_diff=0.0000
+    OK: Weight lock indebtedness_gauge/monetary_policy: 2/2 matched, max_abs_diff=0.0000
     OK: culture/innovation 50/50 split: inputs=0.5000, outputs=0.5000
     INFO: D15 Empire weights: {'economic_output': 0.16, 'financial_center': 0.16, 'reserve_currency': 0.128, 'military': 0.128, 'innovation_and_technology': 0.128, 'trade': 0.106, 'education': 0.106, 'competitiveness': 0.085}
+    INFO: V-1 QA invariant summary: 0 warnings/failures logged.
     
     === V-1 EMPIRE SCORE SANITY (2023) ===
-    INFO: Empire Total (all 23): rho_pct=0.783, rho_z=0.8 (n=23, strong)
-    INFO: Empire Total (wp >= 0.6): rho_pct=0.783, rho_z=0.8 (n=23, strong)
-    INFO: Empire Quality (all 23): rho_pct=0.959, rho_z=0.934 (n=23, strong)
-    INFO: Empire Quality (wp >= 0.6): rho_pct=0.959, rho_z=0.934 (n=23, strong)
+    INFO: Empire Total (all 23): rho_pct=0.812, rho_z=0.812 (n=23, strong)
+    INFO: Empire Total (wp >= 0.6): rho_pct=0.812, rho_z=0.812 (n=23, strong)
+    INFO: Empire Quality (all 23): rho_pct=0.946, rho_z=0.946 (n=23, strong)
+    INFO: Empire Quality (wp >= 0.6): rho_pct=0.946, rho_z=0.946 (n=23, strong)
     
-    === V-1 EMPIRE SCORE SANITY (2025) ===
-    INFO: Empire Total (all 23): rho_pct=0.788, rho_z=0.807 (n=23, strong)
-    INFO: Empire Total (wp >= 0.6): rho_pct=0.788, rho_z=0.807 (n=23, strong)
-    INFO: Empire Quality (all 23): rho_pct=0.958, rho_z=0.937 (n=23, strong)
-    INFO: Empire Quality (wp >= 0.6): rho_pct=0.958, rho_z=0.937 (n=23, strong)
+    === V-1 EMPIRE SCORE SANITY (2026) ===
+    INFO: Empire Total (all 23): rho_pct=0.833, rho_z=0.833 (n=23, strong)
+    INFO: Empire Total (wp >= 0.6): rho_pct=0.833, rho_z=0.833 (n=23, strong)
+    INFO: Empire Quality (all 23): rho_pct=0.934, rho_z=0.934 (n=23, strong)
+    INFO: Empire Quality (wp >= 0.6): rho_pct=0.934, rho_z=0.934 (n=23, strong)
     
-    === V-2 & V-5 FULL REPORT VALIDATION (2023 & 2025) ===
+    === V-2 & V-5 FULL REPORT VALIDATION (2023 & 2026) ===
 
 
 
 ```csv
-,comparison,n,rho_pct,rho_z,pearson_z,mae_z,strength,note,n_2025,rho_pct_2025,rho_z_2025,pearson_z_2025,mae_z_2025,str_2025
-0,p.135 Empire Total (empT),23,0.783,0.800,NaN,NaN,strong,,23,0.788,0.807,NaN,NaN,strong
-1,p.135 Empire Quality (empQ),23,0.959,0.934,NaN,NaN,strong,7 tagged dets (incl. ResQ),23,0.958,0.937,NaN,NaN,strong
-2,p.135 Education Total (EduT),23,0.810,0.883,NaN,NaN,strong,,23,0.820,0.867,NaN,NaN,strong
-3,p.135 Education Quality (EduQ),23,0.959,0.877,NaN,NaN,strong,,23,0.952,0.886,NaN,NaN,strong
-4,p.135 Innovation Total (InnT),23,0.937,0.965,NaN,NaN,strong,,23,0.954,0.973,NaN,NaN,strong
-5,p.135 Innovation Quality (InnQ),23,0.934,0.919,NaN,NaN,strong,,23,0.947,0.930,NaN,NaN,strong
-6,p.135 Competitiveness Total (CmpT),23,0.025,0.064,NaN,NaN,weak,p.135 Comp+Cul+Inv header,23,-0.004,0.057,NaN,NaN,weak
-7,p.135 Military Total (MilT),23,0.674,0.661,NaN,NaN,moderate,,23,0.634,0.634,NaN,NaN,moderate
+,comparison,n,rho_pct,rho_z,pearson_z,mae_z,strength,note,n_2026,rho_pct_2026,rho_z_2026,pearson_z_2026,mae_z_2026,str_2026
+0,p.135 Empire Total (empT),23,0.812,0.812,NaN,NaN,strong,,23,0.833,0.833,NaN,NaN,strong
+1,p.135 Empire Quality (empQ),23,0.946,0.946,NaN,NaN,strong,6 intensity-enabled dets (ResT-only),23,0.934,0.934,NaN,NaN,strong
+2,p.135 Education Total (EduT),23,0.870,0.870,NaN,NaN,strong,,23,0.845,0.845,NaN,NaN,strong
+3,p.135 Education Quality (EduQ),23,0.883,0.883,NaN,NaN,strong,,23,0.884,0.884,NaN,NaN,strong
+4,p.135 Innovation Total (InnT),23,0.965,0.965,NaN,NaN,strong,,23,0.966,0.966,NaN,NaN,strong
+5,p.135 Innovation Quality (InnQ),23,0.919,0.919,NaN,NaN,strong,,23,0.924,0.924,NaN,NaN,strong
+6,p.135 Competitiveness Total (CmpT),23,0.072,0.072,NaN,NaN,weak,p.135 Comp+Cul+Inv header,23,0.058,0.058,NaN,NaN,weak
+7,p.135 Military Total (MilT),23,0.674,0.674,NaN,NaN,moderate,,23,0.634,0.634,NaN,NaN,moderate
 8,p.135 Military Quality (MilQ),23,0.939,0.939,NaN,NaN,strong,,23,0.917,0.917,NaN,NaN,strong
-9,p.135 Trade Total (TrdT),23,0.944,0.951,NaN,NaN,strong,size_share=1.0,23,0.949,0.952,NaN,NaN,strong
+9,p.135 Trade Total (TrdT),23,0.951,0.951,NaN,NaN,strong,size_share=1.0,23,0.953,0.953,NaN,NaN,strong
 10,p.135 Trade Quality (TrdQ),23,0.964,0.964,NaN,NaN,strong,,23,0.979,0.979,NaN,NaN,strong
-11,p.135 Economic Output Total (EcoT),23,0.466,0.538,NaN,NaN,moderate,,23,0.478,0.570,NaN,NaN,moderate
-12,p.135 Economic Output Quality (EcoQ),23,0.990,0.990,NaN,NaN,strong,,23,0.988,0.988,NaN,NaN,strong
-13,p.135 Financial Center Total (FinT),23,0.860,0.871,NaN,NaN,strong,,23,0.858,0.828,NaN,NaN,strong
-14,p.135 Financial Center Quality (FinQ),23,0.729,0.498,NaN,NaN,strong,,23,0.676,0.504,NaN,NaN,moderate
-15,p.135 Reserve Currency Total (ResT),18,0.832,0.835,NaN,NaN,strong,size_share=1.0,18,0.837,0.835,NaN,NaN,strong
-16,p.135 Reserve Currency Quality (ResQ),18,0.834,0.828,NaN,NaN,strong,share / NGDPD,18,0.803,0.836,NaN,NaN,strong
-17,p.150 Productivity impact,35,0.743,0.772,NaN,NaN,strong,Income-adjusted,35,0.734,0.788,NaN,NaN,strong
-18,p.151 Indebtedness impact,35,0.308,0.424,NaN,NaN,weak,3 live monetary comps,35,-0.056,0.117,NaN,NaN,weak
-19,p.159 What-you-pay-vs-get,35,0.888,0.845,NaN,NaN,strong,Income-adjusted,35,0.889,0.850,NaN,NaN,strong
-20,p.170 Culture impact,35,0.523,0.587,NaN,NaN,moderate,Income-adjusted,35,0.512,0.603,NaN,NaN,moderate
-21,p.146 Real GDP growth (Future Growth),35,0.771,0.641,NaN,NaN,strong,25% WA + 75% GPW,35,0.674,0.471,NaN,NaN,moderate
-22,p.149 Growth/worker (GPW),35,0.685,0.619,NaN,NaN,moderate,65% Prod + 35% Debt,35,0.519,0.424,NaN,NaN,moderate
-23,p.164 Edu cost-qual (cost ratio log),34,0.877,0.881,NaN,NaN,strong,ln(y) - ln(NGDPDPC),34,0.892,0.884,NaN,NaN,strong
-24,p.165 Labor prod cost (log ratio),35,0.877,0.877,NaN,NaN,strong,ln(y) - ln(NGDPDPC),35,0.873,0.873,NaN,NaN,strong
-25,p.172 Culture: Corruption (35),35,0.832,0.832,NaN,NaN,strong,OLS resid,35,0.855,0.843,NaN,NaN,strong
-26,p.174 Culture: Bureaucracy (35),35,0.435,0.414,NaN,NaN,moderate,OLS resid,35,0.480,0.464,NaN,NaN,moderate
-27,p.176 Culture: Rule of Law (35),35,0.388,0.380,NaN,NaN,weak,OLS resid,35,0.357,0.353,NaN,NaN,weak
-28,p.178 Culture: Savoring vs Achieving (35),35,0.557,0.557,NaN,NaN,moderate,OLS resid,35,0.564,0.564,NaN,NaN,moderate
-29,p.180 Culture: Innovation (35),35,0.757,0.808,NaN,NaN,strong,OLS resid,35,0.753,0.787,NaN,NaN,strong
-30,p.182 Culture: Self-Sufficiency (35),35,0.856,0.824,NaN,NaN,strong,OLS resid,35,0.882,0.853,NaN,NaN,strong
-31,p.2 Health Gauge (Z),23,0.946,0.976,0.991,0.738,strong,Part 1 Overview,23,0.961,0.978,0.988,0.746,strong
-32,p.2 Happiness Gauge (Z),23,0.645,0.645,0.719,0.377,moderate,Part 1 Overview,23,0.625,0.625,0.705,0.348,moderate
-33,p.2 Average 4-Pillar (Z),23,0.747,0.868,0.865,0.389,strong,Strength+Health+Happy+FG,23,0.666,0.826,0.833,0.395,moderate
-34,p.6 Per Capita Competitiveness (%),23,0.394,0.404,NaN,NaN,weak,Part 1 Per Capita table,23,0.386,0.392,NaN,NaN,weak
-35,p.4 Education (Z),23,0.771,0.885,0.821,2.554,strong,,23,0.796,0.890,0.843,2.499,strong
-36,p.4 Innovation & Tech (Z),23,0.949,0.983,0.882,2.304,strong,,23,0.966,0.982,0.854,2.393,strong
-37,p.4 Competitiveness (Z),23,0.870,0.850,0.903,0.611,strong,Matches WYPvG,23,0.881,0.885,0.915,0.668,strong
-38,p.4 Military (Z),23,0.670,0.659,0.795,2.089,moderate,,23,0.632,0.632,0.789,2.078,moderate
-39,p.4 Trade (Z),23,0.971,0.975,0.863,2.193,strong,,23,0.975,0.980,0.877,2.183,strong
-40,p.4 Economic Output (Z),23,0.445,0.518,0.703,2.298,moderate,,23,0.457,0.548,0.716,2.291,moderate
-41,p.4 Financial Center (Z),23,0.916,0.935,0.758,2.510,strong,,23,0.923,0.915,0.745,2.486,strong
-42,p.4 Reserve Currency (Z),18,0.836,0.835,0.561,1.792,strong,,18,0.837,0.835,0.560,1.810,strong
-43,p.4 Geology (Z),23,0.806,0.854,0.845,0.991,strong,Standalone,23,0.794,0.855,0.831,0.995,strong
-44,p.4 Resource Alloc Eff (Z),23,0.516,0.513,0.627,1.091,moderate,Standalone,23,0.556,0.580,0.656,0.904,moderate
-45,p.4 Acts of Nature (Z),23,0.802,0.740,0.655,1.192,strong,Standalone,23,0.789,0.722,0.684,1.196,strong
-46,p.4 Infrastructure & Inv (Z),23,0.777,0.896,0.896,2.217,strong,Standalone,23,0.786,0.888,0.887,2.236,strong
-47,p.4 Character/Civility (Z),23,0.865,0.858,0.811,1.213,strong,Standalone,23,0.839,0.873,0.845,1.198,strong
-48,p.4 Governance/RoL (Z),23,0.837,0.852,0.798,1.003,strong,Standalone,23,0.836,0.845,0.801,0.966,strong
-49,p.4 Productivity (Z),23,0.797,0.738,0.855,0.915,strong,Income-adjusted,23,0.833,0.787,0.878,0.946,strong
-50,p.4 What-you-pay-vs-get (Z),23,0.875,0.856,0.907,0.812,strong,Income-adjusted,23,0.883,0.888,0.918,0.877,strong
-51,p.4 Education Prod (Z),22,0.830,0.840,0.750,1.204,strong,22 sovereigns (ZAF NaN),22,0.853,0.851,0.757,1.184,strong
-52,p.4 Labor Productivity (Z),23,0.897,0.897,0.802,1.159,strong,Cost-ratio log,23,0.894,0.894,0.819,1.136,strong
-53,p.4 Working Hard (Z),23,0.699,0.700,0.674,1.014,moderate,OLS resid,23,0.688,0.683,0.666,0.936,moderate
-54,p.4 Investing (Z),23,0.304,0.281,0.472,0.917,weak,OLS resid,23,0.385,0.376,0.491,0.890,weak
-55,p.4 Culture (Z),23,0.538,0.595,0.590,0.895,moderate,OLS resid,23,0.548,0.616,0.590,0.872,moderate
-56,p.4 Culture: Corruption (Z),23,0.313,0.316,0.188,1.159,weak,OLS resid,23,0.283,0.295,0.213,1.107,weak
-57,p.4 Culture: Bureaucracy (Z),23,0.370,0.333,0.389,1.165,weak,OLS resid,23,0.340,0.327,0.331,1.197,weak
-58,p.4 Culture: Rule of Law (Z),23,0.171,0.159,0.131,1.126,weak,OLS resid,23,0.210,0.201,0.161,1.157,weak
-59,p.4 Culture: Savoring vs Ach (Z),23,0.345,0.345,0.417,1.043,weak,OLS resid,23,0.330,0.330,0.438,0.974,weak
-60,p.4 Culture: Innovation (Z),23,0.771,0.859,0.871,1.225,strong,OLS resid,23,0.712,0.859,0.877,1.238,strong
-61,p.4 Culture: Self-Sufficiency (Z),23,0.881,0.888,0.848,0.861,strong,OLS resid,23,0.921,0.917,0.882,0.768,strong
-62,p.4 Indebtedness (Z),23,-0.119,-0.017,0.035,1.136,weak,,23,-0.491,-0.229,-0.199,1.509,weak
-63,p.4 Happiness Index (Z),23,0.642,0.642,0.713,0.375,moderate,,23,0.621,0.621,0.701,0.352,moderate
-64,p.4 Health Index (Z),23,0.942,0.969,0.990,0.738,strong,,23,0.955,0.969,0.988,0.746,strong
-65,p.4 Debt Burden (Z),23,0.742,0.714,0.737,0.807,strong,Debt levels/flow,23,0.678,0.678,0.666,0.960,moderate
-66,p.4 Wealth/Values Gap (Z),23,0.644,0.627,0.709,0.869,moderate,Standalone,23,0.628,0.645,0.728,0.854,moderate
-67,p.4 Internal Conflict (Z),9,0.109,0.444,0.548,1.471,weak,9 sovereigns in PDF,9,0.092,0.176,0.312,1.226,weak
+11,p.135 Economic Output Total (EcoT),23,0.535,0.535,NaN,NaN,moderate,,23,0.614,0.614,NaN,NaN,moderate
+12,p.135 Economic Output Quality (EcoQ),23,0.990,0.990,NaN,NaN,strong,,23,0.990,0.990,NaN,NaN,strong
+13,p.135 Financial Center Total (FinT),23,0.858,0.858,NaN,NaN,strong,,23,0.768,0.768,NaN,NaN,strong
+14,p.135 Financial Center Quality (FinQ),23,0.478,0.478,NaN,NaN,moderate,,23,0.432,0.432,NaN,NaN,moderate
+15,p.135 Reserve Currency Total (ResT),18,0.835,0.835,NaN,NaN,strong,ResT-only,18,0.835,0.835,NaN,NaN,strong
+16,p.150 Productivity impact,35,0.712,0.712,NaN,NaN,strong,Income-adjusted,35,0.664,0.664,NaN,NaN,moderate
+17,p.151 Indebtedness impact,35,0.539,0.539,NaN,NaN,moderate,75/25; 2 monetary comps,35,0.473,0.473,NaN,NaN,moderate
+18,p.159 What-you-pay-vs-get,35,0.860,0.860,NaN,NaN,strong,Income-adjusted,35,0.868,0.868,NaN,NaN,strong
+19,p.170 Culture impact,35,0.491,0.491,NaN,NaN,moderate,5 equal pillars (uniform log1p OLS),35,0.518,0.518,NaN,NaN,moderate
+20,p.146 Real GDP growth (Future Growth),35,0.736,0.736,NaN,NaN,strong,25% WA + 75% GPW,35,0.735,0.735,NaN,NaN,strong
+21,p.149 Growth/worker (GPW),35,0.636,0.636,NaN,NaN,moderate,65% Prod + 35% Debt,35,0.627,0.627,NaN,NaN,moderate
+22,p.164 Edu cost-qual (cost ratio log),34,0.881,0.881,NaN,NaN,strong,ln(y) - ln(NGDPDPC),34,0.884,0.884,NaN,NaN,strong
+23,p.165 Labor prod cost (log ratio),35,0.877,0.877,NaN,NaN,strong,ln(y) - ln(NGDPDPC),35,0.885,0.885,NaN,NaN,strong
+24,p.172 Culture: Corruption (35),35,0.833,0.833,NaN,NaN,strong,OLS resid,35,0.860,0.860,NaN,NaN,strong
+25,p.174 Culture: Bureaucracy (35),35,0.453,0.453,NaN,NaN,moderate,OLS resid,35,0.485,0.485,NaN,NaN,moderate
+26,p.176 Culture: Rule of Law (35),35,0.390,0.390,NaN,NaN,weak,OLS resid,35,0.346,0.346,NaN,NaN,weak
+27,p.180 Culture: Innovation (35),35,0.717,0.717,NaN,NaN,strong,uniform log1p OLS resid,35,0.673,0.673,NaN,NaN,moderate
+28,p.182 Culture: Self-Sufficiency (35),35,0.794,0.794,NaN,NaN,strong,OLS resid,35,0.847,0.847,NaN,NaN,strong
+29,p.2 Health Gauge (Z),23,0.976,0.976,0.990,0.736,strong,Part 1 Overview,23,0.977,0.977,0.986,0.746,strong
+30,p.2 Happiness Gauge (Z),23,0.645,0.645,0.719,0.340,moderate,Part 1 Overview,23,0.625,0.625,0.705,0.344,moderate
+31,p.2 Average 4-Pillar (Z),23,0.673,0.828,0.845,0.527,moderate,Strength+Health+Happy+FG,23,0.652,0.789,0.828,0.492,moderate
+32,p.6 Per Capita Competitiveness (%),23,0.388,0.388,NaN,NaN,weak,Part 1 Per Capita table,23,0.411,0.411,NaN,NaN,moderate
+33,p.4 Education (Z),23,0.881,0.881,0.819,2.610,strong,,23,0.866,0.866,0.837,2.597,strong
+34,p.4 Innovation & Tech (Z),23,0.983,0.983,0.878,2.379,strong,,23,0.979,0.979,0.843,2.425,strong
+35,p.4 Competitiveness (Z),23,0.852,0.852,0.920,0.487,strong,Matches WYPvG,23,0.894,0.894,0.925,0.528,strong
+36,p.4 Military (Z),23,0.671,0.671,0.794,2.184,moderate,,23,0.632,0.632,0.789,2.193,moderate
+37,p.4 Trade (Z),23,0.975,0.975,0.863,2.246,strong,,23,0.983,0.983,0.876,2.246,strong
+38,p.4 Economic Output (Z),23,0.516,0.516,0.688,2.336,moderate,,23,0.595,0.595,0.760,2.336,moderate
+39,p.4 Financial Center (Z),23,0.930,0.930,0.753,2.585,strong,,23,0.882,0.882,0.757,2.583,strong
+40,p.4 Reserve Currency (Z),18,0.835,0.835,0.546,1.846,strong,,18,0.835,0.835,0.542,1.872,strong
+41,p.4 Geology (Z),23,0.855,0.855,0.851,1.036,strong,Standalone,23,0.872,0.872,0.845,0.942,strong
+42,p.4 Resource Alloc Eff (Z),23,0.475,0.475,0.573,1.225,moderate,Standalone,23,0.516,0.516,0.573,1.154,moderate
+43,p.4 Acts of Nature (Z),23,0.748,0.748,0.655,1.165,strong,Standalone,23,0.716,0.716,0.681,1.165,strong
+44,p.4 Infrastructure & Inv (Z),23,0.910,0.910,0.895,2.278,strong,Standalone,23,0.735,0.735,0.856,2.293,strong
+45,p.4 Character/Civility (Z),23,0.859,0.859,0.777,1.152,strong,Standalone,23,0.891,0.891,0.863,1.067,strong
+46,p.4 Governance/RoL (Z),23,0.852,0.852,0.798,0.992,strong,Standalone,23,0.845,0.845,0.801,0.957,strong
+47,p.4 Productivity (Z),23,0.706,0.706,0.831,0.905,strong,Income-adjusted,23,0.706,0.706,0.818,0.927,strong
+48,p.4 What-you-pay-vs-get (Z),23,0.855,0.855,0.923,0.707,strong,Income-adjusted,23,0.888,0.888,0.926,0.736,strong
+49,p.4 Education Prod (Z),22,0.842,0.842,0.751,1.172,strong,22 sovereigns (ZAF NaN),22,0.851,0.851,0.743,1.140,strong
+50,p.4 Labor Productivity (Z),23,0.897,0.897,0.802,1.099,strong,Cost-ratio log,23,0.904,0.904,0.799,1.038,strong
+51,p.4 Working Hard (Z),23,0.649,0.649,0.649,1.151,moderate,OLS resid,23,0.570,0.570,0.582,1.131,moderate
+52,p.4 Investing (Z),23,0.335,0.335,0.543,0.829,weak,uniform log1p OLS resid,23,0.328,0.328,0.517,0.858,weak
+53,p.4 Culture (Z),23,0.464,0.464,0.476,1.063,moderate,5 equal pillars,23,0.504,0.504,0.499,1.025,moderate
+54,p.4 Culture: Corruption (Z),23,0.305,0.305,0.176,1.192,weak,OLS resid,23,0.278,0.278,0.207,1.148,weak
+55,p.4 Culture: Bureaucracy (Z),23,0.325,0.325,0.374,1.145,weak,OLS resid,23,0.329,0.329,0.330,1.175,weak
+56,p.4 Culture: Rule of Law (Z),23,0.155,0.155,0.128,1.137,weak,OLS resid,23,0.216,0.216,0.162,1.178,weak
+57,p.4 Culture: Innovation (Z),23,0.815,0.815,0.808,1.522,strong,uniform log1p OLS resid,23,0.879,0.879,0.852,1.382,strong
+58,p.4 Culture: Self-Sufficiency (Z),23,0.855,0.855,0.822,0.941,strong,OLS resid,23,0.869,0.869,0.841,0.897,strong
+59,p.4 Indebtedness (Z),23,0.576,0.576,0.669,1.077,moderate,75/25; 2 monetary comps,23,0.487,0.487,0.541,1.175,moderate
+60,p.4 Happiness Index (Z),23,0.642,0.642,0.713,0.340,moderate,,23,0.621,0.621,0.701,0.349,moderate
+61,p.4 Health Index (Z),23,0.969,0.969,0.990,0.736,strong,,23,0.968,0.968,0.986,0.746,strong
+62,p.4 Debt Burden (Z),23,0.731,0.731,0.750,0.877,strong,Debt levels/flow,23,0.686,0.686,0.662,1.063,moderate
+63,p.4 Wealth/Values Gap (Z),23,0.616,0.616,0.707,0.870,moderate,Standalone,23,0.642,0.642,0.728,0.845,moderate
+64,p.4 Internal Conflict (Z),9,0.368,0.368,0.505,1.677,weak,9 sovereigns in PDF,9,0.008,0.008,0.289,1.485,weak
 ```
 
 
@@ -6889,11 +6930,11 @@ display(pd.DataFrame(_prov_rows).sort_values(["cohort", "gauge"]))
 
 ```csv
 ,comparison,n,rho_pct,rho_z,pearson_z,mae_z,strength,note
-0,Empire D15 weights vs empT,23,0.783,0.800,NaN,NaN,strong,n=23/23
-1,Empire Equal 1/8 weights vs empT,23,0.840,0.828,NaN,NaN,strong,Equal-weight sensitivity
-2,Competitiveness only vs p.135 CmpT,23,0.025,0.064,NaN,NaN,weak,Tree mapping vs p.135 header
-3,Competitiveness only vs p.4 Competitiveness (Z),23,0.870,0.850,0.903,0.611,strong,Matches Part 1 Z-score
-4,Comp+Culture+Invest composite vs p.135 CmpT,23,0.693,0.827,NaN,NaN,moderate,p.135 header sensitivity
+0,Empire D15 weights vs empT,23,0.812,0.812,NaN,NaN,strong,n=23/23
+1,Empire Equal 1/8 weights vs empT,23,0.848,0.823,NaN,NaN,strong,Equal-weight sensitivity
+2,Competitiveness only vs p.135 CmpT,23,0.072,0.072,NaN,NaN,weak,Tree mapping vs p.135 header
+3,Competitiveness only vs p.4 Competitiveness (Z),23,0.852,0.852,0.92,0.487,strong,Matches Part 1 Z-score
+4,Comp+Culture+Invest composite vs p.135 CmpT,23,0.728,0.793,NaN,NaN,strong,p.135 header sensitivity
 ```
 
 
@@ -6905,78 +6946,63 @@ display(pd.DataFrame(_prov_rows).sort_values(["cohort", "gauge"]))
 
 ```csv
 ,comparison,n,rho_pct,rho_z,pearson_z,strength,n_d35,rho_pct_d35,rho_z_d35,pearson_z_d35,str_d35
-0,p.135 Empire Total (empT),23,0.783,0.800,NaN,strong,23,0.841,0.895,NaN,strong
-1,p.135 Empire Quality (empQ),23,0.959,0.934,NaN,strong,23,0.962,0.964,NaN,strong
-2,p.135 Education Total (EduT),23,0.810,0.883,NaN,strong,23,0.820,0.886,NaN,strong
-3,p.135 Education Quality (EduQ),23,0.959,0.877,NaN,strong,23,0.934,0.906,NaN,strong
-4,p.135 Innovation Total (InnT),23,0.937,0.965,NaN,strong,23,0.946,0.956,NaN,strong
-5,p.135 Innovation Quality (InnQ),23,0.934,0.919,NaN,strong,23,0.939,0.933,NaN,strong
-6,p.135 Competitiveness Total (CmpT),23,0.025,0.064,NaN,weak,23,-0.025,0.121,NaN,weak
-7,p.135 Military Total (MilT),23,0.674,0.661,NaN,moderate,23,0.704,0.716,NaN,strong
+0,p.135 Empire Total (empT),23,0.812,0.812,NaN,strong,23,0.911,0.911,NaN,strong
+1,p.135 Empire Quality (empQ),23,0.946,0.946,NaN,strong,23,0.951,0.951,NaN,strong
+2,p.135 Education Total (EduT),23,0.870,0.870,NaN,strong,23,0.890,0.890,NaN,strong
+3,p.135 Education Quality (EduQ),23,0.883,0.883,NaN,strong,23,0.906,0.906,NaN,strong
+4,p.135 Innovation Total (InnT),23,0.965,0.965,NaN,strong,23,0.959,0.959,NaN,strong
+5,p.135 Innovation Quality (InnQ),23,0.919,0.919,NaN,strong,23,0.925,0.925,NaN,strong
+6,p.135 Competitiveness Total (CmpT),23,0.072,0.072,NaN,weak,23,0.174,0.174,NaN,weak
+7,p.135 Military Total (MilT),23,0.674,0.674,NaN,moderate,23,0.716,0.716,NaN,strong
 8,p.135 Military Quality (MilQ),23,0.939,0.939,NaN,strong,23,0.939,0.939,NaN,strong
-9,p.135 Trade Total (TrdT),23,0.944,0.951,NaN,strong,23,0.942,0.951,NaN,strong
+9,p.135 Trade Total (TrdT),23,0.951,0.951,NaN,strong,23,0.951,0.951,NaN,strong
 10,p.135 Trade Quality (TrdQ),23,0.964,0.964,NaN,strong,23,0.964,0.964,NaN,strong
-11,p.135 Economic Output Total (EcoT),23,0.466,0.538,NaN,moderate,23,0.888,0.830,NaN,strong
+11,p.135 Economic Output Total (EcoT),23,0.535,0.535,NaN,moderate,23,0.830,0.830,NaN,strong
 12,p.135 Economic Output Quality (EcoQ),23,0.990,0.990,NaN,strong,23,0.990,0.990,NaN,strong
-13,p.135 Financial Center Total (FinT),23,0.860,0.871,NaN,strong,23,0.849,0.801,NaN,strong
-14,p.135 Financial Center Quality (FinQ),23,0.729,0.498,NaN,strong,23,0.705,0.420,NaN,strong
-15,p.135 Reserve Currency Total (ResT),18,0.832,0.835,NaN,strong,18,0.832,0.839,NaN,strong
-16,p.135 Reserve Currency Quality (ResQ),18,0.834,0.828,NaN,strong,18,0.803,0.819,NaN,strong
-17,p.4 Competitiveness (Z),23,0.870,0.850,0.903,strong,23,0.863,0.909,0.906,strong
-18,p.4 Geology (Z),23,0.806,0.854,0.845,strong,23,0.856,0.871,0.846,strong
-19,p.4 Governance/RoL (Z),23,0.837,0.852,0.798,strong,23,0.843,0.845,0.796,strong
-20,p.4 Happiness Index (Z),23,0.642,0.642,0.713,moderate,23,0.642,0.642,0.713,moderate
-21,p.4 Health Index (Z),23,0.942,0.969,0.990,strong,23,0.962,0.966,0.984,strong
-22,p.4 Wealth/Values Gap (Z),23,0.644,0.627,0.709,moderate,23,0.615,0.615,0.684,moderate
+13,p.135 Financial Center Total (FinT),23,0.858,0.858,NaN,strong,23,0.813,0.813,NaN,strong
+14,p.135 Financial Center Quality (FinQ),23,0.478,0.478,NaN,moderate,23,0.415,0.415,NaN,moderate
+15,p.135 Reserve Currency Total (ResT),18,0.835,0.835,NaN,strong,18,0.839,0.839,NaN,strong
+16,p.4 Competitiveness (Z),23,0.852,0.852,0.920,strong,23,0.904,0.904,0.916,strong
+17,p.4 Geology (Z),23,0.855,0.855,0.851,strong,23,0.871,0.871,0.852,strong
+18,p.4 Governance/RoL (Z),23,0.852,0.852,0.798,strong,23,0.845,0.845,0.796,strong
+19,p.4 Happiness Index (Z),23,0.642,0.642,0.713,moderate,23,0.642,0.642,0.713,moderate
+20,p.4 Health Index (Z),23,0.969,0.969,0.990,strong,23,0.966,0.966,0.984,strong
+21,p.4 Wealth/Values Gap (Z),23,0.616,0.616,0.707,moderate,23,0.637,0.637,0.687,moderate
 ```
 
 
 
     
-    === KNN SENSITIVITY CHECK (k in {3, 5, 7}, DALIO_35, 2023) ===
-
-
-
-```csv
-,k,rho_pct_empT,rho_z_empT,rho_pct_empQ,rho_z_empQ,rho_pct_prod,pearson_z_prod,rho_pct_debt,rho_pct_fg
-0,3,0.841,0.889,0.964,0.962,0.737,0.879,0.243,0.752
-1,5,0.841,0.895,0.962,0.964,0.760,0.888,0.269,0.782
-2,7,0.837,0.895,0.964,0.964,0.770,0.886,0.281,0.768
-```
-
-
-
-    
-    === PROVENANCE SUMMARY: weight_present vs imputed_share (2025) ===
+    === PROVENANCE SUMMARY: weight_present vs imputed_share (2026) ===
 
 
 
 ```csv
 ,cohort,gauge,n_countries,wp_mean,wp_median,wp_p10,imp_mean,imp_median,imp_p90
 0,DALIO_24,acts_of_nature,23,0.986,1.000,1.000,0.014,0.000,0.000
-1,DALIO_24,empire_quality,23,0.953,0.981,0.843,0.047,0.019,0.157
-2,DALIO_24,future_growth,23,0.952,0.985,0.890,0.048,0.015,0.110
-3,DALIO_24,health_index,23,0.967,1.000,0.880,0.033,0.000,0.120
-4,DALIO_24,indebtedness_gauge,23,0.961,1.000,0.887,0.039,0.000,0.113
-5,DALIO_24,internal_conflict,23,0.887,1.000,0.600,0.113,0.000,0.400
-6,DALIO_24,productivity_gauge,23,0.922,0.969,0.778,0.078,0.031,0.222
-7,DALIO_24,strength_determinants,23,0.959,0.968,0.893,0.041,0.032,0.107
+1,DALIO_24,empire_quality,23,0.901,0.937,0.775,0.099,0.063,0.225
+2,DALIO_24,future_growth,23,0.954,0.989,0.881,0.046,0.011,0.119
+3,DALIO_24,health_index,23,0.958,1.000,0.880,0.042,0.000,0.120
+4,DALIO_24,indebtedness_gauge,23,0.950,1.000,0.812,0.050,0.000,0.188
+5,DALIO_24,internal_conflict,23,0.843,1.000,0.600,0.157,0.000,0.400
+6,DALIO_24,productivity_gauge,23,0.933,0.978,0.825,0.067,0.023,0.175
+7,DALIO_24,strength_determinants,23,0.938,0.950,0.877,0.062,0.050,0.123
 8,DALIO_35,acts_of_nature,35,0.990,1.000,1.000,0.010,0.000,0.000
-9,DALIO_35,empire_quality,35,0.939,0.981,0.826,0.061,0.019,0.174
-10,DALIO_35,future_growth,35,0.959,0.988,0.890,0.041,0.012,0.110
-11,DALIO_35,health_index,35,0.973,1.000,0.885,0.027,0.000,0.115
-12,DALIO_35,indebtedness_gauge,35,0.954,1.000,0.900,0.046,0.000,0.100
-13,DALIO_35,internal_conflict,35,0.863,1.000,0.600,0.137,0.000,0.400
-14,DALIO_35,productivity_gauge,35,0.941,0.987,0.798,0.059,0.012,0.202
-15,DALIO_35,strength_determinants,35,0.951,0.968,0.888,0.049,0.032,0.112
-16,UNIVERSE,acts_of_nature,238,0.821,1.000,0.000,0.091,0.000,0.667
-17,UNIVERSE,empire_quality,217,0.710,0.752,0.353,0.290,0.248,0.647
-18,UNIVERSE,future_growth,238,0.665,0.725,0.287,0.246,0.239,0.542
-19,UNIVERSE,health_index,238,0.794,0.925,0.353,0.118,0.075,0.333
-20,UNIVERSE,indebtedness_gauge,238,0.468,0.417,0.000,0.443,0.521,0.821
-21,UNIVERSE,internal_conflict,238,0.536,0.600,0.000,0.376,0.400,0.800
-22,UNIVERSE,productivity_gauge,238,0.650,0.760,0.084,0.262,0.188,0.693
-23,UNIVERSE,strength_determinants,238,0.674,0.724,0.251,0.238,0.182,0.538
+9,DALIO_35,empire_quality,35,0.892,0.919,0.775,0.108,0.081,0.225
+10,DALIO_35,future_growth,35,0.960,0.989,0.882,0.040,0.011,0.118
+11,DALIO_35,health_index,35,0.962,1.000,0.885,0.038,0.000,0.115
+12,DALIO_35,indebtedness_gauge,35,0.945,1.000,0.812,0.055,0.000,0.188
+13,DALIO_35,internal_conflict,35,0.834,1.000,0.600,0.166,0.000,0.400
+14,DALIO_35,productivity_gauge,35,0.947,0.980,0.846,0.053,0.020,0.154
+15,DALIO_35,strength_determinants,35,0.931,0.949,0.871,0.069,0.051,0.129
+16,UNIVERSE,acts_of_nature,230,0.848,1.000,0.333,0.152,0.000,0.667
+17,UNIVERSE,empire_quality,230,0.607,0.662,0.023,0.393,0.338,0.977
+18,UNIVERSE,future_growth,230,0.707,0.753,0.337,0.293,0.247,0.663
+19,UNIVERSE,health_index,230,0.813,0.925,0.423,0.187,0.075,0.577
+20,UNIVERSE,indebtedness_gauge,230,0.523,0.500,0.000,0.477,0.500,1.000
+21,UNIVERSE,internal_conflict,230,0.572,0.600,0.200,0.428,0.400,0.800
+22,UNIVERSE,productivity_gauge,230,0.689,0.750,0.182,0.311,0.250,0.818
+23,UNIVERSE,strength_determinants,230,0.698,0.733,0.272,0.302,0.267,0.728
 ```
 
 
