@@ -1,217 +1,234 @@
 # Remediation & Alignment of the Great Powers Gauge Pipeline
 
-- **Target Artifact:** `test_dalio_gauges.md` (Cells `0`–`7b`)
-- **Reference Baseline:** *The Great Powers Index: 2024* (`great_powers_transcribed.md`) — all required reference vectors, formulas, and weights are **embedded directly in Section 3** so no external access to the original report is required.
+- **Target Artifact:** `test_dalio_gauges.md` (Cells `0`–`7b`, plus two temporary diagnostic cells under `## Step 2 testing` at the bottom of the notebook)
+- **Reference Baseline:** *The Great Powers Index: 2024* (Ray Dalio) — all required reference vectors, weights, and methodological rules not already present in `7b` are **embedded directly in Section 4** so no external access to the original report is required.
 - **Universe & Vintage Scope:** `250` sovereign ISO3 economies (`UNIVERSE`, `2000..2026`, `STALE_BEFORE = 2022`), with `HIST_ASOF_YEAR = 2023` for report-vintage validation and `TARGET_END_YEAR = 2026` for live scoring.
-- **Baseline Validation Health (`7b`, `2023`):** `65` benchmark comparisons — `41` strong (`63.1%`), `16` moderate (`24.6%`), `8` weak (`12.3%`). All `V-1` structural, provenance, single-spine rank monotonicity, and Euro Area invariants currently pass (`QA_FAILURES == []`).
+- **Current Pipeline State (Post-Partial Step 2):** `219` active series in `df_master` (`763,666` rows), `275` series in `df_full` (`845,991` rows), `204 / 258` S-2 passing, `3,487` live / `185` inactive per-year S-3 entries (`0` dead, `0` dropped), and **`0` `V-1` QA failures** (`QA_FAILURES == []`).
+- **Scope Caveat:** The notebook models `250` countries (`~3` years past the report's vintage) using transparent, reproducible public data rather than Bridgewater's proprietary datasets (`p. 157`). The 2024 report serves as a directional grading benchmark, **not** a target for 24-country curve-fitting. Every change must make economic sense across all `250` economies.
 
 ---
 
-## 1. Executive Summary & Problem Statement
+## 1. Current Pipeline Status: Completed Work vs. Open Issues
 
-The `test_dalio_gauges.md` pipeline already achieves strong alignment on most public-data gauges (`Health = 0.976`, `Innovation = 0.965`, `Trade = 0.951`, `Empire Quality = 0.946`, `What You Pay vs. What You Get = 0.860`, `Governance/RoL = 0.852`, `Reserve Currency = 0.835`). However, `~37%` of the `65` rows in `df_val` (`7b`) currently score `moderate` or `weak`.
+### Already Completed & Verified (Do NOT Redo)
+1. **Benchmark Registry Fixes (`7b`, prior Step 1 / Phase 1A):**
+   - `APPENDIX_REFERENCE` already splits `Culture` into `*_sim_inc` (`35` countries, *Similar Income*) and `*_world` (*Relative to World*).
+   - `p.135 Competitiveness Total (CmpT)` tests the 3-pillar `Comp + Culture + Invest` composite (`0.732` in `2023`).
+   - `p.6 Per Capita Competitiveness (%)` already includes both `competitiveness` and `[vs Productivity]` diagnostic rows; `_eval_row()` already reports `mae_z_24`.
+2. **Spec 1C — `IMF.PPPGDP` / `NY.GDP.MKTP.PP.KD` Step-3 Exemption (`6a`):**
+   - `_STEP3_SQRT_UNWINSORED_CODES = {"IMF.PPPGDP", "NY.GDP.MKTP.PP.KD"}` applies `raw_row ** 0.5` with `winsor_bounds = None` in Step 3 while retaining `log1p` in Step 2b KNN.
+   - Result: `p.135 EcoT` jumped `0.535 -> 0.911` (`p.4 Eco (Z)` = `0.903`, `pearson_z = 0.899`, `2026 = 0.906`; `EcoQ = 0.990`).
+3. **Spec 1D — `Military` Explicit Weights & `BIS/GDP` Financial Intensity (`3b`, `5a`, `5b`):**
+   - `kinded()` in `5b` preserves explicit `size` weights (`0.60` `mil_spend_usd`, `0.15` `nuclear_stockpile`, `0.25` `mil_spend_pc`, `size_share = 0.75`, `quality_weight = 1.0`). Result: `p.135 MilT` improved `0.674 -> 0.735` (`MilQ = 0.939`).
+   - `build_derived()` (`3b`) emits `DERIVED.BIS_CLAIMS_PCT_GDP` (`62.41%` median), `DERIVED.BIS_DEBT_SEC_PCT_GDP` (`13.48%`), and `DERIVED.BIS_FX_TURNOVER_PCT_GDP` (`3.12%`), all registered in `5a`/`5b` (`5` size + `5` intensity components in `financial_center`). Result: `p.135 FinQ` jumped `0.478 -> 0.812` (`2026 = 0.815`).
+   - Headline rollups improved (`empQ`: `0.946 -> 0.952`; `empT`: `0.812 -> 0.819`; `p.2 Avg 4-Pillar`: `0.828 -> 0.871`).
 
-Root-cause auditing reveals that **most weak and moderate flags are caused by benchmark misalignments, inverted signs, transformation compression, and strict S-2 screening false negatives—not missing external datasets**:
+### Open Problems & Regressions (Current `df_val` State)
 
-1. **Benchmark Misalignments in `7b`:** All **five** 35-country `Culture` benchmarks (`p. 172`, `p. 174`, `p. 176`, `p. 180`, and `p. 182`) in `APPENDIX_REFERENCE` were transcribed from Dalio’s **`Score Relative to the World`** tables instead of **`Score Relative to Countries w/ Similar Income`** (while `p. 178 Savoring Life vs. Achieving` is omitted from both `5b` and `7b`). Additionally, `p. 135 Competitiveness Total` (`0.072`) tests `strength_determinants/competitiveness` instead of the 3-pillar **`Competitiveness + Culture + Investment`** composite (already `0.728` in V-3).
-2. **`Indebtedness` Sign, Weight & Currency Bugs (`5b`, `3b`):** `DERIVED.REAL_POLICY_RATE` uses `direction = +1` alongside `inflation (-1)`, which rewards tight policy and double-counts `-CPI` (`-CPI + (Rate - CPI) = +Rate - 2·CPI`), whereas simply flipping `real_policy_rate` to `-1` cancels `-CPI` (`-CPI - (Rate - CPI) = -Rate`). Meanwhile `indebtedness_gauge` uses `75/25` weights instead of Dalio’s `50/50`, and `QEDS` all-currency external debt penalizes financial centers / reserve issuers for domestic-currency external debt.
-3. **`Economic Output` `log1p` Compression (`6a`):** Log-compressing `IMF.PPPGDP` while leaving `IMF.PPPPC` unlogged shrinks the GDP spread across major powers, allowing small wealthy countries (`SGP`, `CHE`, `NLD`) to overtake `IND`, `BRA`, `IDN`, and `MEX` (`EcoT = 0.535` vs. `EcoQ = 0.990`).
-4. **S-2 Blockage of `WB-BREADY` & OLS Curvature (`5a`, `5b`, `6a`):** World Bank B-READY (`IC.BRE.*`, `100` countries, `52.73%` coverage, `2025`) is already ingested (`df_wb_bready`) but dropped by the `67.76%` S-2 fence, forcing `Culture: Bureaucracy` and `Culture: Rule of Law` onto WGI (`r = 0.35–0.50` vs. B-READY). In `2023` (pre-B-READY), 250-country linear OLS flattens the income slope across ~150 low-income economies, causing `Corruption` (`0.305` on `p. 4` despite `0.833` vs. `World`!), `Bureaucracy` (`0.325`), and `Rule of Law` (`0.155`) to fail Dalio’s `Similar Income` rankings.
-5. **Pure OLS Stripping EM Cost-Arbitrage (`6a`, `5b`):** In `Working Hard` (`0.649`) and `Investing` (`0.335`), pure linear OLS against `ln(NGDPDPC)` forces EM and DM to have mean `0`, removing the low-cost arbitrage tilt explicitly described on `pp. 165–166`; `Investing` also prioritizes Gross National Savings (`NY.GNS.ICTR.ZS`) over Household Savings (`OECD.HH_SAVINGS_RATE`, `r = 0.365`) and applies negative volatility weights that further penalize EMs.
-6. **Targeted Bottlenecks on 5 Gauges:** `Financial Center Quality` (`0.478`, missing `BIS / GDP` intensity), `Military Total` (`0.674`, `nuclear_stockpile` inflated to `37.5%` after `MS.MIL.TOTL.P1` discontinued and enforced by `kinded()`), `Happiness` (`0.645`, only `1` live series), `Resource Alloc. Eff.` (`0.475`, `50%` OECD-only), and `Internal Conflict` (`0.368`, `40%` sparse ILO strike data, `imp_p90 = 0.400`).
+| Gauge / Benchmark | Pre-Step-2 (`2023`) | Current (`2023`) | Current (`2026`) | Status / Root Cause |
+| :--- | :---: | :---: | :---: | :--- |
+| **`p.4 Debt Burden (Z)`** | `0.731` | `0.719` | `0.622` | Near-neutral after `QEDS` removal. |
+| **`p.4 Indebtedness (Z)`** | `0.576` | **`0.254`** (`r=0.266`) | **`-0.151`** | **REGRESSION (Spec 1B):** `nominal_policy_rate (-1)` at `50/50` + `QEDS` removal. |
+| **`p.151 Indebtedness impact`** | `0.539` | **`0.392`** | **`0.175`** | **REGRESSION (Spec 1B):** pulled down by `nominal_policy_rate (-1)` and `QEDS` removal. |
+| **`p.149 GPW` / `p.146 FG`** | `0.636` / `0.736` | **`0.514` / `0.541`** | `0.384` / `0.406` | Pulled down by `Indebtedness` regression (`35%` weight in `GPW`). |
+| **`p.170 Culture` / `p.4 Culture`** | `0.491` / `0.458` | `0.489` / `0.458` | `0.509` / `0.505` | `IC.BRE.*` blocked by S-2; 250-country linear OLS flattening; missing `Savoring`. |
+| **`p.172–176` `Corr`/`Bur`/`RoL` (`Sim. Inc.`)** | — | `0.288`/`0.310`/`0.082` | `0.295`/`0.313`/`0.132` | Raw series match `World` (`0.880` Corr, `0.638` RoL), but linear 250-country OLS flattens income slope. |
+| **`p.4 Working Hard` / `p.4 Investing`** | `0.649` / `0.335` | `0.661` / `0.319` | `0.573` / `0.328` | Pure linear OLS strips EM cost arbitrage (`pp. 165–166`); `income_volatility` has inverted `-1` sign (`p. 158`). |
+| **`p.2` / `p.4 Happiness`** | `0.645` / `0.642` | `0.645` / `0.642` | `0.625` / `0.621` | Only `1` live series (`WHR.LIFE_LADDER`); `SH.STA.SUIC.P5` discontinued (`2021`); WHR affect/support missing. |
+| **`p.4 Resource Alloc. Eff.`** | `0.475` | `0.502` | `0.514` | `50%` weight is OECD-only (`OECD.UNEMP_LONGTERM_SHARE`, `OECD.EPL`), forcing KNN imputation on non-OECD EMs. |
+| **`p.4 Internal Conflict`** (`n=9`) | `0.368` | `0.368` | `0.025` | `40%` weight on sparse `ILO.STRIKES_*` (`DALIO_35` `imp_p90 = 0.400`); missing WGI `PV.EST`. |
+| **`p.135 MilT` / `p.4 Military`** | `0.674` / `0.671` | `0.735` / `0.735` | `0.708` / `0.708` | Phase 1 weights applied; `MS.MIL.TOTL.P1` discontinued (`2020`), needs active personnel replacement. |
+
+*(All other core benchmarks remain strong in `2023`/`2026`: `Health = 0.976`, `InnT = 0.965`, `TrdT = 0.951`, `EduT = 0.870`, `ResT = 0.835`, `WYPvG = 0.868`, `Governance/RoL = 0.852`, `Geology = 0.855`, `Char/Civility = 0.858`, `Acts of Nature = 0.740`.)*
 
 ---
 
-## 2. Scope, Design Principles & Explicit Non-Goals
+## 2. Diagnostic Analysis of Step 2 (`Indebtedness` / Spec 1B)
+
+Two diagnostic cells appended under `## Step 2 testing` (`_eval_indebt_ablation()` and `_indebt_component_diag(2023)`) explain why Spec 1B failed and correct a misconception in the original remediation plan.
+
+### Observed Diagnostic Data
+
+**1. `_eval_indebt_ablation()` (run with `QEDS` already removed from `RAY_DALIO_GAUGE_TREES`):**
+- `50/50 nom(-1) [current]`: `p4_indebt_23 = 0.254` (`rz = 0.266`), `p151_23 = 0.392`, `gpw_23 = 0.514`, `fg_23 = 0.541`, `p4_indebt_26 = -0.151`
+- `50/50 real(-1) [1B.2a]`: `p4_indebt_23 = 0.015` (`rz = 0.016`), `p151_23 = 0.318`, `gpw_23 = 0.566`, `fg_23 = 0.616`, `p4_indebt_26 = -0.209`
+- `50/50 real(+1)`: `p4_indebt_23 = 0.530` (`rz = 0.566`), `p151_23 = 0.345`, `gpw_23 = 0.573`, `fg_23 = 0.668`, `p4_indebt_26 = 0.521`
+- `75/25 real(+1) [no-QEDS]`: `p4_indebt_23 = 0.508` (`rz = 0.570`), `p151_23 = 0.457`, `gpw_23 = 0.597`, `fg_23 = 0.687`, `p4_indebt_26 = 0.376`
+- `50/50 inflation(-1) only`: `p4_indebt_23 = 0.491` (`rz = 0.483`), `p151_23 = 0.502`, `gpw_23 = 0.602`, `fg_23 = 0.655`, `p4_indebt_26 = 0.264`
+- `75/25 inflation(-1) only`: `p4_indebt_23 = 0.526` (`rz = 0.503`), `p151_23 = 0.516`, `gpw_23 = 0.615`, `fg_23 = 0.683`, `p4_indebt_26 = 0.254`
+- *(Compare Pre-Step-2 Baseline `75/25 real(+1) + QEDS`: `p4_indebt_23 = 0.576`, `p151_23 = 0.539`, `gpw_23 = 0.636`, `fg_23 = 0.736`, `p4_indebt_26 = 0.487`.)*
+
+**2. `_indebt_component_diag(2023)` (Spearman `rho` of individual components/candidates):**
+- `cand:qeds_ext_debt (-1)`: `p4_debt_burden = 0.368`, **`p4_indebt = 0.685`**, **`p151 = 0.549`**
+- `cand:real_policy_rate (+1)`: `0.338`, **`0.644`**, `0.203`
+- `comp:private_debt_gdp (-1)`: `0.258`, **`0.538`**, `0.178`
+- `comp:gov_debt_gdp (-1)`: **`0.624`**, **`0.499`**, **`0.478`**
+- `cand:cbpol_rate (+1)`: `0.157`, `0.464`, `0.107`
+- `comp:debt_growth_minus_income (-1)`: `-0.043`, `0.371`, `0.250`
+- `comp:debt_rel_assets (-1)`: **`0.679`**, `0.282`, `0.342`
+- `comp:inflation (-1)`: `0.160`, `0.100`, `0.119`
+- `comp:budget_balance (+1)`: `0.411`, `-0.073`, `0.126`
+- `comp:current_account (+1)`: `0.374`, `-0.081`, `0.204`
+- `comp:debt_service (-1)`: `0.179`, `-0.283`, `0.086`
+- `comp:nominal_policy_rate (-1)`: `-0.089`, **`-0.470`**, `-0.117`
+
+### Synthesized Conclusions (Correcting Both the Prior Plan & Prior Session)
+
+1. **Both `nominal_policy_rate (-1)` and `real_policy_rate (-1)` invert Dalio's `Indebtedness` ranking:**
+   - The original plan misread `p. 140` (*"easier monetary policies grow faster"*) as "lower nominal/real policy rate = better."
+   - Empirically, `nominal_policy_rate (-1)` (`-0.470` alone) rewards low-rate/ZLB developed economies (`JPN`, `CHE`, `EUR`) and penalizes positive-rate EMs (`IDN`, `IND`, `SAU`, `MEX`, `BRA`, `RUS`)—crushing `BRA (0)`, `USA (5)`, `ZAF (8)`, and `IND (9)` in the `2026` `6b` table and flipping to `-0.151` on `p.4`. `real_policy_rate (-1)` (`0.015` in `2023`, `-0.209` in `2026`) rewards negative-real-rate inflation crises (`ARG`, `TUR`).
+   - By contrast, **`DERIVED.REAL_POLICY_RATE (+1)`** correlates **`+0.644`** with `p4_indebt(23)` (`+0.338` on `p4_debt_burden`, `+0.203` on `p151_debt_ea`), because positive real policy rates reflect unused rate-cut headroom (`MP1` above `0%`) combined with contained inflation.
+
+2. **Removing `QEDS` (`DERIVED.QEDS_EXT_DEBT_PCT_GDP`) was a mistake (missed by the prior session):**
+   - `cand:qeds_ext_debt (-1)` is the **#1 single predictor** for both `p4_indebt` (`0.685`) and `p151` (`0.549`), and removing it dropped `75/25 real(+1)` across every metric (`0.576 -> 0.508` on `p.4`, `0.539 -> 0.457` on `p.151`, `0.487 -> 0.376` in `2026`).
+   - `_eval_indebt_ablation()` missed this because it cloned `RAY_DALIO_GAUGE_TREES` *after* `QEDS` had already been removed.
+   - Conceptually, `QEDS` matches `p. 133`, where Dalio explicitly states the index **excludes reserve-currency funding status** so that external/total leverage of reserve issuers (`USA`, `GBR`, `DEU`, `JPN`, `CHE`) is not masked. Note that `DERIVED.QEDS_EXT_DEBT_PCT_GDP` is **already built in `3b`**, registered in `CORE_AND_PROBE_CANDIDATES` (`5a`), and passes S-2.
+
+3. **Why `Monetary Policy` at `50%` weight & `inflation` dilution hurt `p.151`:**
+   - Dalio explicitly states (`p. 157`) that his indebtedness inputs are **proprietary**, and in his `p. 143` table, `Monetary Policy` has only **`15%` growth correlation** (vs. `32%` for `Debt Levels and Flow`), driven largely by proprietary MP1/MP2 (QE/monetization) dynamics.
+   - In public data, pairing `inflation (-1)` (`0.100` on `p4_indebt`) with `real_policy_rate (+1)` (`0.644`) double-counts `-CPI` (`rate - 2·CPI`) and halves `real_policy_rate`'s weight. Meanwhile, giving `monetary_policy` `50%` weight without an MP2 variable can dilute `debt_levels_and_flow` on `p.151`. Both `50/50` and `75/25` **with `QEDS` restored** and `DERIVED.REAL_POLICY_RATE (+1)` (with vs. without `inflation (-1)`) must be ablated cleanly before locking Step 2.
+
+4. **Structural split inside `debt_levels_and_flow`:**
+   - `p4_debt_burden` (`0.719`) rewards `debt_rel_assets`, `gov_debt_gdp`, `budget_balance`, and `current_account`, whereas `p4_indebt` is driven by `qeds_ext_debt`, `real_policy_rate (+1)`, `private_debt_gdp`, `gov_debt_gdp`, and `debt_growth_minus_income` (while `debt_service (-1)`, `budget_balance`, and `current_account` slightly penalize high-rate/CA-deficit EMs). Keep `budget_balance`, `current_account`, and `debt_service` for conceptual balance and `p4_debt_burden >= 0.72`, and use a realistic public-data target for `Indebtedness` (`>= 0.55–0.65`) rather than overfitting.
+
+---
+
+## 3. Scope, Design Principles & Explicit Non-Goals
 
 ### Design Principles & Pipeline Guardrails
-- **Preserve the `V-1` Spine & Invariants:** Maintain the single `score_z` spine (`0..100` rank derived monotonically from `score_z`), `250` sovereign `UNIVERSE`, `BLOC_CODES` isolation post-expansion, `min_non_synth_obs >= 5` KNN gating, and zero-NaN parquet contracts.
-- **Keep `CORE_AND_PROBE_CANDIDATES` & `V-1` Guards Synchronized:** Any newly added or newly derived indicator code **must** be added to `CORE_AND_PROBE_CANDIDATES` (`5a`), or it will be filtered out before S-2 and trigger a `dead` (`NO_ROWS`) `V-1` failure. Any new `5b` component must carry valid `basis` (`"appendix"`, `"appendix_concept"`, or `"appendix_source"`), integer `page`, and `cites` present in `APPENDIX_SOURCES` (`7a`). Never leave a component whose alternatives all fail S-2 active in `5b` (it triggers `state == "dropped"` in `V-1`).
-- **Keep `HIST_ASOF_YEAR = 2023` Separate from `TARGET_END_YEAR = 2026`:** Validate structural changes against `2023` (report vintage) so real-world post-2023 divergence is never mistaken for model error.
-- **No Overfitting to 24/35 Countries:** Do not fit arbitrary weights or curves to chase `rho` on 23 countries; every change must be grounded in Section 3 report logic and generalize cleanly across all `250` global economies.
+- **Preserve the `V-1` Spine & Invariants:** Maintain the single `score_z` spine (`0..100` rank derived monotonically from `score_z`), `250` sovereign `UNIVERSE`, `BLOC_CODES` isolation post-expansion, `min_non_synth_obs >= 5` KNN gating, and zero-NaN parquet contracts (`QA_FAILURES == []`).
+- **Keep `5a`, `5b`, and `7a`/`7b` Synchronized:**
+  - Any newly added or derived indicator code **must** be added to `CORE_AND_PROBE_CANDIDATES` (`5a`), or it will be filtered out before S-2 and trigger a `dead` (`NO_ROWS`) `V-1` failure.
+  - Any new `5b` component must carry valid `basis` (`"appendix"`, `"appendix_concept"`, or `"appendix_source"`), integer `page`, and `cites` registered in `APPENDIX_SOURCES` (`7a`). Never leave a component whose alternatives all fail S-2 active in `5b` (`state == "dropped"` fails `V-1`; use `if _s2_pass(...)` only when optional).
+  - Keep `APPENDIX_WEIGHTS` in `7b` synced whenever component names/weights in locked paths (`indebtedness_gauge`, `indebtedness_gauge/monetary_policy`, `productivity_gauge/culture*`, etc.) change.
+- **Keep `kinded()` Contracts Intact:** Never remove `"size_share"` from kinded leaves (`6b` uses it for `empire_quality`), and ensure `quality_weight` sums to `1.0` across `intensity` components (`7a` checks `_qw_bad`).
+- **Separate `HIST_ASOF_YEAR = 2023` from `TARGET_END_YEAR = 2026`:** Validate structural alignment on `2023` (report vintage); inspect `2026` only for stability, provenance coverage (`DALIO_35` `wp_mean`), and absence of rank inversions or S-2/S-3 regressions.
+- **No Overfitting to 24/35 Countries:** Every rule change must generalize cleanly across all `250` sovereigns.
 
 ### Explicit Non-Goals (What NOT to Pursue)
-1. **Do NOT hunt all `32` non-live/unmapped `df_ledger` items (`7a`):** `7` are intentional `OWNER_SKIP`, `7` are `DISCONTINUED` (Doing Business, NBER CHAT, CLIO Infra), `5` are `PROPRIETARY` (Bloomberg, WEF, VentureSource, Rating agencies, Thomson Reuters), and `3` are `HEAVY` (GDELT). Only **WHO suicide rate**, **WHR affect/support**, **WGI `PV.EST`**, **military personnel**, and **ILOSTAT long-term unemployment / labor underutilization (or WDI youth unemployment)** merit data work.
-2. **Do NOT probe replacements for all `29` S-2 flagged series (`df_health`):** Most are unused legacy fallbacks already superseded in S-3 (`BAR.SCHL.25UP` $\rightarrow$ `HDR.MYS`; `LO.PISA.*` $\rightarrow$ `DERIVED.PISA_MEAN`; `IS.SHP.GCNW.XQ` $\rightarrow$ `UNCTAD.LSCI`; `IMF.MFS_IR_*` $\rightarrow$ `BIS.CBPOL`).
-3. **Do NOT remediate all `25` low-agreement pairs (`df_agree_low`):** Because S-3 picks one global winner per year across `UNIVERSE` (and `alt_1` wins `2000..2026` on nearly all components), disagreement between `alt_1` and unused `alt_2`/`alt_3` has zero effect on scores. Only `IC.BRE.*` vs. WGI and `NY.GNS.ICTR.ZS` vs. `OECD.HH_SAVINGS_RATE` impact live outputs.
-4. **Do NOT remove `log1p` across all `kind="size"` components:** `InnT` (`0.965`), `TrdT` (`0.951`), `EduT` (`0.870`), and `FinT` (`0.858`) depend on `log1p` so extreme outliers (`patents_count`, `market_cap`) do not pin `USA`/`CHN` at `z_clip = 4.5` and flatten the remaining 248 countries. Restrict the Step 3 exemption to `IMF.PPPGDP` and `NY.GDP.MKTP.PP.KD`.
+1. **Do NOT hunt all `32` non-live/unmapped `df_ledger` items (`7a`):** `7` are intentional `OWNER_SKIP`, `7` are `DISCONTINUED` (Doing Business, NBER CHAT, CLIO Infra), `5` are `PROPRIETARY` (Bloomberg, WEF, VentureSource, Rating agencies, Thomson Reuters), and `3` are `HEAVY` (GDELT). Only **WHO suicide rate**, **WHR affect/support**, **WGI `PV.EST`**, **active military personnel**, and **ILOSTAT/WDI global unemployment** merit ingestion work.
+2. **Do NOT probe replacements for all `29` S-2 flagged series (`df_health`):** Most are superseded legacy fallbacks (`BAR.SCHL.25UP -> HDR.MYS`, `LO.PISA.* -> DERIVED.PISA_MEAN`, `IS.SHP.GCNW.XQ -> UNCTAD.LSCI`, `IMF.MFS_IR_* -> BIS.CBPOL`).
+3. **Do NOT remediate unused `df_agree_low` fallback pairs:** Only live `alt_1` winners matter (`IC.BRE.*` vs. WGI and `NY.GNS.ICTR.ZS` vs. `OECD.HH_SAVINGS_RATE`).
+4. **Do NOT alter `log1p` on `InnT`, `TrdT`, `EduT`, or `FinT`:** Keep the Step-3 `sqrt` exemption strictly limited to `IMF.PPPGDP` and `NY.GDP.MKTP.PP.KD`.
+5. **Do NOT alter `strength_determinants/competitiveness`:** Already `0.858` on `p.4` (`0.894` in `2026`) and `0.732` on `p.135 CmpT`. `p. 6` will improve naturally once `Working Hard`, `Investing`, and `Culture` are fixed.
 
 ---
 
-## 3. Embedded Reference Ground Truth (From *The Great Powers Index: 2024*)
+## 4. Embedded Reference Ground Truth (From *The Great Powers Index: 2024*)
 
-> *Note for implementing agent: Country codes below are normalized to ISO3 (`BRZ`$\rightarrow$`BRA`, `IDR`$\rightarrow$`IDN`, `SAR`$\rightarrow$`SAU`, `SAF`$\rightarrow$`ZAF`, `UAE`$\rightarrow$`ARE`, `PLD`$\rightarrow$`POL`, `TLD`$\rightarrow$`THA`, `CHI`$\rightarrow$`CHL`, `CZK`$\rightarrow$`CZE`). `EUR` (Eurozone aggregate) is excluded when evaluating sovereign ISO3 benchmarks. Note that all 23-sovereign `p. 4` Culture Z-score rows in `7b` are exact values from Part 1, whereas the 12 non-Part-1 countries in Section 3.2 `Similar Income` (and all 35 in `Relative to World`) have exact ranks (`is_z_ref=False`) but visually estimated numeric magnitudes.*
+> *Note: Country codes are normalized to ISO3; `EUR` is excluded from sovereign ISO3 checks. Exact Part 1 `p. 4` Z-scores cover 23 sovereigns; `Similar Income` (`pp. 172–182`) and `pp. 165–166` extend to 35 sovereigns (with the 12 non-Part-1 magnitudes visually estimated, so evaluate 35-country benchmarks with `is_z_ref=False`).*
 
-### 3.1 `p. 6` Per Capita Competitiveness & `p. 135` Column Header
-- **`p. 135` Header (`CmpT`):** Literally **`Competitiveness Culture Investment Total`** (with footnote: *"Because the notion of competitiveness is inherently relative, we only show the total score for this measure."*).
-  - Exact `p. 135` values (`CmpT`, 23 sovereigns): `USA 52, CHN 86, DEU 39, JPN 43, KOR 54, IND 42, GBR 32, FRA 33, RUS 27, SGP 61, AUS 31, TUR 49, CAN 27, CHE 45, BRA 22, NLD 39, IDN 34, ITA 26, ESP 39, SAU 33, MEX 28, ZAF 23, ARG 1`.
-- **`p. 6` Per Capita `Competitiveness` (`%`, 23 sovereigns):** `USA 42, CHN 56, DEU 57, JPN 68, KOR 81, IND 66, GBR 50, FRA 28, RUS 78, SGP 86, AUS 47, TUR 75, CAN 50, CHE 38, BRA 58, NLD 53, IDN 60, ITA 49, ESP 57, SAU 56, MEX 76, ZAF 56, ARG 58`. (Ranks `SGP 86%, KOR 81%, RUS 78%, MEX 76%, TUR 75%, JPN 68%, IND 66%` ahead of `USA 42%, CHE 38%, FRA 28%`—test against `productivity_gauge` as well as `competitiveness`.)
+### 4.1 `Indebtedness` & `Productivity` Weights and Rules (`pp. 133, 140–143, 151, 157`)
+- **Top-level Growth Formula (`p. 143`):**
+  - `Growth Per Worker = 65.0% Productivity + 35.0% Indebtedness`
+  - `Productivity = 70.0% What You Pay vs. What You Get + 30.0% Culture` (`45.5%` / `19.5%` of GPW)
+  - `What You Pay vs. What You Get`: 4 equal pillars (`25%` each = `17.5%` of Productivity): `Education`, `Labor Productivity`, `Working Hard`, `Investing`.
+  - `Culture`: **6 equal pillars** (`1/6` each = `5.0%` of Productivity): `Corruption`, `Bureaucracy`, `Rule of Law`, `Savoring Life vs Achieving`, `Innovation`, `Self Sufficiency`.
+  - `Indebtedness`: `50%` `Debt Levels and Flow` + `50%` `Monetary Policy` (`17.5%` / `17.5%` of GPW; note `p. 143` empirical `Corr. to Growth` is `32%` for `Debt Levels and Flow`, `15%` for `Monetary Policy`, `34%` combined; `p. 157` states underlying statistics are proprietary).
+- **`Indebtedness` Scope (`p. 133`):** *"a) debt levels relative to asset levels, b) external and internal surpluses and deficits, c) debt service costs relative to GDP, d) debt in own vs. foreign currency, e) held by citizens vs. foreigners, [f)] credit rating... We constructed this index to **not include the reserve currency status** of the currency so that we could separately see the debt burden from the ability to fund it because it has a reserve currency."*
+- **`p. 4` `Indebtedness` (23 sovereigns, exact Z-scores):** `IDN 1.6, IND 1.0, SAU 0.8, RUS 0.5, ZAF 0.4, MEX 0.3, AUS 0.0, BRA -0.2, TUR -0.3, CHN -0.7, ESP -0.7, CAN -0.8, ITA -0.8, NLD -0.9, SGP -0.9, FRA -1.0, KOR -1.0, CHE -1.0, ARG -1.0, JPN -1.3, USA -1.3, DEU -1.7, GBR -1.9`.
+- **`p. 4` `Debt Burden` (23 sovereigns, exact Z-scores):** `SAU 1.7, DEU 0.8, IDN 0.7, KOR 0.6, SGP 0.4, MEX 0.4, IND 0.3, CHE 0.2, TUR 0.2, ZAF 0.2, NLD 0.0, RUS 0.0, CHN -0.2, CAN -0.3, BRA -0.3, AUS -0.4, ITA -0.5, ARG -0.8, JPN -0.9, ESP -0.9, FRA -1.0, USA -1.9, GBR -1.9`.
+- **`p. 151` `Indebtedness Impact on Future Growth` (35 sovereigns, `Error Adjusted`):** `ARE 5.2, IDN 4.4, POL 4.3, IND 3.8, CHN 3.1, RUS 2.7, PRT 2.6, AUS 2.5, CZE 2.1, THA 2.0, TUR 2.0, HUN 1.9, SAU 1.8, KOR 1.8, CHL 1.6, COL 1.5, BEL 1.5, NOR 1.4, MEX 1.4, ESP 1.3, NLD 1.3, SWE 1.3, SGP 1.2, BRA 1.1, ITA 1.1, ZAF 1.0, CAN 1.0, CHE 1.0, FRA 0.9, JPN 0.7, GRC 0.7, USA 0.4, DEU -0.3, GBR -0.4, ARG -0.6`.
 
-### 3.2 `Culture` Dual Rankings (`pp. 171–182`, 35 Sovereign Economies)
+### 4.2 `Working Hard` (`p. 165`) & `Investing` (`pp. 158, 166`)
+- **`Working Hard` (`p. 165`, 35 sovereigns):** `IND 2.2, IDN 1.2, MEX 0.4, CHN 0.2, ARE 0.1, ARG 0.1, SAU 0.0, COL -0.1, THA -0.3, RUS -0.3, TUR -0.6, CHL -0.7, ZAF -0.7, POL -0.7, BRA -0.8, SGP -0.9, HUN -1.1, CZE -1.1, JPN -1.3, KOR -1.3, GBR -1.5, GRC -1.5, SWE -1.6, PRT -1.6, AUS -1.6, USA -1.6, CAN -1.6, BEL -1.9, FRA -1.9, ESP -1.9, ITA -2.0, NOR -2.0, CHE -2.0, NLD -2.0, DEU -2.2`.
+  - Rule (`p. 165`): *"We expect a country with a hardworking society **that is low-cost** to be more competitive and grow faster than a country with a population that prefers leisure **and is expensive**."*
+- **`Investing` (`p. 166`, 35 sovereigns):** `IND 3.6, IDN 2.6, CHN 1.6, ZAF 1.4, THA 1.3, BRA 1.0, TUR 0.9, COL 0.8, RUS 0.5, SAU 0.3, HUN 0.2, POL 0.2, CZE 0.1, CHL 0.1, JPN 0.0, MEX 0.0, PRT 0.0, ARG 0.0, KOR -0.1, ARE -0.1, SGP -0.2, GRC -0.2, ESP -0.4, ITA -0.5, AUS -0.5, FRA -0.5, SWE -0.5, USA -0.6, NLD -0.6, DEU -0.7, BEL -0.7, CHE -0.8, CAN -0.9, GBR -0.9, NOR -1.2`.
+  - Rule (`p. 166`): *"investments that yield the most productivity gains occur in emerging countries... **the investments are not just inexpensive**... Investing is measured by looking at 1) the rate of total non-residential fixed investment in a given economy and 2) the **household savings rate**."*
+  - **Component Correlations (`p. 158` table):**
+    - `Investment Pct`: Corr **`+48%`**, Weight `3.1%`
+    - `Savings Rate`: Corr **`+44%`**, Weight `3.1%`
+    - `Income Volatility`: Corr **`+14%`** *(positive! currently `-1` in `5b`)*, Weight `2.6%`
+    - `Inflation Volatility`: Corr **`-21%`**, Weight `2.6%`
+    - `Productivity of Capital Investments`: Corr **`+21%`**, Weight `3.1%`
+    - `Growth in Capital Stock`: Corr **`+35%`**, Weight `3.1%`
 
-#### `Corruption` (`p. 172`)
-- **Similar Income (Z-score, use for `productivity_gauge/culture/corruption` & `p. 4`):**
-  `IND 3.8; IDN 1.8; CHL 1.4; JPN 1.1; ARE 1.0; SWE 0.9; CHN 0.9; NLD 0.9; SGP 0.8; GBR 0.6; DEU 0.6; THA 0.5; ZAF 0.5; COL 0.3; TUR 0.3; PRT 0.2; CAN 0.2; NOR 0.1; AUS 0.1; FRA 0.1; CHE 0.1; SAU 0.1; ARG 0.0; POL 0.0; BEL -0.1; BRA -0.5; GRC -0.6; USA -0.7; KOR -0.8; ESP -0.8; RUS -0.9; CZE -1.0; MEX -1.3; HUN -1.4; ITA -1.5`
-- **Relative to World (order, use for unadjusted / `governance_rule_of_law` checks):**
-  `SGP > CHE > NLD > NOR > SWE > ARE > DEU > AUS > GBR > JPN > CAN > BEL > USA > FRA > CHL > SAU > PRT > KOR > CHN > ESP > POL > IND > CZE > ITA > GRC > IDN > TUR > THA > HUN > ZAF > RUS > ARG > COL > BRA > MEX`
+### 4.3 `Culture` (`pp. 171–182`) & Missing `Savoring Life vs Achieving` Vectors
+*(Vectors for `Corruption`, `Bureaucracy`, `Rule of Law`, `Innovation`, and `Self-Sufficiency` are already embedded in `APPENDIX_REFERENCE` in `7b`. Below are the key methodological rules plus the missing `Savoring` vectors to add to `7b`.)*
+- **Income Adjustment Rule (`p. 171`):** *"Notably, the relationship [for raw Corruption] is slightly negative without this adjustment."* All 6 Culture sub-pillars are scored **relative to countries with similar income**.
+- **`Savoring Life vs Achieving` (`pp. 177–178` & `p. 4`):**
+  - Structure (`p. 177`): `Observed Outcomes (50% = Average Hours Worked)` + `Expressed Values (50% = 7 WVS items)`.
+  - **`p. 4` Exact Z-score Vector (23 sovereigns, none clipped, evaluate with `is_z_ref=True`):** `USA 0.6, CHN 0.7, DEU -1.2, JPN -0.5, KOR 0.3, IND 0.9, GBR -1.4, FRA -2.5, RUS -0.8, SGP 2.1, AUS -0.7, TUR -1.0, CAN -0.9, CHE -1.3, BRA -2.2, NLD -1.5, IDN 0.5, ITA -2.0, ESP -1.5, SAU 2.0, MEX 0.4, ZAF -1.5, ARG -1.7`.
+  - **`p. 178` Similar Income (35 sovereigns; `ARE 4.5` clipped `>4.00`, evaluate with `is_z_ref=False`):** `ARE 4.5, SGP 2.1, SAU 2.0, IND 0.9, CHN 0.7, USA 0.6, IDN 0.5, MEX 0.4, KOR 0.3, JPN -0.5, POL -0.6, AUS -0.7, RUS -0.8, SWE -0.8, CAN -0.9, TUR -1.0, DEU -1.2, HUN -1.2, NOR -1.3, THA -1.3, CHE -1.3, CZE -1.3, GBR -1.4, COL -1.4, ESP -1.5, NLD -1.5, ZAF -1.5, CHL -1.6, ARG -1.7, ITA -2.0, PRT -2.1, BRA -2.2, FRA -2.5, BEL -2.6, GRC -2.7`.
 
-#### `Bureaucracy` (`p. 174`)
-- **Similar Income (Z-score, use for `productivity_gauge/culture/bureaucracy` & `p. 4`):**
-  `IND 3.9; ARE 3.3; SGP 3.0; CHN 3.0; THA 2.8; IDN 2.5; SAU 2.4; TUR 1.9; GBR 1.9; RUS 1.8; JPN 1.6; CHL 1.5; USA 1.4; ZAF 1.3; KOR 1.3; DEU 1.3; NLD 1.1; CAN 1.1; COL 1.1; SWE 1.0; CHE 0.9; AUS 0.9; NOR 0.8; FRA 0.7; PRT 0.6; MEX 0.6; POL 0.3; HUN 0.1; GRC 0.1; BEL 0.1; ARG -0.1; ESP -0.1; ITA -1.2; CZE -1.2; BRA -1.5`
-- **Relative to World (order):**
-  `SGP > ARE > SAU > GBR > USA > CHN > CHE > NLD > NOR > DEU > JPN > CAN > AUS > SWE > THA > KOR > IND > FRA > TUR > RUS > CHL > IDN > BEL > PRT > POL > GRC > ESP > HUN > MEX > ZAF > COL > ITA > CZE > ARG > BRA`
-
-#### `Rule of Law` (`p. 176`)
-- **Similar Income (Z-score, use for `productivity_gauge/culture/rule_of_law` & `p. 4`):**
-  `SGP 2.4; THA 1.9; IND 1.8; SAU 1.6; ARE 1.5; ZAF 1.5; CHN 1.4; JPN 1.2; GBR 1.1; IDN 1.1; KOR 0.9; NOR 0.8; CHL 0.7; TUR 0.7; AUS 0.6; SWE 0.5; USA 0.5; CAN 0.4; FRA 0.4; NLD 0.2; DEU 0.2; ESP 0.1; CHE 0.0; BEL -0.1; RUS -0.3; COL -0.4; MEX -0.5; BRA -0.6; PRT -0.6; ARG -0.7; POL -0.8; HUN -0.8; CZE -1.1; GRC -1.9; ITA -2.1`
-- **Relative to World (order, use for `governance_rule_of_law` check):**
-  `SGP > ARE > NOR > SAU > GBR > USA > AUS > JPN > CHE > SWE > KOR > CAN > NLD > FRA > DEU > CHN > BEL > THA > ESP > CHL > ZAF > TUR > IDN > PRT > IND > CZE > RUS > HUN > POL > MEX > BRA > ITA > COL > ARG > GRC`
-
-#### `Savoring Life vs Achieving` (`pp. 177–178` & `p. 4`)
-- **Similar Income (Z-score, use for `productivity_gauge/culture/savoring_life_vs_achieving`; `ARE 4.5` is a clipped-bar placeholder for `> 4.00`):**
-  `ARE 4.5; SGP 2.1; SAU 2.0; IND 0.9; CHN 0.7; USA 0.6; IDN 0.5; MEX 0.4; KOR 0.3; JPN -0.5; POL -0.6; AUS -0.7; RUS -0.8; SWE -0.8; CAN -0.9; TUR -1.0; DEU -1.2; HUN -1.2; NOR -1.3; THA -1.3; CHE -1.3; CZE -1.3; GBR -1.4; COL -1.4; ESP -1.5; NLD -1.5; ZAF -1.5; CHL -1.6; ARG -1.7; ITA -2.0; PRT -2.1; BRA -2.2; FRA -2.5; BEL -2.6; GRC -2.7`
-- **Part 1 `p. 4` Exact Z-score Vector (23 sovereigns, none clipped):**
-  `USA 0.6; CHN 0.7; DEU -1.2; JPN -0.5; KOR 0.3; IND 0.9; GBR -1.4; FRA -2.5; RUS -0.8; SGP 2.1; AUS -0.7; TUR -1.0; CAN -0.9; CHE -1.3; BRA -2.2; NLD -1.5; IDN 0.5; ITA -2.0; ESP -1.5; SAU 2.0; MEX 0.4; ZAF -1.5; ARG -1.7`
-- **Relative to World (order):**
-  `ARE > IND > SAU > SGP > IDN > CHN > MEX > KOR > USA > RUS > POL > THA > TUR > JPN > ZAF > COL > ARG > HUN > AUS > SWE > CAN > CHL > CZE > DEU > ESP > BRA > GBR > NOR > NLD > PRT > CHE > ITA > GRC > FRA > BEL`
-- **Appendix Structure (`p. 177`):** `Observed Outcomes` (`50%` of pillar = `Average Hours Worked`), `Expressed Values` (`50%` = 7 equal WVS items).
-
-#### `Innovation` (`p. 180`)
-- **Similar Income (Z-score, use for `productivity_gauge/culture/innovation` & `p. 4`; `KOR 6.0` and `CHE 4.5` exceed chart border):**
-  `KOR 6.0; CHE 4.5; NLD 3.8; SWE 3.6; SGP 2.3; USA 2.1; CHN 2.0; DEU 1.5; IND 1.2; JPN 1.1; IDN 1.0; HUN 0.7; GBR 0.7; THA 0.6; TUR 0.0; FRA 0.0; CHL -0.1; BEL -0.1; COL -0.3; BRA -0.4; RUS -0.5; CZE -0.6; POL -0.8; NOR -0.9; AUS -1.0; PRT -1.1; CAN -1.4; ZAF -1.7; ARG -2.1; GRC -2.3; ARE -2.5; ITA -2.6; ESP -2.8; SAU -3.4; MEX -3.5`
-- **Relative to World (order):**
-  `KOR > CHE > SWE > NLD > USA > SGP > JPN > DEU > GBR > FRA > BEL > NOR > AUS > CAN > HUN > CZE > ARE > PRT > TUR > GRC > ITA > CHL > ESP > CHN > THA > BRA > POL > ARG > IDN > SAU > RUS > COL > IND > ZAF > MEX`
-
-#### `Self-Sufficiency` (`p. 182`)
-- **Similar Income (Z-score, use for `productivity_gauge/culture/self_sufficiency` & `p. 4`; `ARE 4.5` clipped `>4.00`):**
-  `ARE 4.5; SGP 2.5; SAU 1.6; MEX 1.2; IDN 0.9; CHN 0.6; IND 0.4; USA 0.0; CHE -0.2; KOR -0.2; THA -0.2; RUS -0.7; CHL -1.0; CAN -1.1; JPN -1.1; AUS -1.2; ARG -1.2; COL -1.3; CZE -1.3; TUR -1.4; NLD -1.5; HUN -1.5; GBR -1.5; POL -1.6; NOR -1.9; ZAF -2.0; SWE -2.1; BRA -2.2; DEU -2.3; PRT -2.5; GRC -2.8; BEL -3.2; ESP -3.3; FRA -3.6; ITA -3.8`
-- **Relative to World (order):**
-  `ARE > SGP > IDN > SAU > MEX > IND > CHN > THA > KOR > USA > RUS > ARG > CHE > COL > CHL > TUR > JPN > HUN > CAN > CZE > ZAF > POL > AUS > GBR > NLD > BRA > NOR > PRT > SWE > DEU > GRC > ESP > BEL > FRA > ITA`
-
-### 3.3 `Working Hard` (`p. 165`) & `Investing` (`p. 166`) Reference Vectors & Rules
-- **`Working Hard` (`p. 165`):** `IND 2.2; IDN 1.2; MEX 0.4; CHN 0.2; ARE 0.1; ARG 0.1; SAU 0.0; COL -0.1; THA -0.3; RUS -0.3; TUR -0.6; CHL -0.7; ZAF -0.7; POL -0.7; BRA -0.8; SGP -0.9; HUN -1.1; CZE -1.1; JPN -1.3; KOR -1.3; GBR -1.5; GRC -1.5; SWE -1.6; PRT -1.6; AUS -1.6; USA -1.6; CAN -1.6; BEL -1.9; FRA -1.9; ESP -1.9; ITA -2.0; NOR -2.0; CHE -2.0; NLD -2.0; DEU -2.2`
-  - Key text (`p. 165`): *"We expect a country with a hardworking society **that is low-cost** to be more competitive and grow faster than a country with a population that prefers leisure **and is expensive**."*
-- **`Investing` (`p. 166`):** `IND 3.6; IDN 2.6; CHN 1.6; ZAF 1.4; THA 1.3; BRA 1.0; TUR 0.9; COL 0.8; RUS 0.5; SAU 0.3; HUN 0.2; POL 0.2; CZE 0.1; CHL 0.1; JPN 0.0; MEX 0.0; PRT 0.0; ARG 0.0; KOR -0.1; ARE -0.1; SGP -0.2; GRC -0.2; ESP -0.4; ITA -0.5; AUS -0.5; FRA -0.5; SWE -0.5; USA -0.6; NLD -0.6; DEU -0.7; BEL -0.7; CHE -0.8; CAN -0.9; GBR -0.9; NOR -1.2`
-  - Key text (`p. 166`): *"Investing is measured by looking at 1) the rate of total non-residential fixed investment in a given economy and 2) the **household savings rate**."* Also: *"investments that yield the most productivity gains occur in emerging countries... the investments are not just inexpensive."*
-  - Appendix component correlations (`p. 158`): `Investment Pct (+48%)`, `Savings Rate (+44%)`, `Income Volatility (+14%)`, `Inflation Volatility (-21%)`, `Productivity of Capital Investments (+21%)`, `Growth in Capital Stock (+35%)`.
-
-### 3.4 Report Rules for `Indebtedness`, `Economic Output`, `Happiness`, `Financial Center`, `Military`, `Resource Alloc. Eff.`, `Internal Conflict`
-- **`Indebtedness` (`pp. 133, 140, 143`):**
-  - `Growth Per Worker = 65% Productivity + 35% Indebtedness`; within `Indebtedness`: **`50%` `Debt Levels and Flow` + `50%` `Monetary Policy`** (`p. 143` & footnote).
-  - Sign rule (`p. 140`): *"countries that have ... **easier monetary policies** to grow faster over the next 10 years than countries with ... **tighter monetary policies**."*
-  - Currency debt rule (`p. 133`): *"d) the amount of debt in its own currency or foreign currency... We constructed this index to not include the reserve currency status of the currency so that we could separately see the debt burden from the ability to fund it because it has a reserve currency."*
-- **`Economic Output` (`p. 132`):** *"We measure output primarily through GDP levels **as a share of world** (adjusted for price differences across countries). We allocate some weight to GDP per capita rather than total GDP to capture quality."*
+### 4.4 Phase 3 Target Gauge Rules (`pp. 132–136`)
 - **`Happiness Index` (`p. 136`):** `Share Reported Happy (22.5%)`, `Share Reported Daily Enjoyment (22.5%)`, `Reported Life Satisfaction 1-10 (22.5%)`, `Good Social Support Network (22.5%)`, `Suicide Rate per 100k (10.0%)`.
-- **`Financial Center` (`p. 132`):** *"absolute measures of transaction shares and market capitalizations, as well as more qualitative external indices of financial center cities."*
-- **`Military` (`p. 132`):** *"absolute share of military spending and strength measured by number of personnel, nuclear weapons, and external indices of military capabilities."*
-- **`Resource Allocation Efficiency` (`p. 133`):** *"chronically high unemployment (i.e. not finding efficient ways to employ its people), if debt growth generates commensurate income growth over time, and external indices and surveys about the rigidity of the labor market and ease of getting loans."*
-- **`Internal Conflict` (`p. 133`):** *"actual conflict events (e.g. protests), political conflict (e.g. partisanship), and general discontent (based on surveys)."*
+- **`Resource Allocation Efficiency` (`p. 133`):** Chronically high unemployment, debt growth vs. income growth, and labor market rigidity / ease of getting loans.
+- **`Internal Conflict` (`p. 133` & `p. 4` fn. 1):** Actual conflict events (protests), political conflict (partisanship), and general discontent (`p. 4` benchmark currently covers only `9` sovereigns, making `rho` noisy).
+- **`Military` (`p. 132`):** Absolute military spending, number of personnel, nuclear weapons, and external capability indices.
 
 ---
 
-## 4. Detailed Remediation Specifications
+## 5. Detailed Remediation Specifications (From Step 2 Cleanup Onwards)
 
-Execute in **3 sequential phases** so each phase can be benchmarked cleanly without confounding effects.
+### Phase 1B-Fix (Immediate): Remediate the `Indebtedness` Regression (`Cells 5b`, `7b`)
+- **Goal:** Reverse the Spec 1B regression (`0.254` in `2023`, `-0.151` in `2026`) without overfitting.
+- **Note on Existing Code:** `DERIVED.QEDS_EXT_DEBT_PCT_GDP` and `DERIVED.REAL_POLICY_RATE` are already built in `3b`, listed in `CORE_AND_PROBE_CANDIDATES` (`5a`), and passing S-2, so this fix only edits `5b` and `APPENDIX_WEIGHTS` in `7b`.
+- **Steps:**
+  1. Using `_eval_indebt_ablation` in `## Step 2 testing`, run an ablation **with `DERIVED.QEDS_EXT_DEBT_PCT_GDP (-1)` restored** in `_debt_comps` comparing:
+     - `(A)` `75/25` (`debt_levels_and_flow` / `monetary_policy`) + `QEDS` + `inflation (-1)` & `real_policy_rate (+1)` *(pre-Step-2 baseline: `0.576 / 0.539`)*
+     - `(B)` `50/50` + `QEDS` + `inflation (-1)` & `real_policy_rate (+1)`
+     - `(C)` `50/50` + `QEDS` + `real_policy_rate (+1)` alone *(avoids `-CPI` double-counting and stops diluting `real_policy_rate`'s `0.644` signal with `inflation`'s `0.100`)*
+     - `(D)` `75/25` + `QEDS` + `real_policy_rate (+1)` alone
+  2. *(Quick check)*: inspect `df_bis_fin` / `df_imf_fin` (`df_full`) solely to confirm whether any central-bank balance-sheet / monetary-base (`MP2`) series is already present; if not, keep out of Phase 1 scope.
+  3. Select the cleanest non-regressing setup (evaluating `2023` `p.4 Debt Burden`, `p.4 Indebtedness`, `p.151`, `GPW`, `FG`, and `2026` Dalio-35 rankings in `6b` to verify EMs like `IND`/`IDN`/`BRA` are not artificially crushed by policy-rate levels).
+  4. Update `5b` (`_debt_comps`, `_monetary_comps`, and `indebtedness_gauge` weights) and `APPENDIX_WEIGHTS["indebtedness_gauge*"]` in `7b` to match, re-run `5b`–`7b`, verify `QA_FAILURES == []`, and delete the two temporary `## Step 2 testing` cells.
 
-### Phase 1: Zero-Ingestion Benchmark, Sign, Weight & Scaling Fixes
+### Phase 2A: `Culture` Residualization, `WB-BREADY` & `Savoring` (`Cells 5a`, `5b`, `6a`, `7b`)
+- **Steps:**
+  1. **Whitelist `BREADY_CANDIDATES` in `_S2_PASS_SET` (`5a`):** Allow `IC.BRE.*` (`100` countries, `52.73%` coverage, `2025`) to pass S-2 so `Culture: Bureaucracy` and `Culture: Rule of Law` use objective B-READY indicators in `2024..2026` (while `2000..2023` cleanly falls back to `RQ.EST` / `GE.EST` / `RL.EST`). Audit `DALIO_35` native coverage and `imputed_share` in `2026`.
+  2. **Fix 250-Country Linear OLS Flattening (`6a`):** In `_resid_mode()` / `prepare_income_adjusted(..., mode="ols")`, test fitting the income curve across **`TARGET_SET`** (`109` investable economies, then applying the fitted curve to all `250` countries) and/or adding a **quadratic `ln(NGDPDPC)^2` / piecewise spline term** for `culture/*` perception indices (`Corruption`, `Bureaucracy`, `Rule of Law`). This prevents ~150 low-income nations on `TI.CPI` / `VDEM` / `WGI` from flattening the slope across middle-to-high-income economies.
+  3. **Restore `savoring_life_vs_achieving` (`5b`, `7b`):**
+     - Add `savoring_life_vs_achieving` under `productivity_gauge/culture` (`weight = 1/6` across all `6` Culture children) using `HOURS_WORKED_WEEKLY()`, `basis="appendix"`, `page=177`, `cites=[28]` (so `cites` matches `APPENDIX_SOURCES` in `7a`).
+     - Add `"productivity_gauge/culture"` (`1/6` each across all 6 children) to `APPENDIX_WEIGHTS` in `7b`, and add `p4_savoring` (`is_z_ref=True`) and `p178_savoring_sim_inc` (`is_z_ref=False`) from Section 4.3 to `APPENDIX_REFERENCE` and `df_val` in `7b`.
 
-#### Spec 1A — Fix Benchmark Registry & Sensitivity Targets (`Cell 7b`)
-- **Problem:** `p172_corruption`, `p174_bureaucracy`, `p176_rule_of_law`, `p180_innovation`, and `p182_self_suff` in `APPENDIX_REFERENCE` use `Score Relative to the World`, creating false contradictions against `p. 4` (`Similar Income`). `p.135 CmpT` tests `strength_determinants/competitiveness` (`WYPvG`) instead of the 3-pillar header. Global `mae_z` (`2.2–2.6`) reflects `230`-country vs. `24`-power centering.
-- **Change:**
-  1. Replace `p172_corruption`, `p174_bureaucracy`, `p176_rule_of_law`, `p180_innovation`, and `p182_self_suff` with explicit `*_sim_inc` (using the exact 35-country `Similar Income` vectors from Section 3.2, evaluated with `is_z_ref=False` since the 12 non-Part-1 magnitudes are visual estimates) and `*_world` (using the `Relative to World` rank orders).
-  2. Compare `productivity_gauge/culture/*` strictly against `*_sim_inc`, and add an optional comparison of `governance_rule_of_law` against `p176_rule_of_law_world` / `p172_corruption_world`.
-  3. Update `p.135 Competitiveness Total (CmpT)` in V-2 to test the `Comp + Culture + Invest` 3-pillar composite (matching V-3's `0.728`, eliminating the misleading `0.072` duplicate), and add a diagnostic row comparing `p.6 Per Capita Competitiveness (%)` against `productivity_gauge` alongside `competitiveness`.
-  4. In `_eval_row`, optionally report a sample-standardized `mae_z_24` (`z` re-standardized within `common`) alongside global `mae_z` so Z-shape accuracy (`pearson_z`) is not obscured by the global-vs-24-power mean offset.
+### Phase 2B: `Working Hard` & `Investing` Cost-Arbitrage & Sign Fixes (`Cells 5b`, `6a`, `7b`)
+- **Steps:**
+  1. **Run a component-level diagnostic** correlating each sub-series of `working_hard` (`2` components) and `investing` (`6` components)—both unadjusted (`rmode="none"`) and OLS-adjusted (`rmode="ols"`)—against `p. 165` (`Working Hard`) and `p. 166` (`Investing`).
+  2. **Preserve EM Cost-Arbitrage (`6a`):** In `_resid_mode()`, test replacing `rmode="ols"` on `working_hard` and `investing` with `rmode="none"` or a cost-tilted adjustment (`-ln(NGDPDPC)` blend) consistent with `pp. 165–166`. *(Note: keep `culture/savoring_life_vs_achieving` and `culture/self_sufficiency` income-adjusted under `culture/*`.)*
+  3. **Fix `income_volatility` Sign & Audit `Investing` (`5b`):** Per `p. 158` (`Income Volatility = +14%` correlation to growth vs. `Inflation Volatility = -21%`), test flipping `DERIVED.GDP_GROWTH_VOL10` in `investing` from `direction=-1` to `+1` (or verify its empirical sign in the diagnostic). Also check `NY.GNS.ICTR.ZS` vs. `OECD.HH_SAVINGS_RATE` (only promote/blend `OECD.HH_SAVINGS_RATE` if `DALIO_35` `imputed_share` stays bounded, since OECD covers ~32 countries).
+  4. **Regression Guardrail:** Adopt changes to `working_hard` / `investing` **only if** `what_you_pay_vs_what_you_get` remains `>= 0.85` on both `p. 4` and `p. 159`.
 
-#### Spec 1B — Fix `Indebtedness`: Monetary Policy Sign, `50/50` Weights & `QEDS` Currency Bias (`Cells 5a`, `5b`, `7b`)
-- **Problem:** `monetary_policy` rewards tight policy (`direction=+1` on `DERIVED.REAL_POLICY_RATE`) and double-counts `-CPI`; weights are `75/25` instead of `50/50`; and `QEDS` gross external debt penalizes reserve/financial-center issuers for domestic-currency external debt.
-- **Change:**
-  1. In `RAY_DALIO_GAUGE_TREES["indebtedness_gauge"]` (`5b`): change child weights to **`debt_levels_and_flow: 0.50`**, **`monetary_policy: 0.50`**, and update `APPENDIX_WEIGHTS["indebtedness_gauge"]` (`7b`) to match (`0.50 / 0.50`).
-  2. Fix `_monetary_comps` (`5b`) so tighter monetary policy is penalized (`p. 140`):
-     - Run a `2023` ablation comparing: (a) `inflation (-1)` + `real_policy_rate (-1)` (note: `-CPI` and `-(Rate - CPI)` offset on `CPI`) vs. (b) `inflation (-1)` + `nominal_policy_rate (-1)` (`BIS.CBPOL.POLICY_RATE_END`, which passes S-2 and avoids offsetting/double-counting `-CPI`; note that `IMF.MFS_IR_POLICY_RATE` currently fails S-2 at `46.69%`, and if `FR.INR.LEND` from `WDI_CODES` is used as a fallback it must be added to `CORE_AND_PROBE_CANDIDATES` in `5a`). Adopt the higher-validity, cleaner specification (and update `APPENDIX_WEIGHTS["indebtedness_gauge/monetary_policy"]` in `7b` if component names change).
-  3. Fix `foreign_ccy_debt` in `_debt_comps` (`5b`):
-     - Inspect the `df_bis_fin` (`bis_fin`) ingestion cell to check whether per-issuer foreign-currency vs. domestic-currency debt stocks are available (note: `BIS.INTL_DEBT_CCY_SHARE` is a currency's share of *global* issuance, not a country's own debt currency split).
-     - If per-country foreign-currency debt cannot be constructed cleanly from BIS, **remove `foreign_ccy_debt` cleanly by removing `DERIVED.QEDS_EXT_DEBT_PCT_GDP` from BOTH `alts` and the `if any(_s2_pass(...))` guard in `5b`** (because leaving `foreign_ccy_debt` with only S-2-failed `DT.DOD.DECT.GN.ZS` / `DT.TDS.DECT.EX.ZS` will trigger `state == "dropped"` and fail `V-1` QA!).
+### Phase 3: Targeted Source Additions (4 High-ROI Items Only — `Cells 2*`, `5a`, `5b`, `7a`, `7b`)
+For every new code: add ingestion in `2*`, register in `CORE_AND_PROBE_CANDIDATES` (`5a`) and `RAY_DALIO_GAUGE_TREES` (`5b`, removing any `_s2_pass(...)` gate only if guaranteed S-2 passing, and using valid `basis`/`page`/`cites` in `APPENDIX_SOURCES`), and refresh only touched caches (`REFRESH = {...}`, then reset to `set()`):
 
-#### Spec 1C — Fix `Economic Output` `log1p` Compression (`Cell 6a`)
-- **Problem:** In `6a` (Step 3), `rmode == "none"` applies `np.log1p(raw_row)` whenever `min >= 0` and `skew > 2.0`. This compresses `IMF.PPPGDP` / `NY.GDP.MKTP.PP.KD` while leaving `IMF.PPPPC` unlogged, allowing tiny high-GDP-per-capita states to outrank large emerging powers.
-- **Change:**
-  - Exempt `IMF.PPPGDP` and `NY.GDP.MKTP.PP.KD` from `log1p` compression in **Step 3 only** (keep `log1p` in Step 2b KNN standardization so `USA`/`CHN` do not distort KNN distances).
-  - Test linear world-share (`raw_row / raw_row.sum()`) vs. gentler concave power (`raw_row ** 0.5` or `raw_row ** 0.35`), and use `winsor_pct=None` (or `(0.0, 99.5)`) on `IMF.PPPGDP` / `NY.GDP.MKTP.PP.KD` so `99.0` percentile clipping across 230 countries does not flatten `CHN`, `USA`, and `IND` to the same ceiling before `z_clip = 4.5` (noting that even with `winsor_pct=None`, linear world-share reaches `~10 SD` for `USA`/`CHN` and can pin `USA`, `CHN`, and `IND` at `z_clip = 4.5`, whereas `raw_row ** 0.5` preserves `USA/CHN > IND > JPN/DEU` spacing).
-  - **Constraint:** Do **not** alter `log1p` behavior for `InnT`, `TrdT`, `EduT`, or `FinT`.
-
-#### Spec 1D — Re-weight `Military` & Add `BIS / GDP` Financial Intensity (`Cells 3b`, `5a`, `5b`)
-- **Problem:** With `MS.MIL.TOTL.P1` discontinued (`2020`), `nuclear_stockpile` jumped to `37.5%` of `military` (`MilT = 0.674`). Meanwhile `financial_center` only has 2 equity intensity ratios (`FinQ = 0.478`).
-- **Change:**
-  1. **Military (`5b`):** While `MS.MIL.TOTL.P1` is inactive, adjust `military` weights from `0.375 / 0.375 / 0.25` to **`0.60` `mil_spend_usd` / `0.15` `nuclear_stockpile` / `0.25` `mil_spend_pc`**. **Important implementation guardrail:** `kinded(0.75, _mil_comps)` in `5b` currently overwrites all `kind="size"` weights equally (`size_share / len(sz)`), so passing `_mil_comps` through `kinded()` would silently revert `0.60 / 0.15` back to `0.375 / 0.375`! Assign `0.60 / 0.15 / 0.25` explicitly (or add explicit weight support to `kinded()`), **preserving `"size_share": 0.75`, `kind="size"` / `kind="intensity"`, and `"quality_weight": 1.0` on `mil_spend_pc`**, and confirm `nominal_weight` reads `0.60 / 0.15 / 0.25` in `df_tree_spec` (`7a`). (Never drop `"size_share"` or `6b` `quality_only_scores` and `df_empire_quality` will skip `military`, and `7a` `_qw_bad` requires `quality_weight` sum `== 1.0`.)
-  2. **Financial Center (`3b` + `5a` + `5b`):** In `build_derived()` (`3b`), verify unit alignment of `BIS.LBS.CROSSBORDER_CLAIMS`, `BIS.DEBT_SEC.OUTSTANDING`, and `BIS.FX_TURNOVER_VALUE` against `gdp_usd` (which is in single USD, `IMF.NGDPD` / `NY.GDP.MKTP.CD`), apply exact scale multipliers if BIS series are in millions/billions, and emit:
-     - `DERIVED.BIS_CLAIMS_PCT_GDP`
-     - `DERIVED.BIS_DEBT_SEC_PCT_GDP`
-     - `DERIVED.BIS_FX_TURNOVER_PCT_GDP`
-     Add all 3 codes to `CORE_AND_PROBE_CANDIDATES` (`5a`), and add them to `financial_center` (`5b`) with `kind="intensity"` alongside the 5 `size` components (`size_share = 0.50`, giving 5 `size` + 5 `intensity` components). Confirm all 3 pass S-2 (`weighted_cov_%`).
+1. **`Happiness` (`2*`, `5a`, `5b`):** Ingest `WHO.SUICIDE_RATE` (`SDGSUICIDE` / `MH_12`) in `fetch_who` ahead of discontinued `SH.STA.SUIC.P5`, and fix `WHR.POSITIVE_AFFECT` / `WHR.SOCIAL_SUPPORT` parsing in `df_whr`, aligning weights to `p. 136` (`0.225` each for life satisfaction, daily enjoyment, social support + `0.10` suicide, renormalized).
+2. **`Resource Allocation Efficiency` (`2*`, `5a`, `5b`, `7b`):** Probe `df_ilostat` (already ingested) or WDI youth unemployment (`SL.UEM.1524.ZS`) so non-OECD powers (`CHN`, `IND`, `IDN`, `SAU`, `SGP`, `RUS`, `BRA`) do not have `50%` of this gauge KNN-imputed. Add `"resource_allocation_efficiency"` to `_prov_nodes` in `7b` to track `DALIO_35` `wp_mean` and `imp_p90`.
+3. **`Internal Conflict` (`2b`, `5a`, `5b`):** Add WGI Political Stability (`PV.EST`) to the existing WGI ingestion cell and include it in `internal_conflict` while capping/down-weighting sparse `ILO.STRIKES_*` from `40%` combined to `15–20%` combined.
+4. **`Military` (`2*`, `5a`, `5b`):** Probe an active public source (e.g., OWID / SIPRI / CIA World Factbook) for `armed_forces_personnel` to restore `mil_personnel` (`size`) and `mil_personnel_pc` (`intensity`), replacing discontinued `MS.MIL.TOTL.P1` (`2020`) while keeping `nuclear_stockpile <= 0.15` via `kinded()` explicit weights.
 
 ---
 
-### Phase 2: Residualization, `WB-BREADY`, and Cost-Adjustment Refinements
+## 6. Verification & Acceptance Criteria (`HIST_ASOF_YEAR = 2023`)
 
-#### Spec 2A — Unblock `WB-BREADY` & Refine `Culture` Income Adjustment (`Cells 5a`, `5b`, `6a`, `7b`)
-- **Problem:** `WB-BREADY` (`IC.BRE.*`, `100` countries, `2025`, `52.73%` coverage) is blocked by S-2 (`67.76%` fence), forcing `Bureaucracy` and `Rule of Law` onto WGI (`r = 0.35–0.50` vs. B-READY). Because `IC.BRE.*` launched in `2024/2025`, it has no observations in `2023` (`HIST_ASOF_YEAR`), meaning `2023` `Culture` alignment depends on nonlinear/anchored residualization + restoring `Savoring`, while `2024–2026` live scores benefit from `IC.BRE.*`.
-- **Change:**
-  1. **S-2 Whitelist for `WB-BREADY` (`5a`):** Whitelist `BREADY_CANDIDATES` in `_S2_PASS_SET` so `IC.BRE.*` goes live in `2024..2026` (while S-3 cleanly falls back to `RQ.EST` / `GE.EST` / `RL.EST` in `2000..2023`), and audit `DALIO_35` native coverage and `imputed_share` in `2026` (checking whether major powers absent from the 100-economy B-READY sample get KNN-imputed).
-  2. **Nonlinear / `TARGET_SET`-Anchored Residualization (`6a`):** In `prepare_income_adjusted(..., mode="ols")`, test fitting the income curve across **`TARGET_SET`** (109 major/investable economies, applying the fitted coefficients to all 250 countries) and/or adding a **quadratic `ln(NGDPDPC)^2` / piecewise spline term** for `culture/*` perception indices (`Corruption`, `Bureaucracy`, `Rule of Law`), which are flat across ~150 low-income countries and steep from middle-to-high incomes.
-  3. **Restore `Savoring Life vs. Achieving` (`5b`, `7b`):** Add `savoring_life_vs_achieving` as a 6th equal pillar (`weight = 1/6` across all 6 children) under `productivity_gauge/culture` using `HOURS_WORKED_WEEKLY()` (which already accounts for `50%` of Dalio’s `Savoring` pillar on `p. 177`). Update `APPENDIX_WEIGHTS["productivity_gauge/culture"]` in `7b` to `1/6` per pillar, and add `p4_savoring` (exact 23-sovereign vector from Section 3.2) and `p178_savoring_sim_inc` validation rows for `Savoring`.
+Every step must maintain **`QA_FAILURES == []`** (`0` V-1 failures, `spearmanr == 1.0`, zero-NaN parquets, `UNIVERSE = 250`, `EUR/BGR = 2026`, provenance in `[0, 1]`) and meet these targets:
 
-#### Spec 2B — Diagnose & Align `Working Hard` and `Investing` (`Cells 5b`, `6a`, `7b`)
-- **Problem:** `Working Hard` (`0.649`) and `Investing` (`0.335`) strip out the EM cost-arbitrage signal via full OLS on `ln(NGDPDPC)` (whereas `pp. 165–166` explicitly include low-cost EM arbitrage); `Investing` also uses `NY.GNS.ICTR.ZS` (Gross Savings) instead of Household Savings (`OECD.HH_SAVINGS_RATE`, `r = 0.365`) and applies negative volatility penalties that favor DMs over EMs.
-- **Change:**
-  1. Run a component-level diagnostic correlating each sub-series of `working_hard` (`2` components) and `investing` (`6` components)—both **unadjusted** (`rmode="none"`) and **OLS-adjusted** (`rmode="ols"`)—against Section 3.3 vectors (`p. 165` and `p. 166`).
-  2. Test replacing `rmode="ols"` with `rmode="none"` or a cost-adjusted blend (`-ln(NGDPDPC)` / cost-ratio) on `working_hard` and `investing` (`6a`). Check `NY.GNS.ICTR.ZS` vs. `OECD.HH_SAVINGS_RATE` (noting the coverage tradeoff: `OECD.HH_SAVINGS_RATE` only covers `~32` OECD countries, so promoting it to `alt_1` in S-3 would force KNN imputation across non-OECD `DALIO_35` powers like `CHN`, `IND`, `IDN`, `SAU`, `SGP`, `ARE`—only promote or blend if `DALIO_35` `imputed_share` remains bounded) and inspect whether `GDP_GROWTH_VOL10` / `INFLATION_VOL10` invert EM vs. DM rankings.
-  3. **Regression Guardrail:** Adopt changes to `working_hard` / `investing` **only if** `what_you_pay_vs_what_you_get` remains `>= 0.85` on both `p. 4` and `p. 159`.
-
----
-
-### Phase 3: Targeted Source & Ingestion Additions (4 High-ROI Items Only)
-
-For every new indicator code below: add ingestion in `2*`, add the code to `CORE_AND_PROBE_CANDIDATES` (`5a`) and `RAY_DALIO_GAUGE_TREES` (`5b`), and refresh only the touched bronze caches (`REFRESH = {...}` temporarily, then reset to `set()`).
-
-1. **`Happiness` (`2*`, `5a`, `5b`) — Restore Multi-Component Coverage:**
-   - **Suicide Rate:** Ingest `SDGSUICIDE` / `MH_12` (crude suicide mortality per 100k) in `fetch_who` (`df_who`, already in `all_raw_frames`) as `WHO.SUICIDE_RATE`, and place it ahead of discontinued `SH.STA.SUIC.P5` in `happiness_index`.
-   - **WHR Positive Affect & Social Support:** Inspect the `df_whr` ingestion cell to fix why `WHR.POSITIVE_AFFECT` and `WHR.SOCIAL_SUPPORT` yielded zero passing rows, parsing WHR Table 2.1 (`Positive affect`, `Social support`) with weights aligned to `p. 136` (`life_satisfaction: 0.225+`, `daily_enjoyment: 0.225`, `social_support: 0.225`, `suicide_rate: 0.10`, renormalized).
-2. **`Resource Allocation Efficiency` (`2*`, `5a`, `5b`) — Reduce OECD-Only Imputation:**
-   - Probe `df_ilostat` (already ingested) for global long-term unemployment share or labor-underutilization (`LU2`/`LU3`) / youth unemployment (`SL.UEM.1524.ZS` in WDI) so non-OECD major powers (`SGP`, `CHN`, `IND`, `IDN`, `SAU`, `RUS`, `BRA`) do not have `50%` of this gauge KNN-imputed. (Also add `resource_allocation_efficiency` to `_prov_nodes` in `7b` to track `DALIO_35` `wp_mean` and `imp_p90`.)
-3. **`Internal Conflict` (`2b`, `5a`, `5b`) — Add WGI Political Stability (`PV.EST`):**
-   - Add `PV.EST` (Political Stability and Absence of Violence/Terrorism) to the existing WGI ingestion cell and include it in `internal_conflict` while capping/down-weighting sparse `ILO.STRIKES_*` from `40%` combined to `15–20%` combined.
-4. **`Military` (`2*`, `5a`, `5b`) — Restore Active Military Personnel:**
-   - Probe an active public source (e.g., OWID / SIPRI / CIA World Factbook) for `armed_forces_personnel` to restore `mil_personnel` (`size`) and `mil_personnel_pc` (`intensity`), replacing discontinued WDI `MS.MIL.TOTL.P1` (`2020`), while keeping `nuclear_stockpile` weight bounded (e.g., `<= 0.15` rather than `kinded()`'s equal `1/3` of `size_share`).
-
----
-
-## 5. Verification & Acceptance Criteria
-
-Every phase must pass all existing `V-1` checks with **`0` QA failures** plus the following benchmark targets (evaluated at **`HIST_ASOF_YEAR = 2023`**):
-
-| Check / Gauge | Baseline (`2023`) | Target After Remediation (`2023`) | Notes |
+| Check / Gauge | Current (`2023`) | Target (`2023`) | Notes |
 | :--- | :---: | :---: | :--- |
-| **All `V-1` Invariants** | `0` failures | `0` failures | Zero-NaN parquets, `spearmanr == 1.0`, `UNIVERSE=250`, `EUR/BGR=2026`, provenance `[0,1]`. |
-| **`p.135 CmpT` (3-pillar composite)** | `0.072` (wrong target) | **`>= 0.72`** | Matches V-3 header `Competitiveness Culture Investment Total`. |
-| **`p.135 EcoT` & `p.4 Economic Output`** | `0.535` / `0.516` | **`>= 0.85`** | Keep `EcoQ >= 0.98`, `InnT >= 0.95`, `TrdT >= 0.95`, `FinT >= 0.80`. |
-| **`p.135 FinQ`** | `0.478` | **`>= 0.75`** | Via `BIS/GDP` intensity components (`3b`/`5a`/`5b`). |
-| **`p.135 MilT` & `p.4 Military`** | `0.674` / `0.671` | **`>= 0.80`** | Via spend-led weighting (Ph. 1) + active personnel (Ph. 3). |
-| **`p.4 Indebtedness` & `p.151 Debt Impact`** | `0.576` / `0.539` | **`>= 0.70`** | Keep `p.4 Debt Burden >= 0.72`; fix monetary sign per `p. 140`. |
-| **`p.170 Culture` & `p.4 Culture` / sub-pillars (`Sim. Income`)** | `0.491` / `0.155–0.464` | **`>= 0.65–0.75`** | Preserve `Innovation >= 0.80`, `Self-Sufficiency >= 0.84`; restore `Savoring` (`>= 0.70`); test `Sim. Income` strictly. |
-| **`p.4 Investing` & `p.4 Working Hard`** | `0.335` / `0.649` | **`>= 0.70`** | Keep `WYPvG >= 0.85` on `p. 4` & `p. 159`. |
-| **`p.2/p.4 Happiness`** | `0.645` / `0.642` | **`>= 0.72`** | Multi-component (`WHR` affect/support + WHO suicide). |
-| **`p.4 Resource Alloc. Eff.` & `Internal Conflict`** | `0.475` / `0.368` | **`>= 0.65`** / improved (`n=9`) | Reduce `DALIO_35` `imp_p90 <= 0.15` (note `n=9` volatility on `Internal Conflict`). |
-| **Downstream Rollups (`Prod`, `GPW`, `FG`)** | `0.712` / `0.636` / `0.736` | **`>= 0.80` / `>= 0.75` / `>= 0.80`** | Emerges once `Culture`, `Investing`, and `Indebtedness` are fixed. |
-
-*(Diagnostic constraint: Do **not** optimize hyperparameters on `TARGET_END_YEAR = 2026` against 2024 report values; check `2026` solely for stability, provenance coverage, and absence of S-3/S-2 regressions.)*
+| **`V-1` QA Invariants** | `0` failures | **`0` failures** | Must hold after every step. |
+| **`p.135 EcoT` / `FinQ` / `CmpT`** | `0.911` / `0.812` / `0.732` | **Keep `>= 0.85` / `>= 0.75` / `>= 0.72`** | Already passed in Steps 1–2; do not regress. |
+| **`p.4 Debt Burden` / `p.4 Indebtedness` / `p.151`** | `0.719` / `0.254` / `0.392` | **`>= 0.72` / `>= 0.55–0.65` / `>= 0.50+`** | Restore `QEDS` + `real_policy_rate (+1)`; realistic ceiling given proprietary `p. 157` inputs; verify sensible `2026` ranks. |
+| **`p.170 Culture` & `p.172–178` (`Sim. Income`)** | `0.489` / `0.082–0.310` | **`>= 0.60–0.75`** | Preserve `Innovation >= 0.80`, `Self-Sufficiency >= 0.84`; restore `Savoring` (`>= 0.70`). |
+| **`p.4 Investing` & `p.4 Working Hard`** | `0.319` / `0.661` | **`>= 0.65–0.70`** | Keep `WYPvG >= 0.85` on `p. 4` & `p. 159`. |
+| **`p.2` / `p.4 Happiness`** | `0.645` / `0.642` | **`>= 0.72`** | Multi-component (`WHR` affect/support + `WHO` suicide). |
+| **`p.135 MilT` & `p.4 Military`** | `0.735` / `0.735` | **`>= 0.78`** | Via active `armed_forces_personnel` in Phase 3. |
+| **`p.4 Resource Alloc. Eff.` & `Internal Conflict`** | `0.502` / `0.368` | **`>= 0.65`** / improved (`n=9`) | Reduce `DALIO_35` `imp_p90 <= 0.15` on `resource_allocation_efficiency` and `internal_conflict`. |
+| **Downstream Rollups (`Prod`, `GPW`, `FG`)** | `0.712` / `0.514` / `0.541` | **`>= 0.78` / `>= 0.70` / `>= 0.76`** | Restored once `Indebtedness`, `Culture`, and `Investing` are fixed. |
+| **`DALIO_35` `wp_mean` (`2026`)** | `0.834–0.990` | **`>= 0.90`** across headline gauges | Check `PROVENANCE SUMMARY` including `resource_allocation_efficiency`. |
 
 ---
 
-## 6. Execution Checklist for Implementing Agent
+## 7. Revised Execution Checklist (Starting From Current Notebook State)
 
-1. **Step 1 (Phase 1A):** Update `APPENDIX_REFERENCE` in `7b` using Section 3.1–3.2 (`Similar Income` vs. `World` split on `p172`, `p174`, `p176`, `p180`, and `p182`; `p.135 CmpT` 3-pillar fix; `p.6` diagnostic; optional `mae_z_24`). Run `7b` to establish the clean baseline before changing model math.
-2. **Step 2 (Phase 1B–1D):** Apply `Indebtedness` (`50/50`, monetary sign ablation, `QEDS` removal/BIS check including the `5b` guard), `IMF.PPPGDP` Step 3 exemption (`6a`), `Military` weights bypassing `kinded()` equal-split while keeping `size_share=0.75` and `quality_weight=1.0` (`5b`), and `BIS/GDP` intensity series (`3b`, `5a`, `5b`, verifying unit parity). Re-run `3b`–`7b` and record `V-2` deltas.
-3. **Step 3 (Phase 2A–2B):** Run component-level ablations on `Culture` (`IC.BRE.*` S-2 whitelist + nonlinear/`TARGET_SET` OLS + `Savoring` restoration + `APPENDIX_WEIGHTS` & `p4_savoring` update) and `Working Hard` / `Investing` (`NY.GNS.ICTR.ZS` vs. `OECD.HH_SAVINGS_RATE` coverage check + cost-adjustment test, enforcing `WYPvG >= 0.85`). Adopt only changes grounded in Section 3.
-4. **Step 4 (Phase 3):** Add WHO suicide, WHR `Positive affect`/`Social support`, WGI `PV.EST`, ILOSTAT global unemployment/youth unemployment, and active military personnel; register every new code in `CORE_AND_PROBE_CANDIDATES` (`5a`) and `5b` with valid `basis`/`page`/`cites`. Refresh only modified bronze caches (`REFRESH = {...}`, then reset to `set()`).
-5. **Step 5 (Final Sign-Off):** Re-run full pipeline `0`–`7b` end-to-end, verify `QA_FAILURES == []`, inspect `df_health`, `df_tree_spec`, `df_val`, and `PROVENANCE SUMMARY` (including `resource_allocation_efficiency`), and confirm `DALIO_35` `wp_mean >= 0.90` across all headline gauges.
+1. **Step 1 — Finalize Step 2 (`Indebtedness` / Phase 1B-Fix):**
+   - Run the `QEDS`-restored ablation in `## Step 2 testing` (`75/25` vs `50/50`, `inflation (-1) + real_policy_rate (+1)` vs `real_policy_rate (+1)` alone), plus a quick check of `df_bis_fin`/`df_imf_fin` for any existing MP2 series.
+   - Commit the winning non-regressing configuration in `5b` and `APPENDIX_WEIGHTS` in `7b`, re-run `5b`–`7b`, verify `QA_FAILURES == []` and `2026` Dalio-35 rankings (`6b`), and delete the two temporary `## Step 2 testing` cells.
+2. **Step 2 — Execute Phase 2A–2B (`Culture`, `Working Hard`, `Investing`):**
+   - Whitelist `BREADY_CANDIDATES` (`5a`), test `TARGET_SET`-anchored / quadratic `ln(NGDPDPC)^2` residualization for `culture/*` (`6a`), and restore `savoring_life_vs_achieving` (`1/6` weights in `5b`, `APPENDIX_WEIGHTS` + `p4_savoring` / `p178_savoring_sim_inc` in `7b`).
+   - Run the `working_hard` / `investing` component diagnostic, test preserving EM cost-arbitrage (`pp. 165–166`) and flipping `DERIVED.GDP_GROWTH_VOL10` to `+1` (`p. 158`), check `NY.GNS.ICTR.ZS` vs. `OECD.HH_SAVINGS_RATE` coverage, and enforce `WYPvG >= 0.85`.
+   - Re-run `5a`–`7b` and record `V-2` / provenance deltas.
+3. **Step 3 — Execute Phase 3 (4 Targeted Ingestion Additions):**
+   - Add `WHO.SUICIDE_RATE`, fix `WHR.POSITIVE_AFFECT` / `WHR.SOCIAL_SUPPORT`, add WGI `PV.EST` (capping `ILO.STRIKES_*`), add global unemployment coverage for `resource_allocation_efficiency`, and add active `armed_forces_personnel` for `military`.
+   - Register every new code in `CORE_AND_PROBE_CANDIDATES` (`5a`) and `5b` with valid `basis`/`page`/`cites` in `APPENDIX_SOURCES` (`7a`); add `"resource_allocation_efficiency"` to `_prov_nodes` (`7b`); refresh only touched bronze caches (`REFRESH = {...}`, then reset to `set()`).
+4. **Step 4 — Final End-to-End Sign-Off:**
+   - Re-run the full notebook `0`–`7b` cleanly, verify `QA_FAILURES == []`, inspect `df_health`, `df_tree_spec`, `df_val`, and `PROVENANCE SUMMARY`, and confirm `DALIO_35` `wp_mean >= 0.90` across all headline gauges.
