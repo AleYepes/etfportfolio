@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Convert .ipynb files to Markdown without executing them.
 
 Usage:
@@ -16,6 +15,105 @@ from nbconvert.preprocessors import Preprocessor
 from nbconvert.writers import FilesWriter
 from traitlets import Bool
 from traitlets.config import Config
+
+CLEAN_MARKDOWN_TEMPLATE = r"""
+{%- extends 'display_priority.j2' -%}
+
+{%- block input -%}
+{%- if cell.source.strip() -%}
+{%- set lang = cell.metadata.get('magics_language') or (nb.metadata.get('language_info') or {}).get('name', '') -%}
+```{{ lang }}
+{{ cell.source.strip('\n') }}
+```
+
+{% endif -%}
+{%- endblock input -%}
+
+{%- block output scoped -%}
+{%- set rendered = super().strip('\n') -%}
+{%- if rendered -%}
+{{ rendered }}
+
+{% endif -%}
+{%- endblock output -%}
+
+{%- block stream scoped -%}
+{%- if output.name != 'stdin' or resources.global_content_filter.include_output_stdin -%}
+{%- set text = output.text | strip_ansi -%}
+{%- if text.strip() -%}
+{{ text.rstrip() }}
+{%- endif -%}
+{%- endif -%}
+{%- endblock stream -%}
+
+{%- block data_text scoped -%}
+{%- set text = output.data['text/plain'] | strip_ansi -%}
+{%- if text.strip() -%}
+{{ text.rstrip() }}
+{%- endif -%}
+{%- endblock data_text -%}
+
+{%- block error scoped -%}
+{%- if output.traceback -%}
+```
+{% for line in output.traceback -%}
+{{ line.rstrip() | strip_ansi }}
+{% endfor -%}
+```
+{%- endif -%}
+{%- endblock error -%}
+
+{%- block data_markdown scoped -%}
+{{ output.data['text/markdown'] | strip_files_prefix }}
+{%- endblock data_markdown -%}
+
+{%- block data_html scoped -%}
+{{ output.data['text/html'] }}
+{%- endblock data_html -%}
+
+{%- block data_latex scoped -%}
+{{ output.data['text/latex'] }}
+{%- endblock data_latex -%}
+
+{%- block data_svg scoped -%}
+{%- if output.metadata.get('filenames', {}).get('image/svg+xml') -%}
+![svg]({{ output.metadata.filenames['image/svg+xml'] | path2url }})
+{%- else -%}
+{{ output.data['image/svg+xml'] }}
+{%- endif -%}
+{%- endblock data_svg -%}
+
+{%- block data_png scoped -%}
+{%- if output.metadata.get('filenames', {}).get('image/png') -%}
+![png]({{ output.metadata.filenames['image/png'] | path2url }})
+{%- else -%}
+![png](data:image/png;base64,{{ output.data['image/png'] }})
+{%- endif -%}
+{%- endblock data_png -%}
+
+{%- block data_jpg scoped -%}
+{%- if output.metadata.get('filenames', {}).get('image/jpeg') -%}
+![jpeg]({{ output.metadata.filenames['image/jpeg'] | path2url }})
+{%- else -%}
+![jpeg](data:image/jpeg;base64,{{ output.data['image/jpeg'] }})
+{%- endif -%}
+{%- endblock data_jpg -%}
+
+{%- block markdowncell scoped -%}
+{%- set content = cell.source | strip_files_prefix -%}
+{%- if content.strip() -%}
+{{ content.strip('\n') }}
+
+{% endif -%}
+{%- endblock markdowncell -%}
+
+{%- block rawcell scoped -%}
+{%- if cell.source.strip() -%}
+{{ cell.source.strip('\n') }}
+
+{% endif -%}
+{%- endblock rawcell -%}
+""".lstrip()
 
 
 class TableParser(HTMLParser):
@@ -122,11 +220,11 @@ class DfToCsvPreprocessor(Preprocessor):
                 rel_path = f"{files_dir}/table_{cell_index}_{out_index}.csv"
                 resources.setdefault("outputs", {})[rel_path] = csv_text.encode("utf-8")
                 out["data"] = {
-                    "text/markdown": f"[{Path(rel_path).name}]({rel_path})\n"
+                    "text/markdown": f"[{Path(rel_path).name}]({rel_path})"
                 }
             else:
                 out["data"] = {
-                    "text/markdown": f"```csv\n{csv_text}```\n"
+                    "text/markdown": f"```csv\n{csv_text}```"
                 }
 
         return cell, resources
@@ -136,9 +234,10 @@ def convert_notebook(nb_path: Path, csv_files: bool = False) -> Path:
     nb_path = nb_path.resolve()
 
     c = Config()
+    c.CoalesceStreamsPreprocessor.enabled = True
     c.MarkdownExporter.preprocessors = [DfToCsvPreprocessor]
     c.DfToCsvPreprocessor.write_csv_files = csv_files
-    exporter = MarkdownExporter(config=c)
+    exporter = MarkdownExporter(config=c, raw_template=CLEAN_MARKDOWN_TEMPLATE)
 
     # Setting these matches jupyter nbconvert's layout (<stem>.md + <stem>_files/)
     resources = {
@@ -146,6 +245,8 @@ def convert_notebook(nb_path: Path, csv_files: bool = False) -> Path:
         "output_files_dir": f"{nb_path.stem}_files",
     }
     body, resources = exporter.from_filename(str(nb_path), resources=resources)
+    if body:
+        body = body.rstrip("\n") + "\n"
 
     writer = FilesWriter(build_directory=str(nb_path.parent))
     writer.write(body, resources, notebook_name=nb_path.stem)
