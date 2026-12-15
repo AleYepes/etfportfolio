@@ -764,3 +764,17 @@ def _build_panel(conn) -> int:
         n_rows,
     )
     return int(n_rows)
+
+
+class Panel:
+    """CLI surface for monthly factor panel construction: `main.py panel`."""
+
+    def __call__(self) -> int:
+        """Rebuilds silver.monthly_panel from current Silver observations."""
+        console.info("=== Starting Factor Panel Construction ===")
+        n_rows = run_panel()
+        console.info(f"=== Panel Complete. Wrote {n_rows} rows. ===")
+        return n_rows
+
+
+cli = Panel()

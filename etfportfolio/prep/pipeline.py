@@ -246,3 +246,21 @@ def run_observations(force: bool = False, db_path: str | None = None) -> int:
             empty_count,
         )
         return watermarked_total
+
+
+class Prep:
+    """CLI surface for Silver observations preprocessing: `main.py prep`."""
+
+    def __call__(self, force: bool = False) -> int:
+        """Runs Silver observations extraction."""
+        return self.obs(force=force)
+
+    def obs(self, force: bool = False) -> int:
+        """Runs Silver observations extraction."""
+        console.info("=== Starting Silver Observations Extraction ===")
+        processed_count = run_observations(force=force)
+        console.info(f"=== Observations Complete. Processed {processed_count} snapshots. ===")
+        return processed_count
+
+
+cli = Prep()

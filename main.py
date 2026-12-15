@@ -4,7 +4,8 @@ import fire
 
 from etfportfolio.core.logging import configure_logging
 from etfportfolio.ingest import pipeline as ingest_pipeline
-from etfportfolio.prep import cli as prep_pipeline
+from etfportfolio.panel import pipeline as panel_pipeline
+from etfportfolio.prep import pipeline as prep_pipeline
 
 
 def main() -> None:
@@ -19,6 +20,7 @@ def main() -> None:
         {
             "ingest": ingest_pipeline.cli,
             "prep": prep_pipeline.cli,
+            "panel": panel_pipeline.cli,
         },
         command=argv,
     )

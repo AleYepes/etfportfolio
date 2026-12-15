@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime
 from pathlib import Path
+from unittest.mock import patch
 
 import duckdb
 import pytest
@@ -9,7 +10,7 @@ import pytest
 from etfportfolio.core.db import apply_schema
 from etfportfolio.core.logging import configure_logging
 from etfportfolio.ingest.snapshots import store_snapshot
-from etfportfolio.prep.pipeline import run_observations
+from etfportfolio.prep.pipeline import Prep, run_observations
 
 
 @pytest.fixture
@@ -401,3 +402,18 @@ def test_pipeline_diagnostic_telemetry(obs_test_db, tmp_path):
     assert "staged observations" in content
     assert "watermarked" in content
     assert "Observations phase completed in" in content
+
+
+def test_prep_cli(tmp_path):
+    configure_logging(log_file=tmp_path / "test.log")
+    cli = Prep()
+
+    with patch("etfportfolio.prep.pipeline.run_observations", return_value=42) as mock_run:
+        res_obs = cli.obs(force=False)
+        assert res_obs == 42
+        mock_run.assert_called_once_with(force=False)
+
+    with patch("etfportfolio.prep.pipeline.run_observations", return_value=100) as mock_run:
+        res_call = cli(force=True)
+        assert res_call == 100
+        mock_run.assert_called_once_with(force=True)

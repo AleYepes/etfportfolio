@@ -4,6 +4,7 @@ Usage:
   uv run python scripts/nb_to_md.py test_dalio_gauges.ipynb
   uv run python scripts/nb_to_md.py test_dalio_gauges.ipynb --csv-files
 """
+
 import argparse
 import csv
 import io
@@ -219,13 +220,9 @@ class DfToCsvPreprocessor(Preprocessor):
                 )
                 rel_path = f"{files_dir}/table_{cell_index}_{out_index}.csv"
                 resources.setdefault("outputs", {})[rel_path] = csv_text.encode("utf-8")
-                out["data"] = {
-                    "text/markdown": f"[{Path(rel_path).name}]({rel_path})"
-                }
+                out["data"] = {"text/markdown": f"[{Path(rel_path).name}]({rel_path})"}
             else:
-                out["data"] = {
-                    "text/markdown": f"```csv\n{csv_text}```"
-                }
+                out["data"] = {"text/markdown": f"```csv\n{csv_text}```"}
 
         return cell, resources
 
@@ -254,9 +251,7 @@ def convert_notebook(nb_path: Path, csv_files: bool = False) -> Path:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(
-        description="Render .ipynb to Markdown with DataFrame tables as CSV."
-    )
+    parser = argparse.ArgumentParser(description="Render .ipynb to Markdown with DataFrame tables as CSV.")
     parser.add_argument("notebooks", nargs="+", type=Path, help="Input .ipynb file(s)")
     parser.add_argument(
         "--csv-files",

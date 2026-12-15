@@ -2,12 +2,14 @@ from __future__ import annotations
 
 from datetime import date
 from pathlib import Path
+from unittest.mock import patch
 
 import duckdb
 import pytest
 
 from etfportfolio.core.db import apply_schema
-from etfportfolio.prep.panel import month_end_spine, run_panel
+from etfportfolio.core.logging import configure_logging
+from etfportfolio.panel.pipeline import Panel, month_end_spine, run_panel
 
 
 @pytest.fixture
@@ -860,3 +862,13 @@ def test_metric_low_count_pruning(panel_db):
     assert ps_rows == 0  # Pruned
     assert pb_rows > 0  # Retained
     conn.close()
+
+
+def test_panel_cli(tmp_path):
+    configure_logging(log_file=tmp_path / "test.log")
+    cli = Panel()
+
+    with patch("etfportfolio.panel.pipeline.run_panel", return_value=1000) as mock_panel:
+        res = cli()
+        assert res == 1000
+        mock_panel.assert_called_once_with()
